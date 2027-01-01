@@ -1,0 +1,360 @@
+/// Sound: PCM WAV in and out, resampling, Butterworth filters, convolution and loudness through ffmpeg.
+/// Samples are `f32` in -1..1, one vector per channel.
+namespace coldblood
+
+const PI: f64 = 3.141592653589793
+
+/// The first channel of a 16-bit PCM WAV, at `rate` samples per second.
+pub fn read_wav(path: str, rate: u64) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let data = read_bytes(path)?
+    let b: [u8] = data.view_of()
+    let at: u64 = 12
+    let from: u64 = 0
+    let align: u64 = 0
+    let bits: u64 = 0
+    while at + 8 <= b.len() {
+        let len = u32_at(b, at + 4)
+        if same(b[at..at + 4], "fmt ") {
+            from = u32_at(b, at + 12)
+            align = u16_at(b, at + 20)
+            bits = u16_at(b, at + 22)
+        }
+        if same(b[at..at + 4], "data") {
+            if from == 0 || bits != 16 { break }
+            let count = std.num.min(len, b.len() - at - 8) / align
+            let out: Vec<f32> = Vec.with_capacity<f32>(count)
+            for i in 0u64..count {
+                let raw = u16_at(b, at + 8 + i * align).to_i64()
+                out.push((if raw >= 32768 { raw - 65536 } else { raw }).to_f32() / 32768.0)
+            }
+            return if from == rate { out } else { resample(out.view_of(), rate, from) }
+        }
+        at += 8 + len + (len & 1u64)
+    }
+    fail Failure { what: "not a 16-bit PCM WAV: $path" }
+}
+
+/// Writes a 16-bit stereo WAV; samples outside -1..1 are clipped.
+pub fn write_wav(path: str, left: [f32], right: [f32], rate: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = (left.len() * 4).to_u32()
+    let out = std.bytes.Bytes.with_capacity(left.len() * 4 + 44)
+    out.push_str("RIFF")
+    out.push_u32_le(size + 36u32)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(1u16)
+    out.push_u16_le(2u16)
+    out.push_u32_le(rate.to_u32())
+    out.push_u32_le((rate * 4).to_u32())
+    out.push_u16_le(4u16)
+    out.push_u16_le(16u16)
+    out.push_str("data")
+    out.push_u32_le(size)
+    for i in 0u64..left.len() {
+        out.push_u16_le(pcm(left[i]))
+        out.push_u16_le(pcm(right[i]))
+    }
+    std.sys.Fs.write(path, out.into_vec())?
+}
+
+priv fn pcm(x: f32) -> u16 {
+    let v = (std.num.max(std.num.min(x, 1.0), -1.0) * 32767.0).to_i64()
+    (if v < 0 { v + 65536 } else { v }).to_u16()
+}
+
+/// Modified Bessel function of the first kind, order zero.
+priv fn bessel(x: f64) -> f64 {
+    let term = 1.0
+    let sum = 1.0
+    for k in 1u64..40u64 {
+        term *= (x / (2.0 * k.to_f64())) * (x / (2.0 * k.to_f64()))
+        sum += term
+    }
+    sum
+}
+
+/// Changes the sample rate by `up / down` through a Kaiser-windowed low pass, as SciPy's `resample_poly`.
+pub fn resample(x: [f32], up: u64, down: u64) -> Vec<f32> {
+    let a = up
+    let b = down
+    while b != 0 {
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    let up = up / a
+    let down = down / a
+    let most = std.num.max(up, down)
+    let half = 10 * most
+    let taps: Vec<f64> = Vec.with_capacity<f64>(2 * half + 1)
+    let cutoff = 1.0 / most.to_f64()
+    let total = 0.0
+    for n in 0u64..2 * half + 1 {
+        let m = n.to_f64() - half.to_f64()
+        let lobe = if n == half { 1.0 } else { std.f64.sin(PI * cutoff * m) / (PI * cutoff * m) }
+        let across = m / half.to_f64()
+        let window = bessel(5.0 * std.f64.sqrt(std.num.max(1.0 - across * across, 0.0))) / bessel(5.0)
+        taps.push(cutoff * lobe * window)
+        total += cutoff * lobe * window
+    }
+    for i in 0u64..taps.len() { taps[i] = taps[i] / total * up.to_f64() }
+    let count = (x.len() * up + down - 1) / down
+    let pad = down - half % down
+    let skip = (half + pad) / down
+    let out: Vec<f32> = Vec.with_capacity<f32>(count)
+    for i in 0u64..count {
+        // The filter centre for this output, on the upsampled time line.
+        let at = (i + skip) * down - pad
+        let first = if at >= 2 * half { (at - 2 * half + up - 1) / up } else { 0u64 }
+        let sum = 0.0
+        let k = first
+        while k < x.len() && k * up <= at {
+            sum += x[k].to_f64() * taps[at - k * up]
+            k += 1
+        }
+        out.push(sum.to_f32())
+    }
+    out
+}
+
+priv struct Complex { re: f64, im: f64 }
+
+priv fn times(a: Complex, b: Complex) -> Complex { Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re } }
+
+priv fn over(a: Complex, b: Complex) -> Complex {
+    let d = b.re * b.re + b.im * b.im
+    Complex { re: (a.re * b.re + a.im * b.im) / d, im: (a.im * b.re - a.re * b.im) / d }
+}
+
+priv fn root(a: Complex) -> Complex {
+    let size = std.f64.sqrt(a.re * a.re + a.im * a.im)
+    let re = std.f64.sqrt(std.num.max((size + a.re) / 2.0, 0.0))
+    let im = std.f64.sqrt(std.num.max((size - a.re) / 2.0, 0.0))
+    Complex { re, im: if a.im < 0.0 { -im } else { im } }
+}
+
+/// One second-order section: `b` over `1 + a1 z⁻¹ + a2 z⁻²`.
+priv struct Section { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64 }
+
+/// A digital Butterworth filter as second-order sections.
+pub struct Filter { priv sections: Vec<Section> }
+
+priv enum Band { Low, High, Pass }
+
+/// The poles of the analog prototype moved to the band, then through the bilinear transform.
+priv fn design(band: Band, low: f64, high: f64, order: u64, rate: f64) -> Filter {
+    let w1 = 4.0 * std.f64.tan(PI * low / rate)
+    let w2 = 4.0 * std.f64.tan(PI * high / rate)
+    // The analog poles, grouped by the section each ends up in.
+    let groups: Vec<[Complex; 2]> = []
+    let sizes: Vec<u64> = []
+    let k = 0u64
+    while 2 * k < order {
+        let angle = PI * (order.to_f64() - 1.0 - 2.0 * k.to_f64()) / (2.0 * order.to_f64())
+        let real = 2 * k + 1 == order
+        let p = Complex { re: -std.f64.cos(angle), im: if real { 0.0 } else { -std.f64.sin(angle) } }
+        match band {
+            .Low | .High => {
+                let q = match band {
+                    .Low => Complex { re: p.re * w1, im: p.im * w1 },
+                    _ => over(Complex { re: w1, im: 0.0 }, p),
+                }
+                groups.push([q, Complex { re: q.re, im: -q.im }])
+                sizes.push(if real { 1u64 } else { 2u64 })
+            }
+            .Pass => {
+                let half = Complex { re: p.re * (w2 - w1) / 2.0, im: p.im * (w2 - w1) / 2.0 }
+                let square = times(half, half)
+                let side = root(Complex { re: square.re - w1 * w2, im: square.im })
+                let first = Complex { re: half.re + side.re, im: half.im + side.im }
+                let second = Complex { re: half.re - side.re, im: half.im - side.im }
+                if real {
+                    groups.push([first, second])
+                    sizes.push(2u64)
+                } else {
+                    groups.push([first, Complex { re: first.re, im: -first.im }])
+                    sizes.push(2u64)
+                    groups.push([second, Complex { re: second.re, im: -second.im }])
+                    sizes.push(2u64)
+                }
+            }
+        }
+        k += 1
+    }
+    let gain = Complex { re: 1.0, im: 0.0 }
+    for _ in 0u64..order {
+        gain = match band {
+            .Low => times(gain, Complex { re: w1, im: 0.0 }),
+            // Each zero at the origin brings a factor of 4 through the bilinear transform.
+            .High => times(gain, Complex { re: 4.0, im: 0.0 }),
+            .Pass => times(gain, Complex { re: 4.0 * (w2 - w1), im: 0.0 }),
+        }
+    }
+    let sections: Vec<Section> = []
+    for i in 0u64..groups.len() {
+        let size = sizes[i]
+        let z: [Complex; 2] = [Complex { re: 0.0, im: 0.0 }, Complex { re: 0.0, im: 0.0 }]
+        for j in 0u64..size {
+            let p = groups[i][j]
+            let down = Complex { re: 4.0 - p.re, im: -p.im }
+            gain = over(gain, down)
+            z[j] = over(Complex { re: 4.0 + p.re, im: p.im }, down)
+        }
+        let (b1, b2): (f64, f64) = match band {
+            .Low => if size == 2 { (2.0, 1.0) } else { (1.0, 0.0) },
+            .High => if size == 2 { (-2.0, 1.0) } else { (-1.0, 0.0) },
+            .Pass => (0.0, -1.0),
+        }
+        let a2 = if size == 2 { times(z[0], z[1]).re } else { 0.0 }
+        let a1 = if size == 2 { -(z[0].re + z[1].re) } else { -z[0].re }
+        sections.push(Section { b0: 1.0, b1, b2, a1, a2 })
+    }
+    sections[0].b0 *= gain.re
+    sections[0].b1 *= gain.re
+    sections[0].b2 *= gain.re
+    Filter { sections }
+}
+
+pub fn Filter.lowpass(freq: f64, rate: u64, order: u64 = 2) -> Filter { design(.Low, freq, freq, order, rate.to_f64()) }
+
+pub fn Filter.highpass(freq: f64, rate: u64, order: u64 = 2) -> Filter { design(.High, freq, freq, order, rate.to_f64()) }
+
+pub fn Filter.bandpass(low: f64, high: f64, rate: u64, order: u64 = 2) -> Filter { design(.Pass, low, high, order, rate.to_f64()) }
+
+/// The filtered signal, starting from silence.
+pub fn Filter.apply(filter: Filter, x: [f32]) -> Vec<f32> {
+    let work: Vec<f64> = Vec.with_capacity<f64>(x.len())
+    for v in x { work.push(v.to_f64()) }
+    for s in 0u64..filter.sections.len() {
+        let b0 = filter.sections[s].b0
+        let b1 = filter.sections[s].b1
+        let b2 = filter.sections[s].b2
+        let a1 = filter.sections[s].a1
+        let a2 = filter.sections[s].a2
+        let z1 = 0.0
+        let z2 = 0.0
+        for i in 0u64..work.len() {
+            let v = work[i]
+            let y = b0 * v + z1
+            z1 = b1 * v - a1 * y + z2
+            z2 = b2 * v - a2 * y
+            work[i] = y
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity<f32>(x.len())
+    for v in work { out.push(v.to_f32()) }
+    out
+}
+
+/// Fast Fourier transform of a power-of-two length, in place; `turns` holds the first half of the roots of one.
+priv fn fft(mut re: Vec<f64>, mut im: Vec<f64>, turns_re: [f64], turns_im: [f64], sign: f64) {
+    let n = re.len()
+    let j = 0u64
+    for i in 1u64..n {
+        let bit = n >> 1u32
+        while (j & bit) != 0u64 {
+            j = j ^ bit
+            bit = bit >> 1u32
+        }
+        j = j ^ bit
+        if i < j {
+            let a = re[i]
+            re[i] = re[j]
+            re[j] = a
+            let b = im[i]
+            im[i] = im[j]
+            im[j] = b
+        }
+    }
+    let half = 1u64
+    while half < n {
+        let stride = n / (2 * half)
+        let start = 0u64
+        while start < n {
+            for k in 0u64..half {
+                let wr = turns_re[k * stride]
+                let wi = turns_im[k * stride] * sign
+                let lo = start + k
+                let hi = lo + half
+                let tr = re[hi] * wr - im[hi] * wi
+                let ti = re[hi] * wi + im[hi] * wr
+                re[hi] = re[lo] - tr
+                im[hi] = im[lo] - ti
+                re[lo] += tr
+                im[lo] += ti
+            }
+            start += 2 * half
+        }
+        half *= 2
+    }
+}
+
+/// The first `x.len()` samples of `x` convolved with `taps`: a reverberation when `taps` is a decaying tail.
+pub fn convolve(x: [f32], taps: [f32]) -> Vec<f32> {
+    let n = 1u64
+    while n < 2 * taps.len() { n *= 2 }
+    let turns_re: Vec<f64> = Vec.with_capacity<f64>(n / 2)
+    let turns_im: Vec<f64> = Vec.with_capacity<f64>(n / 2)
+    for k in 0u64..n / 2 {
+        let angle = -2.0 * PI * k.to_f64() / n.to_f64()
+        turns_re.push(std.f64.cos(angle))
+        turns_im.push(std.f64.sin(angle))
+    }
+    let tail_re: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let tail_im: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    for i in 0u64..taps.len() { tail_re[i] = taps[i].to_f64() }
+    fft(mut tail_re, mut tail_im, turns_re.view_of(), turns_im.view_of(), 1.0)
+    let out: Vec<f64> = Vec.filled<f64>(x.len(), 0.0)
+    let block = n - taps.len() + 1
+    let start = 0u64
+    while start < x.len() {
+        let re: Vec<f64> = Vec.filled<f64>(n, 0.0)
+        let im: Vec<f64> = Vec.filled<f64>(n, 0.0)
+        for i in 0u64..std.num.min(block, x.len() - start) { re[i] = x[start + i].to_f64() }
+        fft(mut re, mut im, turns_re.view_of(), turns_im.view_of(), 1.0)
+        for i in 0u64..n {
+            let a = re[i]
+            re[i] = a * tail_re[i] - im[i] * tail_im[i]
+            im[i] = a * tail_im[i] + im[i] * tail_re[i]
+        }
+        fft(mut re, mut im, turns_re.view_of(), turns_im.view_of(), -1.0)
+        for i in 0u64..std.num.min(n, x.len() - start) { out[start + i] += re[i] / n.to_f64() }
+        start += block
+    }
+    let result: Vec<f32> = Vec.with_capacity<f32>(x.len())
+    for v in out { result.push(v.to_f32()) }
+    result
+}
+
+priv fn run_ffmpeg(ffmpeg: str, args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let cmd = std.sys.command(ffmpeg)
+    for a in args { cmd.args.push(a.clone()) }
+    let output = std.sys.Process.run_status(cmd)?
+    if output.status != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "ffmpeg: ${output.stderr}" } }
+    output.stderr
+}
+
+/// Writes `from` to `to` at the integrated loudness `target` (LUFS), measuring it first so the gain is linear.
+pub fn loudness(ffmpeg: str, from: str, to: str, target: f64, rate: u64) needs { std.sys.Process }
+    fails { std.sys.IoError, std.json.Bad, Failure } {
+    let filter = "loudnorm=I=$target:TP=-1.5:LRA=14"
+    let report = run_ffmpeg(ffmpeg, ["-hide_banner", "-i", from.clone(), "-af", "$filter:print_format=json", "-f", "null", "-"])?
+    let after = ""
+    for part in report.split("{") { after = part }
+    let body = ""
+    for part in after.split("}") {
+        body = part
+        break
+    }
+    let measured = std.json.Value.parse("{$body}")?
+    let second = "$filter:measured_I=${text_of(measured.clone(), "input_i")?}:measured_TP=${text_of(measured.clone(), "input_tp")?}:measured_LRA=${text_of(measured.clone(), "input_lra")?}:measured_thresh=${text_of(measured.clone(), "input_thresh")?}:offset=${text_of(measured, "target_offset")?}:linear=true"
+    let _ = run_ffmpeg(ffmpeg, ["-v", "error", "-y", "-i", from.clone(), "-af", second, "-ar", "$rate", to.clone()])?
+}
+
+priv fn text_of(value: std.json.Value, key: str) -> str fails { Failure } {
+    let found = value.get_view(key)
+    if found is .Some(v) {
+        if v.as_str() is .Some(text) { return text }
+    }
+    fail Failure { what: "loudness report without $key" }
+}

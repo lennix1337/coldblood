@@ -1,0 +1,267 @@
+/// Fills a masked part of a picture from its surroundings: Telea's fast marching method, step for step as OpenCV does.
+namespace coldblood
+
+const KNOWN: u8 = 0u8
+const BAND: u8 = 1u8
+const INSIDE: u8 = 2u8
+const CHANGE: u8 = 3u8
+
+/// Smallest distance first; equal distances leave in the order they came.
+priv struct Queue { nodes: Vec<(f32, u64, u64)>, next: u64 }
+
+priv fn node_zero() -> (f32, u64, u64) { (0.0, 0u64, 0u64) }
+
+priv fn before(a: (f32, u64, u64), b: (f32, u64, u64)) -> bool { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) }
+
+priv fn Queue.push(mut queue: Queue, distance: f32, at: u64) {
+    let node = (distance, queue.next, at)
+    queue.next += 1
+    queue.nodes.push(node)
+    let i = queue.nodes.len() - 1
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if !before(node, queue.nodes[parent]) { break }
+        queue.nodes[i] = queue.nodes[parent]
+        i = parent
+    }
+    queue.nodes[i] = node
+}
+
+priv fn Queue.pop(mut queue: Queue) -> Option<u64> {
+    let size = queue.nodes.len()
+    if size == 0 { return .None }
+    let top = queue.nodes[0]
+    let last = queue.nodes[size - 1]
+    let _ = queue.nodes.pop() ?? node_zero()
+    let left = size - 1
+    if left > 0 {
+        let i = 0u64
+        loop {
+            let child = 2 * i + 1
+            if child >= left { break }
+            if child + 1 < left && before(queue.nodes[child + 1], queue.nodes[child]) { child += 1 }
+            if !before(queue.nodes[child], last) { break }
+            queue.nodes[i] = queue.nodes[child]
+            i = child
+        }
+        queue.nodes[i] = last
+    }
+    .Some(top.2)
+}
+
+priv fn solve(flags: [u8], distance: [f32], one: u64, two: u64) -> f32 {
+    let a = distance[one].to_f64()
+    let b = distance[two].to_f64()
+    let least = std.f64.min(a, b)
+    let value = if flags[one] != INSIDE {
+        if flags[two] != INSIDE {
+            if std.f64.abs(a - b) >= 1.0 { 1.0 + least } else { (a + b + std.f64.sqrt(2.0 - (a - b) * (a - b))) * 0.5 }
+        } else {
+            1.0 + a
+        }
+    } else if flags[two] != INSIDE {
+        1.0 + b
+    } else {
+        1.0 + least
+    }
+    value.to_f32()
+}
+
+priv fn arrival(flags: [u8], distance: [f32], at: u64, cols: u64) -> f32 {
+    let up = solve(flags, distance, at - cols, at - 1)
+    let down = solve(flags, distance, at + cols, at - 1)
+    let right_up = solve(flags, distance, at - cols, at + 1)
+    let right_down = solve(flags, distance, at + cols, at + 1)
+    std.f32.min(std.f32.min(up, down), std.f32.min(right_up, right_down))
+}
+
+priv fn slope(flags: [u8], distance: [f32], at: u64, step: u64) -> f32 {
+    if flags[at + step] != INSIDE {
+        if flags[at - step] != INSIDE { (distance[at + step] - distance[at - step]) * 0.5 } else { distance[at + step] - distance[at] }
+    } else if flags[at - step] != INSIDE {
+        distance[at] - distance[at - step]
+    } else {
+        0.0
+    }
+}
+
+/// `pixels` is RGB, `mask` one value per pixel (non-zero where to fill), `radius` how far around each pixel to look.
+pub fn inpaint(mut pixels: Vec<u8>, mask: [u8], width: u64, height: u64, radius: u64) {
+    let cols = width + 2
+    let rows = height + 2
+    let total = cols * rows
+    let flags: Vec<u8> = Vec.filled<u8>(total, KNOWN)
+    let any = false
+    for y in 0u64..height {
+        for x in 0u64..width {
+            if mask[y * width + x] != 0u8 {
+                flags[(y + 1) * cols + x + 1] = INSIDE
+                any = true
+            }
+        }
+    }
+    if !any { return }
+    let distance: Vec<f32> = Vec.filled<f32>(total, 1000000.0)
+    // The known pixels that touch the hole.
+    let heap = Queue { nodes: [], next: 0u64 }
+    let band: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    for y in 1u64..(rows - 1) {
+        for x in 1u64..(cols - 1) {
+            let at = y * cols + x
+            if flags[at] != INSIDE && (flags[at - 1] == INSIDE || flags[at + 1] == INSIDE || flags[at - cols] == INSIDE || flags[at + cols] == INSIDE) {
+                band[at] = 1u8
+                heap.push(0.0, at)
+                distance[at] = 0.0
+            }
+        }
+    }
+    // Distances outward from the hole's edge, negative, over the ring the fill looks at.
+    let reach: Vec<u8> = Vec.filled<u8>(total, KNOWN)
+    for y in 1u64..(rows - 1) {
+        for x in 1u64..(cols - 1) {
+            if mask[(y - 1) * width + x - 1] == 0u8 { continue }
+            for j in (y.to_i64() - radius.to_i64())..(y + radius + 1).to_i64() {
+                if j < 1i64 || j >= (rows - 1).to_i64() { continue }
+                let row = j.to_u64() * cols
+                let from = if x > radius + 1 { x - radius } else { 1u64 }
+                let to = std.num.min(x + radius + 1, cols - 1)
+                for i in from..to {
+                    reach[row + i] = INSIDE
+                }
+            }
+        }
+    }
+    let outward = Queue { nodes: [], next: 0u64 }
+    for at in 0u64..total {
+        if flags[at] == INSIDE || band[at] != 0u8 { reach[at] = KNOWN }
+        if band[at] != 0u8 { outward.push(0.0, at) }
+    }
+    while outward.pop() is .Some(at) {
+        reach[at] = CHANGE
+        let y = at / cols
+        let x = at % cols
+        for q in 0u64..4u64 {
+            let (ny, nx) = neighbour(y, x, q)
+            if ny == 0 || nx == 0 || ny >= rows - 1 || nx >= cols - 1 { continue }
+            let next = ny * cols + nx
+            if reach[next] == INSIDE {
+                let d = arrival(reach.view_of(), distance.view_of(), next, cols)
+                distance[next] = d
+                reach[next] = BAND
+                outward.push(d, next)
+            }
+        }
+    }
+    for at in 0u64..total {
+        if reach[at] == CHANGE { distance[at] = -distance[at] }
+    }
+    let side = 2 * radius + 1
+    let falloff: Vec<f32> = Vec.filled<f32>(side * side, 0.0)
+    for k in 0u64..side {
+        for l in 0u64..side {
+            let dy = k.to_f64() - radius.to_f64()
+            let dx = l.to_f64() - radius.to_f64()
+            let square = dx * dx + dy * dy
+            if square > 0.0 { falloff[k * side + l] = (1.0 / (square * std.f64.sqrt(square))).to_f32() }
+        }
+    }
+    while heap.pop() is .Some(at) {
+        flags[at] = KNOWN
+        let y = at / cols
+        let x = at % cols
+        for q in 0u64..4u64 {
+            let (i, j) = neighbour(y, x, q)
+            if i == 0 || j == 0 || i >= rows - 1 || j >= cols - 1 { continue }
+            let next = i * cols + j
+            if flags[next] != INSIDE { continue }
+            let d = arrival(flags.view_of(), distance.view_of(), next, cols)
+            distance[next] = d
+            let gx = slope(flags.view_of(), distance.view_of(), next, 1u64)
+            let gy = slope(flags.view_of(), distance.view_of(), next, cols)
+            paint(mut pixels, flags.view_of(), distance.view_of(), falloff.view_of(), i, j, rows, cols, radius, gx, gy)
+            flags[next] = BAND
+            heap.push(d, next)
+        }
+    }
+}
+
+priv fn neighbour(y: u64, x: u64, q: u64) -> (u64, u64) {
+    if q == 0 { (y - 1, x) } else if q == 1 { (y, x - 1) } else if q == 2 { (y + 1, x) } else { (y, x + 1) }
+}
+
+/// The colour of the padded pixel (i, j) as a weighted extrapolation of the known pixels around it.
+priv fn paint(mut pixels: Vec<u8>, flags: [u8], distance: [f32], falloff: [f32], i: u64, j: u64, rows: u64, cols: u64, radius: u64, gx: f32, gy: f32) {
+    let width = cols - 2
+    let side = 2 * radius + 1
+    let here = distance[i * cols + j]
+    let average: [f32; 3] = [0.0; 3]
+    let along_x: [f32; 3] = [0.0; 3]
+    let along_y: [f32; 3] = [0.0; 3]
+    let weight: f32 = 1.0e-20
+    let first = if i > radius + 1 { i - radius } else { 1u64 }
+    let last = std.num.min(i + radius, rows - 2)
+    for k in first..(last + 1) {
+        let dk = (k.to_i64() - i.to_i64())
+        let across = std.f64.floor(std.f64.sqrt((radius * radius).to_f64() - (dk * dk).to_f64())).to_u64()
+        let from = if j > across + 1 { j - across } else { 1u64 }
+        let to = std.num.min(j + across, cols - 2)
+        // Picture rows of the samples, mirrored inward at the first and last row as OpenCV does.
+        let km = k - 1 + (if k == 1 { 1u64 } else { 0u64 })
+        let kp = k - 1 - (if k == rows - 2 { 1u64 } else { 0u64 })
+        let ry = (i.to_i64() - k.to_i64()).to_f32()
+        for l in from..(to + 1) {
+            let at = k * cols + l
+            if flags[at] == INSIDE { continue }
+            let lm = l - 1 + (if l == 1 { 1u64 } else { 0u64 })
+            let lp = l - 1 - (if l == cols - 2 { 1u64 } else { 0u64 })
+            let rx = (j.to_i64() - l.to_i64()).to_f32()
+            let level = (1.0 / (1.0 + std.f32.abs(distance[at] - here).to_f64())).to_f32()
+            let direction = rx * gx + ry * gy
+            if std.f32.abs(direction) <= 0.01 { direction = 0.000001 }
+            let offset = (l.to_i64() - j.to_i64() + radius.to_i64()).to_u64()
+            let w = std.f32.abs(falloff[(dk + radius.to_i64()).to_u64() * side + offset] * level * direction)
+            for c in 0u64..3u64 {
+                let slope_x: f32 = if flags[at + 1] != INSIDE {
+                    if flags[at - 1] != INSIDE {
+                        (value(pixels.view_of(), width, km, lp + 1, c) - value(pixels.view_of(), width, km, lm - 1, c)) * 2.0
+                    } else {
+                        value(pixels.view_of(), width, km, lp + 1, c) - value(pixels.view_of(), width, km, lm, c)
+                    }
+                } else if flags[at - 1] != INSIDE {
+                    value(pixels.view_of(), width, km, lp, c) - value(pixels.view_of(), width, km, lm - 1, c)
+                } else {
+                    0.0
+                }
+                let slope_y: f32 = if flags[at + cols] != INSIDE {
+                    if flags[at - cols] != INSIDE {
+                        (value(pixels.view_of(), width, kp + 1, lm, c) - value(pixels.view_of(), width, km - 1, lm, c)) * 2.0
+                    } else {
+                        value(pixels.view_of(), width, kp + 1, lm, c) - value(pixels.view_of(), width, km, lm, c)
+                    }
+                } else if flags[at - cols] != INSIDE {
+                    value(pixels.view_of(), width, kp, lm, c) - value(pixels.view_of(), width, km - 1, lm, c)
+                } else {
+                    0.0
+                }
+                average[c] = average[c] + w * value(pixels.view_of(), width, k - 1, l - 1, c)
+                along_x[c] = along_x[c] - w * (slope_x * rx)
+                along_y[c] = along_y[c] - w * (slope_y * ry)
+            }
+            weight = weight + w
+        }
+    }
+    let to = ((i - 1) * width + j - 1) * 3
+    for c in 0u64..3u64 {
+        let turn = (along_x[c] + along_y[c]) / (std.f32.sqrt(along_x[c] * along_x[c] + along_y[c] * along_y[c]) + 1.0e-20)
+        let v = average[c] / weight + turn
+        pixels[to + c] = std.f32.clamp(std.f32.round_ties_even(v), 0.0, 255.0).to_u8()
+    }
+}
+
+/// One sample, with rows and columns held inside the picture.
+priv fn value(pixels: [u8], width: u64, row: u64, col: u64, channel: u64) -> f32 {
+    let height = pixels.len() / (width * 3)
+    let y = std.num.min(row, height - 1)
+    let x = std.num.min(col, width - 1)
+    pixels[(y * width + x) * 3 + channel].to_f32()
+}

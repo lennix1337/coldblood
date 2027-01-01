@@ -10,6 +10,9 @@ struct Planet {
     Camera cam;
     float t, sun[3], clouds, night_amount, stream_amount, stream_front, grid, grid_front, home[3], dim;
     Lane lane[2];
+    u64 map;
+    int map_w, map_h;
+    float map_amount;
 };
 
 __device__ inline v3 planet_linear(float r, float g, float b) {
@@ -159,11 +162,21 @@ extern "C" __global__ void planet_paint(const Planet* P) {
             float shown = step(0.0f, 6.0f, P->stream_front - along);
             float width = 0.75f + along * 0.02f;
             float band = expf(-sq(off / width));
-            float swirl = fbm(lattice, along * 0.5f - P->t * 1.9f, off * 2.4f + fbm(lattice, lon * 0.3f, lat * 0.3f, 4) * 3.0f, 4);
-            float streak = step(0.42f, 0.75f, swirl);
+            // Warm water, not fire: long thin threads along the flow, mixed into the sea instead of glowing on it.
+            float swirl = fbm(lattice, along * 0.22f - P->t * 0.9f, off * 4.2f + fbm(lattice, lon * 0.15f, lat * 0.15f, 4) * 1.5f, 3);
+            float streak = step(0.45f, 0.72f, swirl);
             float far = step(20.0f, 90.0f, along);
-            v3 warm = planet_linear(255, 120, 40) * (1.0f - far) + planet_linear(255, 180, 110) * far;
-            col = col + warm * (band * shown * (0.2f + 1.5f * streak) * P->stream_amount);
+            v3 warm = planet_linear(214, 104, 88) * (1.0f - far) + planet_linear(226, 168, 132) * far;
+            float mix = band * shown * (0.5f + 0.35f * streak) * P->stream_amount;
+            col = col * (1.0f - mix) + warm * mix;
+        }
+        if (P->map_amount != 0.0f) {
+            const float* m = (const float*)P->map;
+            float rgba[4];
+            for (int c = 0; c < 4; c++) rgba[c] = plane(m, P->map_w, P->map_h, 4, c, u, v);
+            float shade = 0.35f + 0.75f * daylight * fmaxf(light, 0.25f);
+            float cover = rgba[3] * P->map_amount;
+            col = col * (1.0f - cover) + mk(powf(rgba[0], 2.2f), powf(rgba[1], 2.2f), powf(rgba[2], 2.2f)) * (shade * cover);
         }
         if (P->grid != 0.0f) {
             // The graticule lights up outwards from the home point.
@@ -199,10 +212,12 @@ struct Relief {
     int w, h, day_w, day_h, height_w, height_h;
     Camera cam;
     float size_x, size_z, sun[3];
+    float heights, haze;
+    int settle;
 };
 
 __device__ inline float ground(const Relief* R, float x, float z) {
-    return plane((const float*)R->height, R->height_w, R->height_h, 1, 0, x / R->size_x + 0.5f, z / R->size_z + 0.5f);
+    return plane((const float*)R->height, R->height_w, R->height_h, 1, 0, x / R->size_x + 0.5f, z / R->size_z + 0.5f) * R->heights;
 }
 
 extern "C" __global__ void relief_paint(const Relief* R) {
@@ -235,15 +250,17 @@ extern "C" __global__ void relief_paint(const Relief* R) {
         v3 normal = unit(mk(nx, 2.0f * e, nz));
         v3 s = unit(load3(R->sun));
         float vis = 1.0f, walk = 0.03f;
+        v3 start = p;
+        if (R->settle) start.y = fmaxf(p.y, ground(R, p.x, p.z) + 0.004f);
         for (int i = 0; i < 28; i++) {
-            v3 q = p + s * walk;
+            v3 q = start + s * walk;
             vis = fminf(vis, clamp01((q.y - ground(R, q.x, q.z)) * 8.0f / walk + 0.15f));
             walk *= 1.16f;
         }
         float inside = step(0.0f, 0.04f, u) * step(0.0f, 0.04f, 1.0f - u) * step(0.0f, 0.05f, v) * step(0.0f, 0.05f, 1.0f - v);
         float light = fmaxf(dot(normal, s), 0.0f) * vis;
         v3 shaded = day * (planet_linear(255, 205, 160) * light * 3.4f + planet_linear(80, 105, 160) * 0.9f);
-        float haze = 1.0f - expf(-dist * 0.055f);
+        float haze = 1.0f - expf(-dist * R->haze);
         v3 fog = planet_linear(96, 116, 152);
         col = (shaded * (1.0f - haze) + fog * haze) * inside + col * (1.0f - inside);
     }

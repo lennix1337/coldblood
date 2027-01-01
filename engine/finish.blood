@@ -49,17 +49,20 @@ pub fn Engine.finish(mut engine: Engine, grade: Grade, number: u64, fade: f32 = 
     engine.gpu.grade(engine.kernels.grade, p, engine.width, engine.height)?
 }
 
-/// Darkens a soft-edged patch of the finished frame so that light text reads over bright ground.
-pub fn Engine.plate(mut engine: Engine, cx: f32, cy: f32, rx: f32, ry: f32, strength: f32) needs { Native } fails { Failure } {
+/// Darkens a soft-edged patch of the finished frame so that light text reads over bright ground. A lower `edge`
+/// (2 instead of 4) fades out more gently and farther.
+pub fn Engine.plate(mut engine: Engine, cx: f32, cy: f32, rx: f32, ry: f32, strength: f32, edge: f32 = 4.0)
+    needs { Native } fails { Failure } {
     if strength <= 0.0 { return }
     let w = engine.width.to_i64()
     let h = engine.height.to_i64()
-    let x0 = std.num.max((cx - rx * 1.5).to_i64(), 0i64)
-    let x1 = std.num.min((cx + rx * 1.5).to_i64(), w)
-    let y0 = std.num.max((cy - ry * 1.6).to_i64(), 0i64)
-    let y1 = std.num.min((cy + ry * 1.6).to_i64(), h)
+    let (across, down): (f32, f32) = if edge == 2.0 { (2.6, 2.6) } else { (1.5, 1.6) }
+    let x0 = std.num.max((cx - rx * across).to_i64(), 0i64)
+    let x1 = std.num.min((cx + rx * across).to_i64(), w)
+    let y0 = std.num.max((cy - ry * down).to_i64(), 0i64)
+    let y1 = std.num.min((cy + ry * down).to_i64(), h)
     if x1 <= x0 || y1 <= y0 { return }
-    let p = PlateParams { frame: engine.frame, w: w.to_i32(), h: h.to_i32(), x0: x0.to_i32(), y0: y0.to_i32(), x1: x1.to_i32(), y1: y1.to_i32(), cx, cy, rx, ry, strength }
+    let p = PlateParams { frame: engine.frame, w: w.to_i32(), h: h.to_i32(), x0: x0.to_i32(), y0: y0.to_i32(), x1: x1.to_i32(), y1: y1.to_i32(), cx, cy, rx, ry, strength, edge }
     engine.gpu.plate(engine.kernels.plate, p, (x1 - x0).to_u64(), (y1 - y0).to_u64())?
 }
 

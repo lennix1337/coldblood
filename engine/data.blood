@@ -9,11 +9,11 @@ pub fn read_bytes(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std
     data
 }
 
-priv fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8u32) }
-priv fn u32_at(b: [u8], at: u64) -> u64 { u16_at(b, at) | (u16_at(b, at + 2) << 16u32) }
+fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8u32) }
+fn u32_at(b: [u8], at: u64) -> u64 { u16_at(b, at) | (u16_at(b, at + 2) << 16u32) }
 priv fn u64_at(b: [u8], at: u64) -> u64 { u32_at(b, at) | (u32_at(b, at + 4) << 32u32) }
 
-priv fn same(a: [u8], b: str) -> bool {
+fn same(a: [u8], b: str) -> bool {
     let other: [u8] = b
     if a.len() != other.len() { return false }
     for i in 0u64..a.len() {

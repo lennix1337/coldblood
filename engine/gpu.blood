@@ -35,6 +35,9 @@ extern service Cuda {
     @indirect fn to_device_fill(fp: u64, to: u64, from: FillParams, bytes: u64) -> i32
     @indirect fn to_device_paper(fp: u64, to: u64, from: PaperParams, bytes: u64) -> i32
     @indirect fn to_host(fp: u64, @ptr to: [u8], from: u64, bytes: u64) -> i32
+    @indirect fn to_host_f32(fp: u64, @ptr to: [f32], from: u64, bytes: u64) -> i32
+    @indirect fn free(fp: u64, address: u64) -> i32
+    @indirect fn to_device_image(fp: u64, to: u64, from: ImageParams, bytes: u64) -> i32
     @indirect fn module_load(fp: u64, mut module: u64, @ptr image: [u8]) -> i32
     @indirect fn module_function(fp: u64, mut function: u64, module: u64, @ptr name: [u8]) -> i32
     @indirect fn launch(fp: u64, function: u64, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, shared: u32, stream: u64, params: u64, extra: u64) -> i32
@@ -51,7 +54,7 @@ extern service Rtc {
     @indirect fn ptx_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
 }
 
-pub bundle Native = { Windows, Cuda, Rtc, Com }
+pub bundle Native = { Windows, Cuda, Rtc, Com, Ort }
 
 /// Anything that stops a render: what was being done and, for a device call, its status code.
 pub struct Failure { pub what: str, pub code: i64 = 0 }
@@ -110,7 +113,7 @@ priv fn symbol(module: u64, name: str) -> u64 needs { Windows } fails { Failure 
 
 priv struct Table {
     init: u64, device_get: u64, context_retain: u64, context_set: u64, alloc: u64, to_device: u64,
-    to_host: u64, module_load: u64, module_function: u64, launch: u64, synchronize: u64, memory_info: u64,
+    to_host: u64, module_load: u64, module_function: u64, launch: u64, synchronize: u64, memory_info: u64, free: u64,
 }
 
 pub struct Gpu {
@@ -142,6 +145,7 @@ pub fn Gpu.open(nvrtc_path: str, sources: [str]) -> Gpu needs { Native, std.sys.
         launch: symbol(driver, "cuLaunchKernel")?,
         synchronize: symbol(driver, "cuCtxSynchronize")?,
         memory_info: symbol(driver, "cuMemGetInfo_v2")?,
+        free: symbol(driver, "cuMemFree_v2")?,
     }
     check(Cuda.init(table.init, 0u32), "cuInit")?
     let device: i32 = 0
@@ -222,6 +226,29 @@ pub fn Gpu.alloc(mut gpu: Gpu, bytes: u64) -> u64 needs { Native } fails { Failu
     check(Cuda.alloc(gpu.table.alloc, mut address, bytes), "cuMemAlloc")?
     gpu.allocated += bytes
     address
+}
+
+/// Returns memory taken by `alloc`; `bytes` is what was asked then.
+pub fn Gpu.free(mut gpu: Gpu, address: u64, bytes: u64) needs { Native } fails { Failure } {
+    check(Cuda.free(gpu.table.free, address), "cuMemFree")?
+    gpu.allocated -= bytes
+}
+
+pub fn Gpu.download_f32(gpu: Gpu, from: u64, mut to: Vec<f32>) needs { Native } fails { Failure } {
+    let bytes = to.len() * 4
+    check(Cuda.to_host_f32(gpu.table.to_host, to.view_of_mut(), from, bytes), "cuMemcpyDtoH")?
+}
+
+/// Runs a picture kernel over `width` x `height` threads.
+pub fn Gpu.image(gpu: Gpu, function: u64, p: ImageParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_image(gpu.table.to_device, gpu.params, p, std.mem.size_of<ImageParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+/// Runs a picture kernel whose threads each take one item of a list.
+pub fn Gpu.image_list(gpu: Gpu, function: u64, p: ImageParams, count: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_image(gpu.table.to_device, gpu.params, p, std.mem.size_of<ImageParams>()), "params")?
+    gpu.run(function, count, 1u64, 128u64, 1u64)?
 }
 
 /// Device memory used by all processes and in total, in bytes.

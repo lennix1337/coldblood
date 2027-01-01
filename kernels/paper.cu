@@ -4,7 +4,7 @@ struct Paper {
     u64 color, depth, sheet, lattice, blurred;
     int w, h, tw, th;
     Camera cam;
-    float aspect, lamp_x, lamp_y, light, warmth, frost, focus, pad;
+    float aspect, lamp_x, lamp_y, light, warmth, focus;
 };
 
 __device__ inline v3 linear8(float r, float g, float b) {
@@ -51,17 +51,6 @@ extern "C" __global__ void paper_sheet(const Paper* P) {
     float r2 = sq(p.x - P->lamp_x) + sq(p.y - P->lamp_y);
     v3 lamp = linear8(255, 214, 172) * (P->light / (1.0f + r2 / 0.055f));
     col = col * (lamp + linear8(52, 70, 104) * 0.12f);
-    if (P->frost != 0.0f) {
-        // Frost creeps in from the corners of the picture, as on a cold lens.
-        float half = (float)P->h / P->w;
-        float sx = -1.0f + 2.0f * x / (P->w - 1), sy = -half + 2.0f * half * y / (P->h - 1);
-        float warp = fbm(lattice, sx * 6.0f, sy * 6.0f, 4);
-        float crystals = fbm(lattice, sx * 34.0f + warp * 9.0f, sy * 34.0f - warp * 7.0f, 5, 0.65f);
-        float reach = sqrtf(sx * sx + sq(sy * 1.5f)) + (warp - 0.5f) * 0.45f;
-        float border = step(1.25f - 0.75f * P->frost, 1.45f - 0.5f * P->frost, reach);
-        float ice = step(0.4f, 0.68f, crystals + border * 0.12f) * border * 0.9f;
-        col = col * (1.0f - ice) + linear8(190, 214, 244) * (ice * 0.75f);
-    }
     u64 i = (u64)y * P->w + x;
     write3((float*)P->color, i, col);
     ((float*)P->depth)[i] = dist;

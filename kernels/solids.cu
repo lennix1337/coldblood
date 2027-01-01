@@ -1,10 +1,8 @@
-// Close-up objects the height field cannot show, as distance fields: log cabins, grave crosses and
-// people. Each is ray-marched only inside its own box and composited over the picture by depth.
+// Close-up objects the height field cannot show, as distance fields: log cabins and grave crosses. Each is ray-marched only inside its own box and composited over the picture by depth.
 // Object coordinates: x right, y up, z forward (the front of a cabin, the face of a person).
 
 #define SOLID_CABIN 0
 #define SOLID_CROSS 1
-#define SOLID_FIGURE 2
 #define NO_HIT 1e30f
 
 #define M_LOG 0
@@ -16,26 +14,10 @@
 #define M_ROOF 6
 #define M_ICE 7
 #define M_STONE 8
-#define M_COAT 9
-#define M_CAPE 10
-#define M_HOSE 11
-#define M_LEATHER 12
-#define M_SKIN 13
-#define M_HAT 14
-#define M_BRASS 15
-#define M_FLAME 16
-#define M_WOOD 17
-#define M_HAIR 18
+#define M_WOOD 9
 
 #define WINDOW_HEIGHT 1.75f
 #define ROOF_RISE 2.8f
-
-#define POSE_STAND 0
-#define POSE_WALK 1
-#define POSE_CARRY 2
-#define POSE_BOWED 3
-#define POSE_UP 4
-#define POSE_SIGHT 5
 
 struct SolidParams {
     u64 color, depth, dist, lattice, volume;
@@ -47,9 +29,7 @@ struct SolidParams {
     float data[64];
     // Stage: what lights the object.
     float sun[3], sun_color[3], sky[3], ground[3];
-    float rim, snow;
-    int lamps_n;
-    float lamps[MAX_LAMPS * 7];  // position, colour, reach
+    float snow;
     // Air between the object and the camera, the same sum as the landscape's.
     float fog[3], fog_density, fog_falloff, fog_sun[3], fog_sun_color[3];
 };
@@ -62,14 +42,6 @@ __device__ inline float box(float x, float y, float z, float hx, float hy, float
     float out = sqrtf(sq(fmaxf(qx, 0.0f)) + sq(fmaxf(qy, 0.0f)) + sq(fmaxf(qz, 0.0f)));
     return out + fminf(fmaxf(qx, fmaxf(qy, qz)), 0.0f);
 }
-
-// Distance to a segment a-b whose radius goes from r1 to r2.
-__device__ inline float capsule(v3 q, v3 a, v3 b, float r1, float r2) {
-    v3 pa = q - a, ba = b - a;
-    float h = clamp01(dot(pa, ba) / fmaxf(dot(ba, ba), 1e-6f));
-    return length(pa - ba * h) - (r1 + (r2 - r1) * h);
-}
-__device__ inline float capsule(v3 q, v3 a, v3 b, float r) { return capsule(q, a, b, r, r); }
 
 // The factor magnifies any error, so the argument is rounded after each operation (a fused
 // multiply-add moves it by one ulp) and the sine is the double one (fast math makes sinf coarse).
@@ -101,7 +73,7 @@ struct Parts {
 };
 
 // ---------------------------------------------------------------- log cabin
-// data: width, depth, wall height, seed, window glow, snow, window with a man behind it, how far he sinks.
+// data: width, depth, wall height, seed, window glow, snow.
 
 __device__ void cabin_parts(const float* lat, const float* a_, v3 q, Parts& out) {
     float x = q.x, y = q.y, z = q.z;
@@ -165,9 +137,11 @@ __device__ void cabin_parts(const float* lat, const float* a_, v3 q, Parts& out)
     float gable = fabsf(u) - (L + 0.5f);
     float roof = fmaxf(box(along, across, 0.0f, len / 2.0f, 0.075f, 1.0f), gable);
     float bumps = fbm(lat, u * 1.9f + seed, along * 2.3f, 3) - 0.5f;
-    float lip = along - (len / 2.0f - 0.06f);
-    float cover = box(along + 0.03f, across - 0.19f - bumps * 0.05f, 0.0f, len / 2.0f - 0.1f, 0.075f, 1.0f) - 0.055f;
-    cover = fmaxf(cover, fmaxf(fabsf(u) - (L + 0.45f), lip));
+    // Snow lies unevenly: heaps and thin patches over the roof, a ragged edge at the eaves.
+    float heaps = clampf((fbm(lat, u * 0.55f + seed * 1.7f, along * 0.8f + (v > 0.0f ? 9.0f : 0.0f), 2) - 0.5f) * 1.8f, -0.35f, 0.35f);
+    float lip = along - (len / 2.0f - 0.06f) - heaps * 0.7f;
+    float cover = box(along + 0.03f, across - 0.2f - bumps * 0.05f - heaps * 0.5f, 0.0f, len / 2.0f + 0.05f, 0.075f, 1.0f) - 0.055f;
+    cover = fmaxf(cover, fmaxf(fabsf(u) - (L + 0.45f), lip)) * 0.6f;
     float crest = sqrtf(av * av + sq(yy - ROOF_RISE - 0.2f)) - 0.19f - bumps * 0.08f;
     cover = fminf(cover, fmaxf(crest, fabsf(u) - (L + 0.45f)));
     if (snow_on <= 0.0f) cover = 1e3f;
@@ -208,36 +182,9 @@ __device__ void cabin_parts(const float* lat, const float* a_, v3 q, Parts& out)
     out.add(chimney, M_STONE);
 }
 
-__device__ float disc(float a, float b, float cx, float cy, float rx, float ry) {
-    float d = sqrtf(sq((a - cx) / rx) + sq((b - cy) / ry));
-    return 1.0f - step(0.9f, 1.07f, d);
-}
-
-__device__ float limb(float a, float b, float x0, float y0, float x1, float y1, float r0, float r1) {
-    float dx = x1 - x0, dy = y1 - y0;
-    float k = clamp01(((a - x0) * dx + (b - y0) * dy) / (dx * dx + dy * dy));
-    float d = sqrtf(sq(a - x0 - k * dx) + sq(b - y0 - k * dy)) / (r0 + (r1 - r0) * k);
-    return 1.0f - step(0.9f, 1.1f, d);
-}
-
-// Coverage of a sick man behind the pane: he sits in profile, sinks, and a hand goes to his mouth.
-__device__ float silhouette(float a, float b, float bend) {
-    float hx = 0.19f - 0.08f * bend, hy = 0.17f - 0.12f * bend;  // head, clear of the cross bar
-    float cover = disc(a, b, hx, hy, 0.105f, 0.135f);
-    cover = fmaxf(cover, disc(a, b, hx - 0.085f, hy - 0.04f, 0.045f, 0.03f));  // nose and chin
-    cover = fmaxf(cover, disc(a, b, hx - 0.05f, hy - 0.1f, 0.055f, 0.05f));
-    cover = fmaxf(cover, limb(a, b, hx + 0.02f, hy - 0.1f, 0.25f, -0.24f, 0.065f, 0.1f));  // neck
-    cover = fmaxf(cover, limb(a, b, 0.27f, -0.26f, 0.24f, -0.62f, 0.17f, 0.25f));          // bent back
-    float hand_x = -0.2f + (hx - 0.11f + 0.2f) * bend, hand_y = -0.4f + (hy - 0.11f + 0.4f) * bend;
-    cover = fmaxf(cover, limb(a, b, 0.17f, -0.27f, -0.05f, -0.38f, 0.09f, 0.072f));      // upper arm
-    cover = fmaxf(cover, limb(a, b, -0.05f, -0.38f, hand_x, hand_y, 0.072f, 0.048f));  // forearm
-    return fmaxf(cover, disc(a, b, hand_x, hand_y, 0.055f, 0.062f));
-}
-
 __device__ void cabin_paint(const float* lat, const float* a_, v3 q, int mat, float t, v3& albedo, v3& emit) {
     float x = q.x, y = q.y, z = q.z;
-    float w = a_[0], d = a_[1], seed = a_[3], glow_level = a_[4], bend = a_[7];
-    int figure = (int)a_[6];
+    float w = a_[0], d = a_[1], seed = a_[3], glow_level = a_[4];
     float hw = w / 2.0f, hd = d / 2.0f;
     float along = fabsf(fabsf(z) - hd) < fabsf(fabsf(x) - hw) ? x : z;
     float course = floorf(y / 0.36f);
@@ -278,7 +225,6 @@ __device__ void cabin_paint(const float* lat, const float* a_, v3 q, int mat, fl
             float flame = expf(-(sq(a + 0.14f) + sq(b + 0.2f)) * 6.0f);
             float room = 0.55f + 0.9f * fbm(lat, a * 4.0f + k * 3 + seed, b * 4.0f, 3);
             v3 glow = rgb(255, 146, 52) * (0.05f + glow_level * flicker * (0.75f + 1.9f * flame) * room);
-            if (figure == k) glow = glow * (1.0f - 0.93f * silhouette(a, b, bend));
             float edge = fmaxf(fabsf(fabsf(a) - 0.2f) / 0.2f, fabsf(fabsf(b) - 0.24f) / 0.24f);
             float rime = step(1.0f, 1.45f, edge + fbm(lat, a * 19.0f + k, b * 19.0f, 4) * 0.9f - 0.12f);
             emit = glow * (1.0f - 0.72f * rime) + rgb(150, 172, 204) * 0.22f * rime;
@@ -310,118 +256,6 @@ __device__ void cross_paint(const float* lat, v3 q, int mat, v3& albedo, v3& emi
     emit = splat3(0.0f);
 }
 
-// ---------------------------------------------------------------- person
-// A man of 1604: broad felt hat, short cape, long coat, boots.
-// data: legs 0-17 (hip, knee, foot twice), head 18-20, arms 21-38 (shoulder, elbow, hand twice),
-// lean 39, pose 40, phase 41, coat colour 42-44, lantern 45, bend 46.
-
-__device__ inline v3 joint(const float* a_, int at) { return mk(a_[at], a_[at + 1], a_[at + 2]); }
-
-__device__ inline v3 lantern_at(const float* a_) {
-    v3 hand = joint(a_, 36);
-    return mk(hand.x + 0.01f, hand.y - 0.2f, hand.z + 0.02f);
-}
-
-__device__ void figure_parts(const float* a_, v3 q, Parts& out) {
-    float lean = a_[39];
-    int pose = (int)a_[40];
-    float hx = a_[18], hy = a_[19], hz = a_[20];
-    float coat = fminf(capsule(q, mk(0, 1.06f, lean * 0.4f), mk(0, 1.4f, lean), 0.19f, 0.215f),
-                       capsule(q, mk(0, 1.05f, lean * 0.3f), mk(0, 0.66f, 0.0f), 0.18f, 0.285f));
-    coat = fmaxf(coat, 0.6f - q.y);
-    coat = fminf(coat, capsule(q, mk(-0.19f, 1.43f, lean), mk(0.19f, 1.43f, lean), 0.105f));
-    for (int arm = 0; arm < 2; arm++) {
-        v3 shoulder = joint(a_, 21 + 9 * arm), elbow = joint(a_, 24 + 9 * arm), hand = joint(a_, 27 + 9 * arm);
-        coat = fminf(coat, capsule(q, shoulder, elbow, 0.092f, 0.075f));
-        coat = fminf(coat, capsule(q, elbow, hand, 0.078f, 0.055f));
-    }
-    float folds = (sinf(atan2f(q.x, q.z) * 11.0f) * 0.009f) * (1.0f - step(0.8f, 1.15f, q.y));
-    coat = coat + folds;
-    float hem = sinf(atan2f(q.x, q.z) * 7.0f + 1.3f);
-    float cape = capsule(q, mk(0, 1.56f, lean), mk(0, 1.34f, lean - 0.02f), 0.1f, 0.255f) - hem * 0.012f * (1.0f - step(1.3f, 1.45f, q.y));
-    cape = fmaxf(cape, 1.3f + 0.025f * hem - q.y);
-    float belt = fmaxf(capsule(q, mk(0, 1.0f, lean * 0.3f), mk(0, 1.06f, lean * 0.3f), 0.215f), fabsf(q.y - 1.03f) - 0.04f);
-    float hose = 1e3f, boots = 1e3f;
-    for (int leg = 0; leg < 2; leg++) {
-        v3 hip = joint(a_, 9 * leg), knee = joint(a_, 9 * leg + 3), foot = joint(a_, 9 * leg + 6);
-        hose = fminf(hose, fminf(capsule(q, hip, knee, 0.105f, 0.075f), capsule(q, knee, foot, 0.072f, 0.05f)));
-        v3 mid = knee * 0.45f + foot * 0.55f;
-        boots = fminf(boots, capsule(q, mid, foot, 0.088f, 0.068f));
-        boots = fminf(boots, capsule(q, foot, mk(foot.x, foot.y - 0.02f, foot.z + 0.16f), 0.068f, 0.055f));
-    }
-    float skin = capsule(q, mk(hx, hy, hz), mk(hx, hy + 0.025f, hz), 0.1f);
-    skin = fminf(skin, capsule(q, mk(hx, hy - 0.02f, hz + 0.085f), mk(hx, hy - 0.045f, hz + 0.105f), 0.019f));
-    for (int arm = 0; arm < 2; arm++) {
-        v3 hand = joint(a_, 27 + 9 * arm);
-        skin = fminf(skin, capsule(q, hand, mk(hand.x, hand.y - 0.04f, hand.z + 0.02f), 0.052f));
-    }
-    float beard = capsule(q, mk(hx, hy - 0.07f, hz + 0.045f), mk(hx, hy - 0.17f, hz + 0.065f), 0.072f, 0.022f);
-    float hair = capsule(q, mk(hx, hy + 0.03f, hz - 0.035f), mk(hx, hy - 0.11f, hz - 0.05f), 0.108f, 0.085f);
-    float tip = pose == POSE_BOWED ? 0.35f : (pose == POSE_UP ? -0.3f : 0.05f);
-    float brim_y = hy + 0.085f;
-    float dy = q.y - brim_y, dz = q.z - hz;
-    float c = cosf(tip), s = sinf(tip);
-    float ry = dy * c + dz * s, rz = -dy * s + dz * c;
-    float rad = sqrtf(sq(q.x - hx) + rz * rz);
-    float brim = fmaxf(rad - 0.255f, fabsf(ry - 0.02f * sinf(atan2f(q.x - hx, rz) * 2.0f)) - 0.014f);
-    float crown = capsule(q, mk(hx, brim_y + 0.01f, hz), mk(hx, brim_y + 0.15f * c, hz + 0.15f * s), 0.118f, 0.085f);
-    float hat = fminf(brim, fmaxf(crown, -ry));
-    out.add(coat, M_COAT);
-    out.add(cape, M_CAPE);
-    out.add(belt, M_LEATHER);
-    out.add(fminf(beard, hair), M_HAIR);
-    out.add(hose, M_HOSE);
-    out.add(boots, M_LEATHER);
-    out.add(skin, M_SKIN);
-    out.add(hat, M_HAT);
-    v3 hand = joint(a_, 36);
-    if (a_[45] > 0.0f) {
-        v3 at = lantern_at(a_);
-        float x = q.x - at.x, y = q.y - at.y, z = q.z - at.z;
-        float cage = fmaxf(box(x, y, z, 0.075f, 0.105f, 0.075f),
-                           -fminf(box(x, y, z, 0.056f, 0.08f, 0.2f), box(x, y, z, 0.2f, 0.08f, 0.056f)));
-        cage = fminf(cage, capsule(q, mk(at.x, at.y + 0.11f, at.z), mk(hand.x, hand.y - 0.04f, hand.z), 0.012f));
-        out.add(cage, M_BRASS);
-        out.add(box(x, y, z, 0.045f, 0.065f, 0.045f) - 0.01f, M_FLAME);
-    }
-    if (pose == POSE_CARRY) out.add(capsule(q, mk(-0.2f, 1.62f, -0.75f), mk(-0.2f, 1.62f, 0.8f), 0.11f, 0.095f), M_WOOD);
-    if (pose == POSE_SIGHT) {
-        float ax = hand.x, ay = hand.y - 0.2f, az = hand.z;
-        float x = q.x - ax, y = q.y - ay, z = q.z - az;
-        // A mariner's astrolabe: heavy flat ring, two crossing spokes, the sighting rule with its vanes.
-        float radial = sqrtf(y * y + z * z);
-        float ring = fmaxf(fabsf(radial - 0.138f) - 0.026f, fabsf(x) - 0.014f);
-        ring = fminf(ring, box(x, y, z, 0.009f, 0.013f, 0.13f));
-        ring = fminf(ring, box(x, y, z, 0.009f, 0.13f, 0.013f));
-        ring = fminf(ring, fmaxf(radial - 0.034f, fabsf(x) - 0.022f));
-        ring = fminf(ring, capsule(q, mk(ax, ay - 0.13f, az - 0.103f), mk(ax, ay + 0.13f, az + 0.103f), 0.011f));
-        for (int end = -1; end <= 1; end += 2)
-            ring = fminf(ring, box(x, y - end * 0.083f, z - end * 0.066f, 0.032f, 0.017f, 0.012f));
-        ring = fminf(ring, capsule(q, mk(ax, ay + 0.16f, az), mk(ax, hand.y - 0.03f, az), 0.016f));
-        out.add(ring, M_BRASS);
-    }
-}
-
-__device__ void figure_paint(const float* lat, const float* a_, v3 q, int mat, float t, v3& albedo, v3& emit) {
-    float x = q.x, y = q.y, z = q.z;
-    float weave = 0.82f + 0.36f * noise(lat, x * 26.0f + z * 17.0f, y * 26.0f);
-    v3 coat = rgb(a_[42], a_[43], a_[44]);
-    albedo = coat * weave;
-    emit = splat3(0.0f);
-    if (mat == M_CAPE) albedo = coat * 0.55f * weave;
-    else if (mat == M_HOSE) albedo = rgb(52, 44, 38) * weave;
-    else if (mat == M_LEATHER) albedo = rgb(46, 30, 20) * weave;
-    else if (mat == M_SKIN) albedo = rgb(150, 104, 82);
-    else if (mat == M_HAT) albedo = rgb(26, 22, 20) * weave;
-    else if (mat == M_HAIR) albedo = rgb(44, 30, 20) * weave;
-    else if (mat == M_BRASS) albedo = rgb(132, 102, 56);
-    else if (mat == M_FLAME) albedo = splat3(0.0f);
-    else if (mat == M_WOOD) albedo = rgb(104, 74, 48) * (0.5f + noise(lat, z * 2.0f, y * 60.0f + x * 60.0f));
-    if (mat == M_FLAME) emit = rgb(255, 178, 88) * (5.0f * (0.9f + 0.1f * sinf(t * 11.0f + a_[41]) * sinf(t * 4.3f)));
-    // Shapes against the light, never dolls: only a trace of colour is left in the clothes.
-    albedo = albedo * 0.1f;
-}
-
 // ---------------------------------------------------------------- shared
 
 __device__ inline v3 solid_local(const SolidParams& S, v3 p) {
@@ -437,8 +271,7 @@ __device__ void solid_parts(const SolidParams& S, v3 q, Parts& out) {
     out.n = 0;
     const float* lat = (const float*)S.lattice;
     if (S.kind == SOLID_CABIN) cabin_parts(lat, S.data, q, out);
-    else if (S.kind == SOLID_CROSS) cross_parts(lat, S.data, q, out);
-    else figure_parts(S.data, q, out);
+    else cross_parts(lat, S.data, q, out);
 }
 
 __device__ float solid_sdf(const SolidParams& S, v3 p) {
@@ -515,19 +348,13 @@ __device__ v3 solid_shade(const SolidParams& S, v3 d, float dist) {
     v3 grad = k0 * solid_sdf(S, p + k0 * eps) + k1 * solid_sdf(S, p + k1 * eps) + k2 * solid_sdf(S, p + k2 * eps) +
               k3 * solid_sdf(S, p + k3 * eps);
     v3 normal = unit(grad);
-    if (S.kind == SOLID_FIGURE) {
-        float a = (q.x + q.z) * 38.0f, b = q.y * 30.0f;
-        v3 bump = mk(noise(lat, a, b), noise(lat, a + 61.0f, b + 17.0f), noise(lat, a + 13.0f, b + 71.0f)) + -0.5f;
-        normal = unit(normal + bump * 0.45f);
-    }
     Parts parts;
     solid_parts(S, q, parts);
     int mat = parts.material();
     v3 albedo, emit;
     if (S.kind == SOLID_CABIN) cabin_paint(lat, S.data, q, mat, S.t, albedo, emit);
-    else if (S.kind == SOLID_CROSS) cross_paint(lat, q, mat, albedo, emit);
-    else figure_paint(lat, S.data, q, mat, S.t, albedo, emit);
-    if (S.snow > 0.0f && mat != M_PANE && mat != M_FLAME) {
+    else cross_paint(lat, q, mat, albedo, emit);
+    if (S.snow > 0.0f && mat != M_PANE) {
         float dust = step(0.55f, 0.92f, normal.y) * S.snow * step(0.35f, 0.65f, noise(lat, q.x * 9.0f, q.z * 9.0f));
         albedo = albedo * (1.0f - dust) + rgb(228, 236, 248) * dust;
     }
@@ -549,20 +376,7 @@ __device__ v3 solid_shade(const SolidParams& S, v3 d, float dist) {
     float ao = clampf(1.0f - occ, 0.12f, 1.0f);
     v3 ambient = load3(S.sky) * (0.5f + 0.5f * normal.y) + load3(S.ground) * (0.5f - 0.5f * normal.y);
     v3 light = load3(S.sun_color) * (lambert * vis) + ambient * ao;
-    for (int i = 0; i < S.lamps_n; i++) {
-        const float* lamp = S.lamps + 7 * i;
-        v3 to = load3(lamp) - p;
-        float away = length(to);
-        float facing = fmaxf(dot(normal, to) / fmaxf(away, 1e-3f) * 0.8f + 0.2f, 0.0f);
-        light = light + load3(lamp + 3) * (facing / powf(1.0f + sq(away / lamp[6]), 1.5f));
-    }
     v3 col = albedo * light + emit;
-    if (S.rim > 0.0f && S.kind == SOLID_FIGURE && mat != M_FLAME) {
-        float edge = clamp01(1.0f + dot(normal, d));
-        edge = sq(sq(edge));
-        v3 root = mk(sqrtf(albedo.x), sqrtf(albedo.y), sqrtf(albedo.z));
-        col = col + load3(S.sun_color) * root * (edge * S.rim * (0.2f + 0.8f * vis));
-    }
     return col;
 }
 

@@ -13,6 +13,9 @@ priv struct Kernels {
     bloom_down: u64, blur_x: u64, blur_y: u64, bloom_up: u64, grade: u64, stamp: u64, plate: u64,
     solid_trace: u64, solid_paint: u64, solid_bake: u64, paper_sheet: u64, paper_focus: u64,
     planet_path: u64, planet_paint: u64, relief_paint: u64, fill: u64,
+    img_resize: u64, img_blur: u64, img_dilate: u64, img_plane: u64, layer_view: u64, sheet_table: u64, sheet_view: u64, chalk_line: u64,
+    chalk_over: u64,
+    sheet_light: u64, flake_draw: u64, flake_clear: u64, flake_over: u64, field_view: u64, develop: u64,
 }
 
 pub struct Engine {
@@ -40,7 +43,7 @@ pub struct Engine {
 
 pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
     let sources: Vec<str> = []
-    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu"] {
+    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu"] {
         sources.push(std.sys.Fs.read_text("${tools.kernels}/$name")?)
     }
     let gpu = Gpu.open(tools.nvrtc, sources.view_of())?
@@ -65,6 +68,21 @@ pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.s
         planet_paint: gpu.kernel("planet_paint")?,
         relief_paint: gpu.kernel("relief_paint")?,
         fill: gpu.kernel("fill")?,
+        img_resize: gpu.kernel("img_resize")?,
+        img_blur: gpu.kernel("img_blur")?,
+        img_dilate: gpu.kernel("img_dilate")?,
+        img_plane: gpu.kernel("img_plane")?,
+        layer_view: gpu.kernel("layer_view")?,
+        sheet_table: gpu.kernel("sheet_table")?,
+        sheet_view: gpu.kernel("sheet_view")?,
+        chalk_line: gpu.kernel("chalk_line")?,
+        chalk_over: gpu.kernel("chalk_over")?,
+        sheet_light: gpu.kernel("sheet_light")?,
+        flake_draw: gpu.kernel("flake_draw")?,
+        flake_clear: gpu.kernel("flake_clear")?,
+        flake_over: gpu.kernel("flake_over")?,
+        field_view: gpu.kernel("field_view")?,
+        develop: gpu.kernel("develop")?,
     }
     let n = format.width * format.height
     // The widest low-resolution bloom buffer: a seventh of the frame on each side.
@@ -96,6 +114,13 @@ pub fn Engine.read_frame(mut engine: Engine) needs { Native } fails { Failure } 
 }
 
 pub fn Engine.frame_bytes(engine: Engine) -> [u8] from { engine } { engine.pixels.view_of() }
+
+/// Replaces the finished frame with `width * height` RGB bytes: a composite made from earlier frames, or a frame of
+/// footage.
+pub fn Engine.write_frame(mut engine: Engine, rgb: [u8]) needs { Native } fails { Failure } {
+    if rgb.len() != engine.width * engine.height * 3 { fail Failure { what: "a frame of ${rgb.len()} bytes does not fit" } }
+    engine.gpu.upload_bytes(engine.frame, rgb)?
+}
 
 /// Device memory in use by every process, and this engine's own allocations, in bytes.
 pub fn Engine.memory(engine: Engine) -> (u64, u64) needs { Native } fails { Failure } {

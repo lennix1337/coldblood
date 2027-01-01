@@ -5,9 +5,9 @@ namespace coldblood
 @derive(Copy)
 pub struct Sheet { pub width: u64, pub height: u64, pub aspect: f32, priv buffer: u64 }
 
-/// The lamp over a sheet (position in sheet coordinates: u right, v down), its strength and what the cold did to the lens.
+/// The lamp over a sheet (position in sheet coordinates: u right, v down), and its strength.
 @derive(Copy)
-pub struct PaperLight { pub lamp_u: f64 = 0.2, pub lamp_v: f64 = 0.7, pub candle: f64 = 1.0, pub warmth: f32 = 1.0, pub frost: f32 = 0.0 }
+pub struct PaperLight { pub lamp_u: f64 = 0.2, pub lamp_v: f64 = 0.7, pub candle: f64 = 1.0, pub warmth: f32 = 1.0 }
 
 /// Reads a picture once and keeps it on the card, at most 8192 pixels wide.
 pub fn Engine.sheet(mut engine: Engine, path: str) -> Sheet needs { Native, std.sys.Process } fails { Failure, std.sys.IoError } {
@@ -37,7 +37,7 @@ pub fn Engine.paper(mut engine: Engine, sheet: Sheet, motes: [f32], camera: Came
         color: engine.color, depth: engine.depth, sheet: sheet.buffer, lattice: engine.lattice, blurred: engine.bloom,
         w: engine.width.to_i32(), h: engine.height.to_i32(), tw: sheet.width.to_i32(), th: sheet.height.to_i32(),
         cam: camera.params(), aspect: sheet.aspect, lamp_x: lamp.x, lamp_y: lamp.y,
-        light: (2.0 * light.candle * flicker).to_f32(), warmth: light.warmth, frost: light.frost,
+        light: (2.0 * light.candle * flicker).to_f32(), warmth: light.warmth,
         focus: -camera.eye.z / camera.forward.z,
     }
     engine.gpu.paper(engine.kernels.paper_sheet, PaperParams { ..p }, engine.width, engine.height)?

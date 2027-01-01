@@ -176,11 +176,6 @@ pub struct Look {
     pub rime: f32 = 1.0,
 }
 
-/// Small warm lights, people that darken the ground under them and footprints.
-pub struct Lamp { pub at: Vec3, pub color: Vec3, pub reach: f32 }
-pub struct Spot { pub x: f32, pub z: f32 }
-pub struct Marks { pub lamps: Vec<Lamp> = [], pub men: Vec<Spot> = [], pub prints: Vec<Spot> = [] }
-
 /// A near and a far grid in device memory, plus the buildings standing in the near one.
 pub struct Landscape {
     priv near_height: u64, priv near_material: u64, priv bare_height: u64, priv bare_material: u64, priv far_height: u64, priv far_material: u64,
@@ -213,7 +208,7 @@ pub fn Engine.bare_ground(mut engine: Engine, mut land: Landscape, bare: Grid) n
 
 /// Draws the landscape over the whole frame, colour and depth. With `solid`, the buildings are left
 /// out, to be drawn as solids.
-pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera, look: Look, t: f64, marks: Marks, solid: bool = false) needs { Native } fails { Failure } {
+pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera, look: Look, t: f64, solid: bool = false) needs { Native } fails { Failure } {
     let p = Land {
         color: engine.color, depth: engine.depth,
         near_height: if solid { land.bare_height } else { land.near_height },
@@ -238,31 +233,6 @@ pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera
         p.houses[6 * i + 3] = h.width
         p.houses[6 * i + 4] = h.depth
         p.houses[6 * i + 5] = h.wall
-    }
-    let lamps = std.num.min(marks.lamps.len(), 24u64)
-    p.lamps_n = lamps.to_i32()
-    for i in 0u64..lamps {
-        let at = marks.lamps[i].at
-        let color = marks.lamps[i].color
-        p.lamps[7 * i] = at.x
-        p.lamps[7 * i + 1] = at.y
-        p.lamps[7 * i + 2] = at.z
-        p.lamps[7 * i + 3] = color.x
-        p.lamps[7 * i + 4] = color.y
-        p.lamps[7 * i + 5] = color.z
-        p.lamps[7 * i + 6] = marks.lamps[i].reach
-    }
-    let men = std.num.min(marks.men.len(), 16u64)
-    p.men_n = men.to_i32()
-    for i in 0u64..men {
-        p.men[2 * i] = marks.men[i].x
-        p.men[2 * i + 1] = marks.men[i].z
-    }
-    let prints = std.num.min(marks.prints.len(), 64u64)
-    p.prints_n = prints.to_i32()
-    for i in 0u64..prints {
-        p.prints[2 * i] = marks.prints[i].x
-        p.prints[2 * i + 1] = marks.prints[i].z
     }
     engine.gpu.land(engine.kernels.land, p, engine.width, engine.height)?
 }

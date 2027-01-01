@@ -95,7 +95,7 @@ fn Scene.draw(scene: Scene, mut engine: coldblood.Engine, frame: coldblood.Frame
         wind_x: 2.0, wind_z: 0.8,
         ground: coldblood.rgb(92.0, 108.0, 46.0), rock: coldblood.rgb(112.0, 104.0, 92.0), foliage: coldblood.rgb(40.0, 72.0, 34.0),
     }
-    engine.draw_landscape(scene.land, camera, look, frame.t, coldblood.Marks {})?
+    engine.draw_landscape(scene.land, camera, look, frame.t)?
     let grade = coldblood.Grade {
         shadow: coldblood.v3(0.94, 0.99, 1.08), light: coldblood.v3(1.05, 1.0, 0.94), contrast: 1.08, saturation: 1.05,
     }

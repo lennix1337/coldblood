@@ -12,33 +12,30 @@ memory. Coldblood draws the same shot with no Python and no PyTorch, and the [fr
 
 ## Speed
 
-The 105 second documentary (3149 frames, 1920x1080, 30 fps, 19 shots), drawn by both renderers on an
-RTX 4070 SUPER with the same NVENC settings:
+The 106 second documentary opening (3191 frames, 1920x1080, 30 fps, 19 shots), drawn by both renderers
+on an RTX 4070 SUPER with the same NVENC settings:
 
 | | Python and PyTorch | Coldblood |
 |---|---|---|
-| Draw and encode all frames | 1 h 56 min | 25 s |
-| With start-up, one run per shot | 1 h 59 min | 2 min 35 s |
-| Highest card memory in use | 10.7 GiB | 2.6 GiB |
-| Highest process memory | 2.9 GiB | 0.36 GiB |
+| Whole film with sound, one run | about 1 h 3 min | 47 s |
+| Highest card memory in use | | 3.9 GiB |
+| Highest process memory | | 0.70 GiB |
 
-Coldblood renders the whole film in one run in 35 s, start-up included (3.0 GiB of card memory).
+The Python figure adds its frame times (60 min), its painting clips (3 min) and its sound mix (7 s). It
+ran shot by shot and waited for the card in between, so its start-up is not counted. The Coldblood figure
+is the wall time of one run, start-up included; two runs gave 47.2 s and 47.3 s.
 
 | Kind of shot | Frames | Python, ms per frame | Coldblood, ms per frame | Times faster |
 |---|---|---|---|---|
-| Landscape with solids (people, cabins) | 1187 | 5559 | 13.3 | 418 |
-| Landscape with water or ice | 252 | 993 | 6.3 | 158 |
-| Still pictures | 645 | 62 | 4.1 | 15 |
-| Planet | 1065 | 65 | 4.4 | 15 |
+| Landscape with solids (people, cabins) | 569 | 5728 | 10.6 | 539 |
+| Landscape with water or ice | 252 | 958 | 6.2 | 154 |
+| Paintings and prints | 618 | 300 | 9.9 | 30 |
+| Still pictures | 645 | 57 | 4.1 | 14 |
+| Planet | 1107 | 64 | 4.3 | 15 |
 
-The smallest gain of any shot is 11 times per frame. Start-up is the other cost: a run takes 5 to 9 s
-before and after its frames, so a short single shot gains much less than the table suggests. One shot of
-118 frames takes 125 s with Python and 6.2 s with Coldblood, of which 0.75 s are frames.
-
-How it was measured: one process per shot, Python then Coldblood, the same frames, Coldblood with
-`--only <shot> --force`. One shot ran three times for each renderer; the others ran once. Card memory is
-the whole card as the CUDA driver reports it after each frame, so it includes about 0.75 GiB used by
-the desktop. Every frame of every run is in [`compare/frames.csv`](compare/frames.csv).
+The smallest gain of any shot is 10 times per frame. Card memory is the whole card as the CUDA driver
+reports it after each frame, so it includes about 0.75 GiB used by the desktop. Every frame of every run
+is in [`compare/frames.csv`](compare/frames.csv); the Python painting rows there only read the ready clips.
 
 This is a first version. The list of what is missing is below.
 
@@ -49,26 +46,33 @@ This is a first version. The list of what is missing is below.
 - **Landscape:** height fields (a detailed one near, a coarse one far), stamped trees and box houses,
   sky and clouds, sun shadows, water with waves and reflections, height fog. The scene chooses the
   colours of ground, rock and foliage, and can lay snow.
-- **Solids:** signed-distance figures, cabins, crosses and lanterns, lit like the landscape, with footprints and
-  shadows on the ground.
+- **Solids:** signed-distance cabins and crosses, lit like the landscape, with shadows on the ground.
 - **Particles:** chimney smoke, falling snow, drifting wind ribbons, stars, dots that pulse on a place.
 - **Planet:** a globe from your own equirectangular pictures (day, night, relief), lines along parallels, a
-  current, a graticule, and a piece of it raised into 3D relief.
+  current, a graticule, a map of your own laid on it (colour and opacity), and a piece of it raised into 3D
+  relief.
 - **Pictures:** still images as flat sheets that a camera flies over, in 3D, with depth of field. Very large
   JPEGs are decoded at a fraction of their size.
+- **Paintings and prints:** a painting split into depth planes that move against each other, or a print lit
+  by a candle on a wooden table, with lines underlined in red chalk and snowflakes in front. The planes need the ONNX Runtime library (1.17 or
+  newer) and a Depth Anything V2 model in ONNX form, which you supply.
 - **Finish:** bloom, filmic curve, colour grade, vignette, grain, fade.
+- **Sound:** 16-bit WAV in and out, resampling, Butterworth filters, convolution reverb, and loudness set by
+  ffmpeg.
 - **Text:** TrueType labels with a soft shadow, plates behind text and flat rules.
 - **Timeline:** named shots, one video file per shot, joined at the end. A render that stops resumes
   at the first unfinished shot. Single frames can be saved as PNG.
+- **Frames of your own:** a frame can be handed over as raw RGB bytes, for example read from another clip.
 - **Output:** any frame size and frame rate per scene; H.264 by NVENC in bt709.
 
-The example uses the landscape, smoke, finish, text and timeline. The other parts draw a 105 second
+The example uses the landscape, smoke, finish, text and timeline. The other parts draw and mix a 106 second
 documentary that is not in this repository; they have no example yet.
 
 ## Not there yet
 
 Video input, compositing of layers over filmed clips, subtitles, animated maps, loading 3D models
-(the solids are built in code), audio. Linux, macOS and non-NVIDIA cards are not supported.
+(the solids are built in code), playing or recording audio. Linux, macOS and non-NVIDIA cards are not
+supported.
 
 ## Build
 
@@ -132,8 +136,9 @@ Copy `examples/lake` to `examples/yours`, rename the package, and build it with
 - **CUDA C** (`kernels/`): everything that runs per pixel or per particle on the GPU: ray march,
   shading, sky, water, fog, solids, planet, relief, pictures, particle splats, bloom, grade and text
   compositing. NVRTC compiles it when the program starts.
-- **Blood** (`engine/`, `examples/`): everything else: loading CUDA and NVRTC, GPU memory, camera,
-  grids, particle motion, text rasterizing, data and picture readers, timeline, resume and the encoder.
+- **Blood** (`engine/`, `examples/`): everything else: loading CUDA, NVRTC and ONNX Runtime, GPU memory,
+  camera, grids, particle motion, text rasterizing, data and picture readers, the inpainting behind the
+  depth planes, sound, timeline, resume and the encoder.
 
 ## Compare
 
@@ -145,9 +150,9 @@ and its data are not part of this repository.
 
 | Frame | PSNR | SSIM | PSNR after a 2 px blur |
 |---|---|---|---|
-| 122 | 36.9 dB | 0.861 | 43.8 dB |
-| 170 | 35.7 dB | 0.853 | 43.2 dB |
-| 217 | 35.5 dB | 0.818 | 42.7 dB |
+| 122 | 36.9 dB | 0.853 | 43.2 dB |
+| 170 | 35.7 dB | 0.846 | 42.4 dB |
+| 217 | 35.5 dB | 0.810 | 41.9 dB |
 
 The difference is the film grain, which each renderer draws from its own random numbers, and the
 edges of the letters, which two different rasterizers draw. The blur removes most of the grain. To

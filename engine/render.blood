@@ -69,7 +69,7 @@ pub fn render(mut engine: Engine, shots: [Shot], job: Job, draw: |mut Engine, Fr
     needs { Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
     if shots.len() == 0 { return }
     let fps = engine.fps
-    let frames = std.f64.round(shots[shots.len() - 1].end * fps.to_f64()).to_u64()
+    let frames = std.f64.round_ties_even(shots[shots.len() - 1].end * fps.to_f64()).to_u64()
     std.sys.Fs.make_dir_all("${job.out}/shots")?
     if job.stills.len() > 0 {
         std.sys.Fs.make_dir_all("${job.out}/stills")?

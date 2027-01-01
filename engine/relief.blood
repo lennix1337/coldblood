@@ -9,9 +9,35 @@ pub struct Relief {
     priv height: u64, priv heights: Vec<f32>, priv grid_w: u64, priv grid_h: u64,
 }
 
-/// `day` and `elevation` (grey, 255 = `metres_at_white`) cover the box; heights are drawn `exaggeration` times.
+/// A 9 x 9 mean of `h` x `w` values, the edges repeated.
+priv fn smooth9(values: [f32], w: u64, h: u64) -> Vec<f32> {
+    let rows: Vec<f32> = Vec.filled<f32>(w * h, 0.0)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let sum: f32 = 0.0
+            for k in 0u64..9u64 {
+                sum = sum + values[y * w + std.num.min(std.num.max(x + k, 4) - 4, w - 1)]
+            }
+            rows[y * w + x] = sum
+        }
+    }
+    let out: Vec<f32> = Vec.filled<f32>(w * h, 0.0)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let sum: f32 = 0.0
+            for k in 0u64..9u64 {
+                sum = sum + rows[std.num.min(std.num.max(y + k, 4) - 4, h - 1) * w + x]
+            }
+            out[y * w + x] = sum / 81.0
+        }
+    }
+    out
+}
+
+/// `day` and `elevation` (grey, 255 = `metres_at_white`) cover the box; heights are drawn `exaggeration` times and
+/// rounded off `smoothing` times by a 9 x 9 mean.
 pub fn Engine.relief(mut engine: Engine, day: Picture, elevation: Picture, lon0: f64, lon1: f64, lat0: f64, lat1: f64,
-    metres_at_white: f32, exaggeration: f32) -> Relief needs { Native } fails { Failure } {
+    metres_at_white: f32, exaggeration: f32, smoothing: u64 = 0, true_lat: Option<f64> = .None) -> Relief needs { Native } fails { Failure } {
     let w = elevation.width
     let h = elevation.height
     // A 3 x 3 mean takes the steps out of the 8-bit heights.
@@ -30,10 +56,16 @@ pub fn Engine.relief(mut engine: Engine, day: Picture, elevation: Picture, lon0:
             heights.push(sum.to_f32() * scale)
         }
     }
+    for _ in 0u64..smoothing { heights = smooth9(heights.view_of(), w, h) }
     let height = engine.gpu.alloc(w * h * 4)?
     engine.gpu.upload(height, heights.view_of())?
     let day_buffer = engine.upload_picture(day)?
-    let middle = std.f64.cos((lat0 + lat1) / 2.0 * 3.141592653589793 / 180.0)
+    // Degrees of longitude are as wide as at `true_lat`, by default the middle of the box.
+    let at = match true_lat {
+        .Some(lat) => lat,
+        .None => (lat0 + lat1) / 2.0,
+    }
+    let middle = std.f64.cos(at * 3.141592653589793 / 180.0)
     Relief {
         lon0, lon1, lat0, lat1, size_x: ((lon1 - lon0) * 111.2 * middle / 100.0).to_f32(), size_z: ((lat1 - lat0) * 111.2 / 100.0).to_f32(),
         day: day_buffer, day_w: day.width, day_h: day.height, height, heights, grid_w: w, grid_h: h,
@@ -64,13 +96,17 @@ pub fn Relief.ground(land: Relief, x: f32, z: f32) -> f32 {
     a * (1.0 - fy) + b * fy
 }
 
-/// Draws the relief over the whole frame under a sun in direction `sun`; `depth` receives its distance.
-pub fn Engine.draw_relief(mut engine: Engine, land: Relief, camera: Camera, sun: Vec3) needs { Native } fails { Failure } {
+/// Draws the relief over the whole frame under a sun in direction `sun`; `depth` receives its distance. The heights
+/// are multiplied by `heights`, `haze` is its density per world unit and `settle` starts the shadow rays on the surface
+/// instead of where the march overshot under it.
+pub fn Engine.draw_relief(mut engine: Engine, land: Relief, camera: Camera, sun: Vec3, heights: f32 = 1.0,
+    haze: f32 = 0.055, settle: bool = false) needs { Native } fails { Failure } {
     let p = ReliefParams {
         color: engine.color, depth: engine.depth, day: land.day, height: land.height,
         w: engine.width.to_i32(), h: engine.height.to_i32(), day_w: land.day_w.to_i32(), day_h: land.day_h.to_i32(),
         height_w: land.grid_w.to_i32(), height_h: land.grid_h.to_i32(),
         cam: camera.params(), size_x: land.size_x, size_z: land.size_z, sun: sun.array(),
+        heights, haze, settle: if settle { 1i32 } else { 0i32 },
     }
     engine.gpu.relief(engine.kernels.relief_paint, p, engine.width, engine.height)?
 }

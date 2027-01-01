@@ -1,9 +1,6 @@
 // Height-field landscape: ray march, sky, snow, trees, log buildings, water with drifting ice, height fog.
 
 #define MAX_HOUSES 16
-#define MAX_LAMPS 24
-#define MAX_MEN 16
-#define MAX_PRINTS 64
 #define MATERIAL_TREE 1.0f
 #define MATERIAL_WALL 2.0f
 #define MATERIAL_ROOF 3.0f
@@ -20,11 +17,8 @@ struct Land {
     float fog_density, fog_falloff, clouds, ground_snow, ice, windows, wind[2];
     float ground[3], rock[3], foliage[3];  // dry ground, bare rock and tree albedo, linear
     float rime;  // frost on lit window panes
-    int solid, houses_n, lamps_n, men_n, prints_n, pad1;
+    int solid, houses_n;
     float houses[MAX_HOUSES * 6];  // x, base, z, width, depth, wall height
-    float lamps[MAX_LAMPS * 7];    // position, colour, reach
-    float men[MAX_MEN * 2];
-    float prints[MAX_PRINTS * 2];
 };
 
 __device__ inline float bilinear(const float* g, int res, float x, float z, float half) {
@@ -233,34 +227,6 @@ __device__ v3 shade(const Land& L, const float* grid, const float* grid_material
                 col = col + rgb(255, 160, 70) * spill * albedo * 3.0f;
             }
         }
-    }
-    for (int i = 0; i < L.lamps_n; i++) {
-        const float* lamp = L.lamps + 7 * i;
-        v3 to = load3(lamp) - p;
-        float away = length(to);
-        float facing = fmaxf(dot(normal, to) / fmaxf(away, 1e-3f), 0.0f);
-        col = col + albedo * load3(lamp + 3) * facing * (1.0f / powf(1.0f + sq(away / lamp[6]), 1.5f));
-    }
-    if (L.men_n > 0) {
-        float flatness = sqrtf(sun.x * sun.x + sun.z * sun.z);
-        float sx = sun.x / fmaxf(flatness, 1e-6f), sz = sun.z / fmaxf(flatness, 1e-6f);
-        float len = fminf(1.8f * flatness / fmaxf(sun.y, 0.05f), 7.0f);
-        float dark = 1.0f;
-        for (int i = 0; i < L.men_n; i++) {
-            float rx = x - L.men[2 * i], rz = z - L.men[2 * i + 1];
-            dark = dark * (1.0f - 0.6f * expf(-(rx * rx + rz * rz) / 0.16f));
-            float along = -(rx * sx + rz * sz);
-            float across = rx * sz - rz * sx;
-            float cast = expf(-sq(across / 0.3f)) * step(0.0f, 0.25f, along) * (1.0f - step(len * 0.6f, len, along));
-            dark = dark * (1.0f - 0.42f * cast);
-        }
-        col = col * dark;
-    }
-    if (L.prints_n > 0 && dist < 80.0f) {
-        float gap = 1e30f;
-        for (int i = 0; i < L.prints_n; i++)
-            gap = fminf(gap, sqrtf(sq(x - L.prints[2 * i]) + sq(z - L.prints[2 * i + 1])));
-        col = col * (0.62f + 0.38f * step(0.06f, 0.17f, gap));
     }
     if (L.solid) return col;
     return openings(L, lat, p, col);

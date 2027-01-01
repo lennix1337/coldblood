@@ -1,0 +1,611 @@
+/// Flat pictures filmed by a moving camera: paintings cut into depth planes so the camera shows parallax, a sheet of
+/// paper on a table seen in perspective, flakes in front of the lens and one finishing look. Arithmetic follows
+/// OpenCV's and NumPy's, in 8-bit display values.
+namespace coldblood
+
+/// A view into a picture: centre and width as fractions of it, and how much the far edge widens (`tilt`, tables only).
+@derive(Copy)
+pub struct Window { pub cx: f64, pub cy: f64, pub width: f64, pub tilt: f64 = 0.0 }
+
+pub fn Window.to(a: Window, b: Window, k: f64) -> Window {
+    Window { cx: a.cx + (b.cx - a.cx) * k, cy: a.cy + (b.cy - a.cy) * k, width: a.width + (b.width - a.width) * k, tilt: a.tilt + (b.tilt - a.tilt) * k }
+}
+
+@derive(Copy)
+priv struct Level { address: u64, width: u64, height: u64 }
+
+/// Three planes of one picture; behind each nearer plane the farther one is filled in.
+pub struct Painting { priv width: u64, priv far: Vec<Level>, priv middle: Vec<Level>, priv near: Vec<Level> }
+
+/// A sheet of paper on a dark wooden table.
+pub struct Tabletop { priv address: u64, priv width: u64, priv height: u64, priv pad: u64, priv sheet_width: u64, priv sheet_height: u64 }
+
+/// One depth of falling flakes: how many, their radius and blur in pixels, speed and opacity.
+@derive(Copy)
+pub struct FlakeSet { pub count: u64, pub size: f64, pub blur: f64, pub speed: f64, pub alpha: f32 }
+
+pub struct Flakes { priv sets: Vec<FlakeSet>, priv seeds: Vec<f64> }
+
+/// The finishing of a flat picture. `clouds` is the depth of a drifting cloud shadow, 0 for none.
+pub struct Development {
+    pub tint: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    pub lift: f32 = 1.0,
+    pub clouds: f32 = 0.0,
+}
+
+const FALL_W: u64 = 480
+const FALL_H: u64 = 270
+const MOST_FLAKES: u64 = 4096
+const MOST_TAPS: u64 = 512
+
+/// Device buffers the flat kernels work in, the size of the engine's frame.
+pub struct Studio {
+    priv canvas: u64,
+    priv work: u64,
+    priv soft: u64,
+    priv shade: u64,
+    priv cover: u64,
+    priv layer: u64,
+    priv fall: u64,
+    priv grain: u64,
+    priv field: u64,
+    priv flakes: u64,
+    priv weights: u64,
+    priv normal: Normal,
+}
+
+priv fn Engine.img(mut engine: Engine, function: u64, p: ImageParams) needs { Native } fails { Failure } {
+    let width = p.w.to_u64()
+    let height = p.h.to_u64()
+    engine.gpu.image(function, p, width, height)?
+}
+
+/// Normalised Gaussian weights, `spread` standard deviations to each side (3 for bytes, 4 for floats, as OpenCV).
+priv fn gaussian(sigma: f64, spread: f64) -> Vec<f32> {
+    let size = std.f64.round_ties_even(sigma * spread * 2.0 + 1.0).to_u64()
+    if size % 2 == 0 { size += 1 }
+    let half = size / 2
+    let raw: Vec<f64> = []
+    let sum = 0.0
+    for i in 0u64..size {
+        let x = i.to_f64() - half.to_f64()
+        let w = std.f64.exp(-(x * x) / (2.0 * sigma * sigma))
+        raw.push(w)
+        sum = sum + w
+    }
+    let out: Vec<f32> = []
+    for w in raw { out.push((w / sum).to_f32()) }
+    out
+}
+
+/// What a Gaussian blur reads and writes. Kind: 0 bytes, 1 floats, 2 unsigned ints.
+@derive(Copy)
+priv struct Blur { src: u64, mid: u64, dst: u64, width: u64, height: u64, channels: u64, kind: i32, to_float: bool, sigma: f64, spread: f64 }
+
+priv fn Studio.blur(studio: Studio, mut engine: Engine, blur: Blur) needs { Native } fails { Failure } {
+    let weights = gaussian(blur.sigma, blur.spread)
+    engine.gpu.upload(studio.weights, weights.view_of())?
+    let radius = (weights.len() / 2).to_i32()
+    let across = ImageParams {
+        src: blur.src, dst: blur.mid, a: studio.weights, w: blur.width.to_i32(), h: blur.height.to_i32(),
+        i0: 0i32, i1: radius, i2: blur.channels.to_i32(), i3: blur.kind, f: floats([1.0]),
+    }
+    engine.img(engine.kernels.img_blur, across)?
+    let down = ImageParams {
+        src: blur.mid, dst: blur.dst, a: studio.weights, w: blur.width.to_i32(), h: blur.height.to_i32(),
+        i0: 1i32, i1: radius, i2: blur.channels.to_i32(), i3: 1i32, f: floats([if blur.to_float { 1.0f32 } else { 0.0f32 }]),
+    }
+    engine.img(engine.kernels.img_blur, down)?
+}
+
+priv fn floats(values: [f32]) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0u64..values.len() { out[i] = values[i] }
+    out
+}
+
+/// What a resize reads and writes. Filter: 0 area, 1 linear, 2 cubic. `step` is source pixels per output pixel.
+@derive(Copy)
+priv struct Resize {
+    src: u64, dst: u64, from_w: u64, from_h: u64, width: u64, height: u64, channels: u64, filter: i32,
+    float_in: bool = false, float_out: bool = false, step_x: f64 = 0.0, step_y: f64 = 0.0,
+    threshold: Option<f32> = .None, gamma: f32 = 1.0,
+}
+
+priv fn Engine.resize(mut engine: Engine, r: Resize) needs { Native } fails { Failure } {
+    let step_x = if r.step_x > 0.0 { r.step_x } else { r.from_w.to_f64() / r.width.to_f64() }
+    let step_y = if r.step_y > 0.0 { r.step_y } else { r.from_h.to_f64() / r.height.to_f64() }
+    let cut: f32 = 0.0
+    let binary: f32 = 0.0
+    if r.threshold is .Some(value) {
+        cut = value
+        binary = 1.0
+    }
+    engine.img(engine.kernels.img_resize, ImageParams {
+        src: r.src, dst: r.dst, w: r.width.to_i32(), h: r.height.to_i32(), sw: r.from_w.to_i32(), sh: r.from_h.to_i32(),
+        i0: r.channels.to_i32(), i1: if r.float_in { 1i32 } else { 0i32 }, i2: if r.float_out { 1i32 } else { 0i32 }, i3: r.filter,
+        f: floats([step_x.to_f32(), step_y.to_f32(), cut, binary, r.gamma]),
+    })?
+}
+
+/// A grey byte image dilated by a square of side `2 * radius + 1`.
+priv fn Engine.dilate(mut engine: Engine, src: u64, mid: u64, dst: u64, width: u64, height: u64, radius: i32)
+    needs { Native } fails { Failure } {
+    engine.img(engine.kernels.img_dilate, ImageParams { src, dst: mid, w: width.to_i32(), h: height.to_i32(), i0: 0i32, i1: radius })?
+    engine.img(engine.kernels.img_dilate, ImageParams { src: mid, dst, w: width.to_i32(), h: height.to_i32(), i0: 1i32, i1: radius })?
+}
+
+pub fn Studio.open(mut engine: Engine) -> Studio needs { Native } fails { Failure } {
+    let n = engine.width * engine.height
+    let canvas = engine.gpu.alloc(n * 12)?
+    let work = engine.gpu.alloc(n * 12)?
+    let soft = engine.gpu.alloc(n * 12)?
+    let shade = engine.gpu.alloc(n * 4)?
+    let cover = engine.gpu.alloc(n * 4)?
+    let layer = engine.gpu.alloc(n)?
+    let fall = engine.gpu.alloc(FALL_W * FALL_H * 4)?
+    let grain = engine.gpu.alloc(n)?
+    let field = engine.gpu.alloc(9 * 30 * 4)?
+    let flakes = engine.gpu.alloc(MOST_FLAKES * 12)?
+    let weights = engine.gpu.alloc(MOST_TAPS * 4)?
+    // The vignette.
+    let shape: Vec<f32> = Vec.with_capacity<f32>(FALL_W * FALL_H)
+    for j in 0u64..FALL_H {
+        let y = -1.0 + 2.0 * j.to_f64() / (FALL_H - 1).to_f64()
+        for i in 0u64..FALL_W {
+            let x = -1.0 + 2.0 * i.to_f64() / (FALL_W - 1).to_f64()
+            let out = std.f64.clamp((x * x + y * y) - 0.35, 0.0, 1.4)
+            shape.push((1.0 - 0.5 * out / 1.4).to_f32())
+        }
+    }
+    engine.gpu.upload(fall, shape.view_of())?
+    let rng = Pcg64.seeded(7u32)
+    let cloud: Vec<f32> = []
+    for _ in 0u64..270u64 { cloud.push(rng.random().to_f32()) }
+    engine.gpu.upload(field, cloud.view_of())?
+    Studio { canvas, work, soft, shade, cover, layer, fall, grain, field, flakes, weights, normal: Normal.new() }
+}
+
+priv fn percentile(sorted: [f32], q: f64) -> f32 {
+    let at = q / 100.0 * (sorted.len() - 1).to_f64()
+    let low = std.f64.floor(at).to_u64()
+    let high = std.num.min(low + 1, sorted.len() - 1)
+    let part = (at - low.to_f64()).to_f32()
+    sorted[low] + (sorted[high] - sorted[low]) * part
+}
+
+/// Nearness of every pixel of an RGB picture, 0 far to 1 near, from a monocular depth model; returns the map and its
+/// size. The model sees the picture with its longest side at 770 and both sides multiples of 14.
+priv fn Engine.depth_of(mut engine: Engine, image: u64, width: u64, height: u64, model: coldblood.Model)
+    -> (Vec<f32>, u64, u64) needs { Native } fails { Failure } {
+    let k = 770.0 / std.num.max(width, height).to_f64()
+    let sw = std.f64.round_ties_even(width.to_f64() * k / 14.0).to_u64() * 14
+    let sh = std.f64.round_ties_even(height.to_f64() * k / 14.0).to_u64() * 14
+    let small = engine.gpu.alloc(sw * sh * 3)?
+    engine.resize(Resize { src: image, dst: small, from_w: width, from_h: height, width: sw, height: sh, channels: 3u64, filter: 0i32 })?
+    let pixels: Vec<u8> = Vec.filled<u8>(sw * sh * 3, 0u8)
+    engine.gpu.download(small, mut pixels)?
+    engine.gpu.free(small, sw * sh * 3)?
+    let mean: [f64; 3] = [0.485, 0.456, 0.406]
+    let deviation: [f64; 3] = [0.229, 0.224, 0.225]
+    let input: Vec<f32> = Vec.with_capacity<f32>(sw * sh * 3)
+    for c in 0u64..3u64 {
+        for i in 0u64..(sw * sh) {
+            let v = pixels[i * 3 + c].to_f32() / 255.0
+            input.push(((v.to_f64() - mean[c]) / deviation[c]).to_f32())
+        }
+    }
+    let (out, shape) = model.run(input, [1i64, 3i64, sh.to_i64(), sw.to_i64()])?
+    let rows = shape[shape.len() - 2]
+    let cols = shape[shape.len() - 1]
+    let sorted = out.clone()
+    sorted.sort_by { (a: f32, b: f32) -> Ordering => if a < b { .Less } else if b < a { .Greater } else { .Equal } }
+    let low = percentile(sorted.view_of(), 1.0)
+    let high = percentile(sorted.view_of(), 99.0)
+    let near: Vec<f32> = Vec.with_capacity<f32>(out.len())
+    for v in out { near.push(std.f32.clamp((v - low) / (high - low), 0.0, 1.0)) }
+    (near, cols, rows)
+}
+
+/// Half-size levels of an RGBA plane until it is no wider than the frame, so a wide view is not aliased.
+priv fn Engine.levels(mut engine: Engine, first: Level) -> Vec<Level> needs { Native } fails { Failure } {
+    let out: Vec<Level> = [first]
+    while out[out.len() - 1].width > engine.width {
+        let above = out[out.len() - 1]
+        let width = std.f64.round_ties_even(above.width.to_f64() * 0.5).to_u64()
+        let height = std.f64.round_ties_even(above.height.to_f64() * 0.5).to_u64()
+        let below = engine.gpu.alloc(width * height * 4)?
+        engine.resize(Resize {
+            src: above.address, dst: below, from_w: above.width, from_h: above.height, width, height, channels: 4u64, filter: 0i32,
+            step_x: 2.0, step_y: 2.0,
+        })?
+        out.push(Level { address: below, width, height })
+    }
+    out
+}
+
+/// Cuts a picture into three planes at the two nearness values `cuts` of the depth `model` gives it.
+pub fn Studio.painting(studio: Studio, mut engine: Engine, picture: Picture, model: Model, cuts: [f32; 2]) -> Painting
+    needs { Native } fails { Failure } {
+    let width = picture.width
+    let height = picture.height
+    let n = width * height
+    let image = engine.upload_picture(picture)?
+    let (near, cols, rows) = engine.depth_of(image, width, height, model)?
+    let depth = engine.gpu.alloc(cols * rows * 4)?
+    engine.gpu.upload(depth, near.view_of())?
+    // Floats of one channel, for the passes of the filters.
+    let scratch = engine.gpu.alloc(n * 4)?
+    let flat = engine.gpu.alloc(n)?
+    let masks: Vec<u64> = []
+    for cut in cuts {
+        let mask = engine.gpu.alloc(n)?
+        engine.resize(Resize {
+            src: depth, dst: mask, from_w: cols, from_h: rows, width, height, channels: 1u64, filter: 1i32,
+            float_in: true, threshold: .Some(cut),
+        })?
+        engine.dilate(mask, flat, mask, width, height, 3i32)?
+        studio.blur(mut engine, Blur {
+            src: mask, mid: scratch, dst: mask, width, height, channels: 1u64, kind: 0i32, to_float: false, sigma: 2.5, spread: 3.0,
+        })?
+        masks.push(mask)
+    }
+    engine.gpu.free(depth, cols * rows * 4)?
+    // The holes are filled on a copy 1600 wide.
+    let sw = 1600u64
+    let sh = std.f64.round_ties_even(1600.0 * height.to_f64() / width.to_f64()).to_u64()
+    let little = engine.gpu.alloc(sw * sh * 3)?
+    engine.resize(Resize { src: image, dst: little, from_w: width, from_h: height, width: sw, height: sh, channels: 3u64, filter: 0i32 })?
+    let copy: Vec<u8> = Vec.filled<u8>(sw * sh * 3, 0u8)
+    engine.gpu.download(little, mut copy)?
+    let hole_card = engine.gpu.alloc(sw * sh)?
+    let hole_mid = engine.gpu.alloc(sw * sh)?
+    let filled = engine.gpu.alloc(n * 3)?
+    let planes: Vec<Level> = []
+    for k in 0u64..3u64 {
+        let behind: u64 = 0
+        if k < 2 {
+            engine.resize(Resize { src: masks[k], dst: hole_card, from_w: width, from_h: height, width: sw, height: sh, channels: 1u64, filter: 1i32 })?
+            engine.dilate(hole_card, hole_mid, hole_card, sw, sh, 4i32)?
+            let hole: Vec<u8> = Vec.filled<u8>(sw * sh, 0u8)
+            engine.gpu.download(hole_card, mut hole)?
+            for i in 0u64..hole.len() { hole[i] = if hole[i] > 40u8 { 255u8 } else { 0u8 } }
+            let painted = copy.clone()
+            inpaint(mut painted, hole.view_of(), sw, sh, 7u64)
+            engine.gpu.upload_bytes(little, painted.view_of())?
+            engine.resize(Resize { src: little, dst: filled, from_w: sw, from_h: sh, width, height, channels: 3u64, filter: 2i32 })?
+            behind = filled
+        }
+        let plane = engine.gpu.alloc(n * 4)?
+        engine.img(engine.kernels.img_plane, ImageParams {
+            src: image, dst: plane, a: behind, b: if k < 2 { masks[k] } else { 0u64 }, c: if k == 0 { 0u64 } else { masks[k - 1] },
+            w: width.to_i32(), h: height.to_i32(),
+        })?
+        planes.push(Level { address: plane, width, height })
+    }
+    for mask in masks { engine.gpu.free(mask, n)? }
+    engine.gpu.free(filled, n * 3)?
+    engine.gpu.free(hole_mid, sw * sh)?
+    engine.gpu.free(hole_card, sw * sh)?
+    engine.gpu.free(little, sw * sh * 3)?
+    engine.gpu.free(flat, n)?
+    engine.gpu.free(scratch, n * 4)?
+    engine.gpu.free(image, n * 3)?
+    let far = engine.levels(planes[0])?
+    let middle = engine.levels(planes[1])?
+    let near_levels = engine.levels(planes[2])?
+    Painting { width, far, middle, near: near_levels }
+}
+
+/// Gives the card memory of a painting back.
+pub fn Studio.release_painting(studio: Studio, mut engine: Engine, painting: Painting) needs { Native } fails { Failure } {
+    for level in painting.far { engine.gpu.free(level.address, level.width * level.height * 4)? }
+    for level in painting.middle { engine.gpu.free(level.address, level.width * level.height * 4)? }
+    for level in painting.near { engine.gpu.free(level.address, level.width * level.height * 4)? }
+}
+
+/// Gives the card memory of a table back.
+pub fn Studio.release_table(studio: Studio, mut engine: Engine, table: Tabletop) needs { Native } fails { Failure } {
+    engine.gpu.free(table.address, table.width * table.height * 3)?
+}
+
+/// A line of red chalk under a piece of a sheet: from `x0` to `x1` at height `row`, fractions of the sheet.
+@derive(Copy)
+pub struct Underline { pub x0: f64, pub row: f64, pub x1: f64 }
+
+/// One plane seen through a window of the frame's shape, laid on the canvas.
+priv fn Studio.view(studio: Studio, mut engine: Engine, levels: [Level], full_width: u64, window: Window, first: bool)
+    needs { Native } fails { Failure } {
+    let w = engine.width.to_f64()
+    let aspect = engine.height.to_f64() / w
+    let span = window.width * full_width.to_f64()
+    let level = std.num.min(std.f64.log2(std.f64.max(span / w, 1.0)).to_u64(), levels.len() - 1)
+    let plane = levels[level]
+    span = span * (plane.width.to_f64() / full_width.to_f64())
+    let tall = span * aspect
+    let x = std.f64.min(std.f64.max(window.cx * plane.width.to_f64() - span / 2.0, 0.0), plane.width.to_f64() - span)
+    let y = std.f64.min(std.f64.max(window.cy * plane.height.to_f64() - tall / 2.0, 0.0), plane.height.to_f64() - tall)
+    engine.img(engine.kernels.layer_view, ImageParams {
+        src: plane.address, dst: studio.canvas, w: engine.width.to_i32(), h: engine.height.to_i32(),
+        sw: plane.width.to_i32(), sh: plane.height.to_i32(), i0: if first { 1i32 } else { 0i32 },
+        f: floats([(span / w).to_f32(), x.to_f32(), y.to_f32()]),
+    })?
+}
+
+/// The camera `k` of the way from `start` to `end`. `parallax` is how much more each plane moves than the picture,
+/// farthest first; `soften` blurs the farthest one, as depth of field.
+pub fn Studio.paint(studio: Studio, mut engine: Engine, painting: Painting, start: Window, end: Window, k: f64,
+    parallax: [f64; 3], soften: f64) needs { Native } fails { Failure } {
+    let mid = start.to(end, 0.5)
+    for plane in 0u64..3u64 {
+        let p = parallax[plane]
+        let now = start.to(end, k)
+        let cx = now.cx + (now.cx - mid.cx) * p
+        let cy = now.cy + (now.cy - mid.cy) * p
+        let width = mid.width * std.f64.pow(now.width / mid.width, 1.0 + p * 2.5) * (1.0 - p * 0.25)
+        let window = Window { cx, cy, width }
+        if plane == 0 {
+            studio.view(mut engine, painting.far.view_of(), painting.width, window, true)?
+            studio.blur(mut engine, Blur {
+                src: studio.canvas, mid: studio.work, dst: studio.canvas, width: engine.width, height: engine.height,
+                channels: 3u64, kind: 1i32, to_float: true, sigma: soften, spread: 4.0,
+            })?
+        } else if plane == 1 {
+            studio.view(mut engine, painting.middle.view_of(), painting.width, window, false)?
+        } else {
+            studio.view(mut engine, painting.near.view_of(), painting.width, window, false)?
+        }
+    }
+}
+
+/// A Gaussian of one row of zeros with ones on `from..to`, mirrored at the ends.
+priv fn blurred_band(size: u64, from: u64, to: u64, sigma: f64) -> Vec<f32> {
+    let weights = gaussian(sigma, 4.0)
+    let half = (weights.len() / 2).to_i64()
+    let n = size.to_i64()
+    let out: Vec<f32> = Vec.with_capacity<f32>(size)
+    for x in 0u64..size {
+        let sum: f32 = 0.0
+        for k in 0u64..weights.len() {
+            let i = x.to_i64() + k.to_i64() - half
+            if i < 0i64 { i = -i }
+            if i >= n { i = 2 * n - 2 - i }
+            if i >= from.to_i64() && i < to.to_i64() { sum = sum + weights[k] }
+        }
+        out.push(sum)
+    }
+    out
+}
+
+/// Lays the paper in `picture` on a dark table. The sheet is at most `tallest` pixels high; `ink` above 1 deepens
+/// faint lines. The tone of the paper and the grain of the wood come from `seed`.
+pub fn Studio.table(studio: Studio, mut engine: Engine, picture: Picture, seed: u32, ink: f32 = 1.0, tallest: u64 = 2600)
+    -> Tabletop needs { Native } fails { Failure } {
+    let from_w = picture.width
+    let from_h = picture.height
+    let k = std.f64.min(tallest.to_f64() / from_h.to_f64(), 1.0)
+    let sw = std.f64.round_ties_even(from_w.to_f64() * k).to_u64()
+    let sh = std.f64.round_ties_even(from_h.to_f64() * k).to_u64()
+    let image = engine.upload_picture(picture)?
+    let sheet = engine.gpu.alloc(sw * sh * 12)?
+    engine.resize(Resize {
+        src: image, dst: sheet, from_w, from_h, width: sw, height: sh, channels: 3u64, filter: 0i32,
+        float_out: true, step_x: 1.0 / k, step_y: 1.0 / k, gamma: ink,
+    })?
+    engine.gpu.free(image, from_w * from_h * 3)?
+    let pad = sw
+    let width = sw + 2 * pad
+    let height = sh + 2 * pad
+    let rng = Pcg64.seeded(seed)
+    let blot: Vec<f32> = []
+    for _ in 0u64..(18u64 * 12u64) { blot.push(rng.random().to_f32()) }
+    let wood: Vec<f32> = []
+    for _ in 0u64..(900u64 * 14u64) { wood.push(rng.random().to_f32()) }
+    let shadow = blurred_band(width, pad + 20, std.num.min(pad + sw + 40, width), 22.0)
+    for v in blurred_band(height, pad + 30, std.num.min(pad + sh + 40, height), 22.0) { shadow.push(v) }
+    let blot_card = engine.gpu.alloc(blot.len() * 4)?
+    let wood_card = engine.gpu.alloc(wood.len() * 4)?
+    let shadow_card = engine.gpu.alloc(shadow.len() * 4)?
+    engine.gpu.upload(blot_card, blot.view_of())?
+    engine.gpu.upload(wood_card, wood.view_of())?
+    engine.gpu.upload(shadow_card, shadow.view_of())?
+    let address = engine.gpu.alloc(width * height * 3)?
+    engine.img(engine.kernels.sheet_table, ImageParams {
+        src: sheet, dst: address, a: blot_card, b: wood_card, c: shadow_card, w: width.to_i32(), h: height.to_i32(),
+        sw: sw.to_i32(), sh: sh.to_i32(), i0: pad.to_i32(), f: floats([1.0, 0.91, 0.80, 36.0, 22.0, 14.0]),
+    })?
+    engine.gpu.free(sheet, sw * sh * 12)?
+    engine.gpu.free(blot_card, blot.len() * 4)?
+    engine.gpu.free(wood_card, wood.len() * 4)?
+    engine.gpu.free(shadow_card, shadow.len() * 4)?
+    Tabletop { address, width, height, pad, sheet_width: sw, sheet_height: sh }
+}
+
+/// Solves the 8 x 8 system of the perspective map that takes each point of `from` to the same point of `to`.
+priv fn perspective(from: [(f64, f64); 4], to: [(f64, f64); 4]) -> [f64; 9] {
+    let m: Vec<f64> = Vec.filled<f64>(8u64 * 9u64, 0.0)
+    for i in 0u64..4u64 {
+        let (x, y) = from[i]
+        let (u, v) = to[i]
+        let rows: [[f64; 9]; 2] = [
+            [x, y, 1.0, 0.0, 0.0, 0.0, -x * u, -y * u, u],
+            [0.0, 0.0, 0.0, x, y, 1.0, -x * v, -y * v, v],
+        ]
+        for r in 0u64..2u64 {
+            for c in 0u64..9u64 { m[(2 * i + r) * 9 + c] = rows[r][c] }
+        }
+    }
+    for col in 0u64..8u64 {
+        let best = col
+        for r in (col + 1)..8u64 {
+            if std.f64.abs(m[r * 9 + col]) > std.f64.abs(m[best * 9 + col]) { best = r }
+        }
+        for c in 0u64..9u64 {
+            let held = m[col * 9 + c]
+            m[col * 9 + c] = m[best * 9 + c]
+            m[best * 9 + c] = held
+        }
+        for r in 0u64..8u64 {
+            if r == col { continue }
+            let factor = m[r * 9 + col] / m[col * 9 + col]
+            for c in col..9u64 { m[r * 9 + c] = m[r * 9 + c] - factor * m[col * 9 + c] }
+        }
+    }
+    let out: [f64; 9] = [0.0; 9]
+    for i in 0u64..8u64 { out[i] = m[i * 9 + 8] / m[i * 9 + i] }
+    out[8] = 1.0
+    out
+}
+
+/// The table under a camera looking at `window` of the sheet, sharp in the middle rows and soft toward the far and
+/// near edges, lit by one candle at `lamp` (fraction of the frame width) of strength `flame` and colour `tint`.
+/// `lines` are underlined in red chalk one after another as `drawn` goes from 0 to 1.
+pub fn Studio.lay(studio: Studio, mut engine: Engine, table: Tabletop, window: Window, lamp: f64, flame: f64, tint: Vec3,
+    lines: [Underline] = [], drawn: f64 = 0.0) needs { Native } fails { Failure } {
+    let w = engine.width.to_f64()
+    let h = engine.height.to_f64()
+    let span = window.width * table.sheet_width.to_f64()
+    let x = table.pad.to_f64() + window.cx * table.sheet_width.to_f64()
+    let y = table.pad.to_f64() + window.cy * table.sheet_height.to_f64()
+    let tall = span * (h / w)
+    let tilt = window.tilt
+    // The far edge of the view is wider than the near one: the sheet lies flat and recedes.
+    let corners: [(f64, f64); 4] = [
+        (x - span / 2.0 * (1.0 + tilt), y - tall / 2.0 * (1.0 + tilt)), (x + span / 2.0 * (1.0 + tilt), y - tall / 2.0 * (1.0 + tilt)),
+        (x + span / 2.0 * (1.0 - tilt), y + tall / 2.0), (x - span / 2.0 * (1.0 - tilt), y + tall / 2.0),
+    ]
+    let source: [(f64, f64); 4] = [(0.0, 0.0); 4]
+    for i in 0u64..4u64 {
+        let (a, b) = corners[i]
+        source[i] = (a.to_f32().to_f64(), b.to_f32().to_f64())
+    }
+    let m = perspective([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)], source)
+    let entries: [f32; 16] = [0.0; 16]
+    for i in 0u64..9u64 { entries[i] = m[i].to_f32() }
+    engine.img(engine.kernels.sheet_view, ImageParams {
+        src: table.address, dst: studio.canvas, w: engine.width.to_i32(), h: engine.height.to_i32(),
+        sw: table.width.to_i32(), sh: table.height.to_i32(), f: entries,
+    })?
+    let total = 0.0
+    for line in lines { total = total + (line.x1 - line.x0) }
+    let left = drawn * total
+    let back = perspective(source, [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+    for line in lines {
+        let reach = std.f64.min(line.x1 - line.x0, left)
+        if reach <= 0.0 { break }
+        left = left - (line.x1 - line.x0)
+        let ends: [f32; 4] = [0.0; 4]
+        for i in 0u64..2u64 {
+            let x = table.pad.to_f64() + (line.x0 + reach * i.to_f64()) * table.sheet_width.to_f64()
+            let y = table.pad.to_f64() + line.row * table.sheet_height.to_f64()
+            let d = back[6] * x + back[7] * y + back[8]
+            // Whole pixels, as the reference draws them.
+            ends[2 * i] = ((back[0] * x + back[1] * y + back[2]) / d).to_i64().to_f32()
+            ends[2 * i + 1] = ((back[3] * x + back[4] * y + back[5]) / d).to_i64().to_f32()
+        }
+        let thick = std.num.max((0.0045 * table.sheet_height.to_f64() * w / span).to_i64(), 3i64)
+        engine.img(engine.kernels.chalk_line, ImageParams {
+            dst: studio.shade, w: engine.width.to_i32(), h: engine.height.to_i32(),
+            f: floats([ends[0], ends[1], ends[2], ends[3], thick.to_f32() / 2.0]),
+        })?
+        studio.blur(mut engine, Blur {
+            src: studio.shade, mid: studio.work, dst: studio.shade, width: engine.width, height: engine.height,
+            channels: 1u64, kind: 1i32, to_float: true, sigma: 1.2, spread: 4.0,
+        })?
+        engine.img(engine.kernels.chalk_over, ImageParams {
+            dst: studio.canvas, a: studio.shade, w: engine.width.to_i32(), h: engine.height.to_i32(),
+            f: floats([0.85, 0.85, 0.28, 0.22]),
+        })?
+    }
+    studio.blur(mut engine, Blur {
+        src: studio.canvas, mid: studio.work, dst: studio.soft, width: engine.width, height: engine.height,
+        channels: 3u64, kind: 1i32, to_float: true, sigma: 5.0, spread: 4.0,
+    })?
+    engine.img(engine.kernels.sheet_light, ImageParams {
+        dst: studio.canvas, a: studio.soft, w: engine.width.to_i32(), h: engine.height.to_i32(),
+        f: floats([(w * lamp).to_f32(), (h * 0.3).to_f32(), 0.34, (0.95 * flame).to_f32(), 820.0, tint.x, tint.y, tint.z]),
+    })?
+}
+
+/// Flakes drawn once from `seed`, then placed in time by `snow`.
+pub fn Flakes.new(seed: u32, move sets: Vec<FlakeSet>) -> Flakes {
+    let rng = Pcg64.seeded(seed)
+    let seeds: Vec<f64> = []
+    for set in sets {
+        for _ in 0u64..(set.count * 4) { seeds.push(rng.random()) }
+    }
+    Flakes { sets, seeds }
+}
+
+priv fn turn(x: f64) -> f64 { x - std.f64.floor(x) }
+
+/// The flakes at time `t` over the canvas, `amount` of them (0..1) from far to near.
+pub fn Studio.snow(studio: Studio, mut engine: Engine, flakes: Flakes, t: f64, amount: f64, color: Vec3)
+    needs { Native } fails { Failure } {
+    let w = engine.width.to_f64()
+    let h = engine.height.to_f64()
+    let first = 0u64
+    for set in flakes.sets {
+        let count = std.num.min((set.count.to_f64() * amount).to_u64(), std.num.min(set.count, MOST_FLAKES))
+        let discs: Vec<f32> = Vec.with_capacity<f32>(count * 3)
+        for i in 0u64..count {
+            let at = (first + i) * 4
+            let x = flakes.seeds[at]
+            let y = flakes.seeds[at + 1]
+            let phase = flakes.seeds[at + 2]
+            let scale = flakes.seeds[at + 3]
+            let px = turn(x + t * set.speed * 0.55 + 0.01 * std.f64.sin(t * 1.7 + phase * 9.0))
+            let py = turn(y + t * set.speed * (0.8 + 0.5 * scale))
+            // In sixteenths of a pixel, as the reference draws them.
+            discs.push(((px * w * 16.0).to_i64().to_f64() / 16.0).to_f32())
+            discs.push(((py * h * 16.0).to_i64().to_f64() / 16.0).to_f32())
+            discs.push(((set.size * (0.6 + 0.8 * scale) * 16.0).to_i64().to_f64() / 16.0).to_f32())
+        }
+        first += set.count
+        let pixels = engine.width * engine.height
+        engine.gpu.image_list(engine.kernels.flake_clear, ImageParams { dst: studio.cover, w: engine.width.to_i32(), h: engine.height.to_i32() }, pixels)?
+        if count > 0 {
+            engine.gpu.upload(studio.flakes, discs.view_of())?
+            engine.gpu.image_list(engine.kernels.flake_draw, ImageParams {
+                dst: studio.cover, a: studio.flakes, w: engine.width.to_i32(), h: engine.height.to_i32(), i0: count.to_i32(),
+            }, count)?
+        }
+        studio.blur(mut engine, Blur {
+            src: studio.cover, mid: studio.work, dst: studio.layer, width: engine.width, height: engine.height,
+            channels: 1u64, kind: 2i32, to_float: false, sigma: set.blur, spread: 3.0,
+        })?
+        engine.img(engine.kernels.flake_over, ImageParams {
+            dst: studio.canvas, a: studio.layer, w: engine.width.to_i32(), h: engine.height.to_i32(),
+            f: floats([color.x, color.y, color.z, set.alpha]),
+        })?
+    }
+}
+
+/// The canvas to the finished frame: cloud shadow, lift, contrast, tint, vignette and grain. `number` seeds the grain.
+pub fn Studio.develop(studio: Studio, mut engine: Engine, look: Development, t: f64, number: u64)
+    needs { Native } fails { Failure } {
+    let shade: u64 = 0
+    if look.clouds > 0.0 {
+        let w = engine.width.to_f64()
+        let h = engine.height.to_f64()
+        engine.img(engine.kernels.field_view, ImageParams {
+            dst: studio.shade, a: studio.field, w: engine.width.to_i32(), h: engine.height.to_i32(), sw: 30i32, sh: 9i32,
+            f: floats([(-w * 1.5 + t * 90.0).to_f32(), 0.0, (w / 10.0).to_f32(), (h / 9.0).to_f32()]),
+        })?
+        studio.blur(mut engine, Blur {
+            src: studio.shade, mid: studio.work, dst: studio.shade, width: engine.width, height: engine.height,
+            channels: 1u64, kind: 1i32, to_float: true, sigma: 20.0, spread: 4.0,
+        })?
+        shade = studio.shade
+    }
+    let rng = Pcg64.seeded(number.to_u32())
+    let count = (engine.width / 2) * (engine.height / 2)
+    let noise: Vec<f32> = Vec.with_capacity<f32>(count)
+    for _ in 0u64..count { noise.push(studio.normal.draw(mut rng).to_f32()) }
+    engine.gpu.upload(studio.grain, noise.view_of())?
+    engine.img(engine.kernels.develop, ImageParams {
+        src: studio.canvas, dst: engine.frame, a: shade, b: studio.fall, c: studio.grain,
+        w: engine.width.to_i32(), h: engine.height.to_i32(), sw: FALL_W.to_i32(), sh: FALL_H.to_i32(),
+        f: floats([look.tint.x, look.tint.y, look.tint.z, look.lift, look.clouds]),
+    })?
+}

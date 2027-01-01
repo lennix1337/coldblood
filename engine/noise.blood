@@ -237,3 +237,56 @@ pub fn Pcg64.choice(mut rng: Pcg64, population: u64, count: u64) -> Vec<u64> {
     }
     out
 }
+
+/// NumPy's `standard_normal`: the ziggurat of Marsaglia and Tsang over 256 layers, its tables built once.
+pub struct Normal { priv ki: Vec<u64>, priv wi: Vec<f64>, priv fi: Vec<f64> }
+
+const ZIGGURAT_R: f64 = 3.6541528853610087963519472518
+const ZIGGURAT_V: f64 = 0.00492867323397465524494
+
+pub fn Normal.new() -> Normal {
+    let ki: Vec<u64> = Vec.filled<u64>(256, 0u64)
+    let wi: Vec<f64> = Vec.filled<f64>(256, 0.0)
+    let fi: Vec<f64> = Vec.filled<f64>(256, 0.0)
+    let scale: f64 = 4503599627370496.0
+    let edge = ZIGGURAT_R
+    let above = ZIGGURAT_R
+    let tail = std.f64.exp(-0.5 * edge * edge)
+    let q = ZIGGURAT_V / tail
+    ki[0] = (edge / q * scale).to_u64()
+    wi[0] = q / scale
+    wi[255] = edge / scale
+    fi[0] = 1.0
+    fi[255] = tail
+    for k in 0u64..254u64 {
+        let i = 254 - k
+        edge = std.f64.sqrt(-2.0 * std.f64.ln(ZIGGURAT_V / edge + std.f64.exp(-0.5 * edge * edge)))
+        ki[i + 1] = (edge / above * scale).to_u64()
+        above = edge
+        fi[i] = std.f64.exp(-0.5 * edge * edge)
+        wi[i] = edge / scale
+    }
+    Normal { ki, wi, fi }
+}
+
+pub fn Normal.draw(normal: Normal, mut rng: Pcg64) -> f64 {
+    loop {
+        let bits = rng.next_u64()
+        let layer = bits & 0xFFu64
+        let rest = bits >> 8u32
+        let magnitude = (rest >> 1u32) & 0x000F_FFFF_FFFF_FFFFu64
+        let x = magnitude.to_f64() * normal.wi[layer]
+        if (rest & 1u64) != 0u64 { x = -x }
+        if magnitude < normal.ki[layer] { return x }
+        if layer == 0 {
+            loop {
+                let xx = -(1.0 / ZIGGURAT_R) * std.f64.log1p(-rng.random())
+                let yy = -std.f64.log1p(-rng.random())
+                if yy + yy > xx * xx {
+                    return if ((magnitude >> 8u32) & 1u64) != 0u64 { -(ZIGGURAT_R + xx) } else { ZIGGURAT_R + xx }
+                }
+            }
+        }
+        if (normal.fi[layer - 1] - normal.fi[layer]) * rng.random() + normal.fi[layer] < std.f64.exp(-0.5 * x * x) { return x }
+    }
+}

@@ -23,11 +23,8 @@ pub struct Land {
     pub ice: f32 = 0.0, pub windows: f32 = 0.0, pub wind: [f32; 2] = [0.0; 2],
     pub ground: [f32; 3] = [0.0; 3], pub rock: [f32; 3] = [0.0; 3], pub foliage: [f32; 3] = [0.0; 3],
     pub rime: f32 = 1.0,
-    pub solid: i32 = 0, pub houses_n: i32 = 0, pub lamps_n: i32 = 0, pub men_n: i32 = 0, pub prints_n: i32 = 0, pub pad1: i32 = 0,
+    pub solid: i32 = 0, pub houses_n: i32 = 0,
     pub houses: [f32; 96] = [0.0; 96],
-    pub lamps: [f32; 168] = [0.0; 168],
-    pub men: [f32; 32] = [0.0; 32],
-    pub prints: [f32; 128] = [0.0; 128],
 }
 
 @repr(C)
@@ -64,7 +61,7 @@ pub struct StampParams {
 pub struct PlateParams {
     pub frame: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub x0: i32 = 0, pub y0: i32 = 0, pub x1: i32 = 0, pub y1: i32 = 0,
-    pub cx: f32 = 0.0, pub cy: f32 = 0.0, pub rx: f32 = 1.0, pub ry: f32 = 1.0, pub strength: f32 = 0.0,
+    pub cx: f32 = 0.0, pub cy: f32 = 0.0, pub rx: f32 = 1.0, pub ry: f32 = 1.0, pub strength: f32 = 0.0, pub edge: f32 = 4.0,
 }
 
 @repr(C)
@@ -77,9 +74,7 @@ pub struct SolidParams {
     pub origin: [f32; 3] = [0.0; 3], pub lo: [f32; 3] = [0.0; 3], pub hi: [f32; 3] = [0.0; 3],
     pub data: [f32; 64] = [0.0; 64],
     pub sun: [f32; 3] = [0.0; 3], pub sun_color: [f32; 3] = [0.0; 3], pub sky: [f32; 3] = [0.0; 3], pub ground: [f32; 3] = [0.0; 3],
-    pub rim: f32 = 0.0, pub snow: f32 = 0.0,
-    pub lamps_n: i32 = 0,
-    pub lamps: [f32; 168] = [0.0; 168],
+    pub snow: f32 = 0.0,
     pub fog: [f32; 3] = [0.0; 3], pub fog_density: f32 = 0.0, pub fog_falloff: f32 = 0.0,
     pub fog_sun: [f32; 3] = [0.0; 3], pub fog_sun_color: [f32; 3] = [0.0; 3],
     pub pad: i32 = 0,
@@ -91,7 +86,7 @@ pub struct PaperParams {
     pub w: i32 = 0, pub h: i32 = 0, pub tw: i32 = 0, pub th: i32 = 0,
     pub cam: CameraParams = CameraParams {},
     pub aspect: f32 = 1.0, pub lamp_x: f32 = 0.0, pub lamp_y: f32 = 0.0, pub light: f32 = 1.0,
-    pub warmth: f32 = 1.0, pub frost: f32 = 0.0, pub focus: f32 = 1.0, pub pad: f32 = 0.0,
+    pub warmth: f32 = 1.0, pub focus: f32 = 1.0,
 }
 
 @repr(C)
@@ -103,6 +98,7 @@ pub struct PlanetParams {
     pub t: f32 = 0.0, pub sun: [f32; 3] = [0.0; 3], pub clouds: f32 = 0.0, pub night_amount: f32 = 0.0, pub stream_amount: f32 = 0.0,
     pub stream_front: f32 = 0.0, pub grid: f32 = 0.0, pub grid_front: f32 = 0.0, pub home: [f32; 3] = [0.0; 3], pub dim: f32 = 1.0,
     pub lane0: [f32; 7] = [0.0; 7], pub lane1: [f32; 7] = [0.0; 7],
+    pub map: u64 = 0, pub map_w: i32 = 0, pub map_h: i32 = 0, pub map_amount: f32 = 0.0,
 }
 
 @repr(C)
@@ -117,6 +113,7 @@ pub struct ReliefParams {
     pub w: i32 = 0, pub h: i32 = 0, pub day_w: i32 = 0, pub day_h: i32 = 0, pub height_w: i32 = 0, pub height_h: i32 = 0,
     pub cam: CameraParams = CameraParams {},
     pub size_x: f32 = 0.0, pub size_z: f32 = 0.0, pub sun: [f32; 3] = [0.0; 3],
+    pub heights: f32 = 1.0, pub haze: f32 = 0.055, pub settle: i32 = 0,
 }
 
 @repr(C)
@@ -124,4 +121,13 @@ pub struct FillParams {
     pub frame: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub fw: i32 = 0, pub fh: i32 = 0,
     pub alpha: f32 = 1.0, pub color: [f32; 3] = [0.0; 3],
+}
+
+/// One block for all the picture kernels: up to five buffers, two sizes and a few numbers, as each kernel says.
+@repr(C)
+pub struct ImageParams {
+    pub src: u64 = 0, pub dst: u64 = 0, pub a: u64 = 0, pub b: u64 = 0, pub c: u64 = 0,
+    pub w: i32 = 0, pub h: i32 = 0, pub sw: i32 = 0, pub sh: i32 = 0,
+    pub i0: i32 = 0, pub i1: i32 = 0, pub i2: i32 = 0, pub i3: i32 = 0,
+    pub f: [f32; 16] = [0.0; 16],
 }

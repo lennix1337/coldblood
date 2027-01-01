@@ -16,6 +16,17 @@ pub struct Planet {
     pub stream_length: f32,
 }
 
+/// A map laid on the globe: 8-bit-display colour and opacity per cell (four floats, 0..1), equirectangular, 180 west on
+/// the left. It is lit like the ground under it.
+@derive(Copy)
+pub struct PlanetMap { priv address: u64, priv w: u64, priv h: u64 }
+
+pub fn Engine.planet_map(mut engine: Engine, rgba: [f32], width: u64, height: u64) -> PlanetMap needs { Native } fails { Failure } {
+    let address = engine.gpu.alloc(width * height * 16)?
+    engine.gpu.upload(address, rgba)?
+    PlanetMap { address, w: width, h: height }
+}
+
 /// A line that draws itself along a parallel, from longitude `from` eastwards over `sweep` degrees. `color` is 8-bit sRGB.
 @derive(Copy)
 pub struct Lane { pub lat: f64, pub from: f64, pub sweep: f64, pub color: Vec3, pub reverse: bool = true }
@@ -36,6 +47,9 @@ pub struct PlanetView {
     pub home_lon: f64 = 0.0,
     pub home_lat: f64 = 0.0,
     pub dim: f32 = 1.0,
+    /// A map from `planet_map`, shown with opacity `map_amount`.
+    pub map: Option<PlanetMap> = .None,
+    pub map_amount: f32 = 0.0,
 }
 
 /// The point at `lon`, `lat` degrees, `radius` planet radii from the centre.
@@ -86,6 +100,10 @@ priv fn lane_params(lanes: [Lane], at: u64) -> [f32; 7] {
 pub fn Engine.globe(mut engine: Engine, planet: Planet, camera: Camera, t: f64, view: PlanetView, lanes: [Lane], stars: [f32]) needs { Native } fails { Failure } {
     let sun = planet_point(view.sun_lon, view.sun_lat)
     let home = planet_point(view.home_lon, view.home_lat)
+    let (map, map_w, map_h, map_amount): (u64, u64, u64, f32) = match view.map {
+        .Some(m) => (m.address, m.w, m.h, view.map_amount),
+        .None => (0u64, 0u64, 0u64, 0.0f32),
+    }
     let p = PlanetParams {
         color: engine.color, depth: engine.depth, lattice: engine.lattice,
         day: planet.day, night: planet.night, relief: planet.relief, stream: planet.stream,
@@ -96,7 +114,7 @@ pub fn Engine.globe(mut engine: Engine, planet: Planet, camera: Camera, t: f64, 
         cam: camera.params(), t: t.to_f32(), sun: sun.array(), clouds: view.clouds, night_amount: view.night,
         stream_amount: view.stream, stream_front: view.stream_reach * planet.stream_length,
         grid: view.grid, grid_front: view.grid_reach * 190.0, home: home.array(), dim: view.dim,
-        lane0: lane_params(lanes, 0), lane1: lane_params(lanes, 1),
+        lane0: lane_params(lanes, 0), lane1: lane_params(lanes, 1), map, map_w: map_w.to_i32(), map_h: map_h.to_i32(), map_amount,
     }
     engine.gpu.planet(engine.kernels.planet_paint, p, engine.width, engine.height)?
 

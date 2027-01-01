@@ -1,13 +1,11 @@
-/// Solids module: close-up objects the height field cannot show (log cabins, grave crosses, people),
+/// Solids module: close-up objects the height field cannot show (log cabins and grave crosses),
 /// ray-marched as distance fields and composited over the picture by depth.
 namespace coldblood
 
 const SOLID_CABIN: i32 = 0
 const SOLID_CROSS: i32 = 1
-const SOLID_FIGURE: i32 = 2
 const ROOF_RISE: f32 = 2.8
 const CABIN_VOXEL: f64 = 0.03
-const FIGURE_VOXEL: f64 = 0.016
 const MAX_BAKE_CELLS: u64 = 4000000
 
 /// One object: its shape (`kind` and `data`), where it stands and the box that holds it.
@@ -24,9 +22,8 @@ pub struct Solid {
 }
 
 /// A notched log house with deep windows, a plank door, a roof and a stone chimney, on the footprint
-/// of `house`. `glow` lights the windows and `snow` above zero lays snow and icicles. `behind` puts a
-/// man behind that window (0 and 1 on the front, 2 and 3 on the side), sunk by `bend` from 0 to 1.
-pub fn cabin(house: House, seed: u64, glow: f32, snow: f32 = 1.0, behind: i64 = -1, bend: f32 = 0.0) -> Solid {
+/// of `house`. `glow` lights the windows and `snow` above zero lays snow and icicles.
+pub fn cabin(house: House, seed: u64, glow: f32, snow: f32 = 1.0) -> Solid {
     let hw = house.width / 2.0
     let hd = house.depth / 2.0
     let data: [f32; 64] = [0.0; 64]
@@ -36,8 +33,6 @@ pub fn cabin(house: House, seed: u64, glow: f32, snow: f32 = 1.0, behind: i64 = 
     data[3] = seed.to_f32()
     data[4] = glow
     data[5] = snow
-    data[6] = behind.to_f32()
-    data[7] = bend
     Solid {
         kind: SOLID_CABIN, origin: v3(house.x, house.base, house.z),
         lo: [-hw - 1.0, -0.8, -hd - 1.0], hi: [hw + 1.0, house.wall + ROOF_RISE + 1.2, hd + 1.0],
@@ -64,105 +59,6 @@ pub fn grave_cross(at: Vec3, lean: f32) -> Solid {
     Solid { kind: SOLID_CROSS, origin: at, lo: [-0.85, -0.2, -0.55], hi: [0.85, 1.85, 0.55], data }
 }
 
-@derive(Copy)
-pub enum Pose { Stand, Walk, Carry, Bowed, Up, Sight }
-
-/// How a person looks: `phase` is the step of the walk in radians, `coat` picks one of five colours,
-/// `bend` sinks a bowed head or lowers the instrument of a sighting man.
-@derive(Copy)
-pub struct Person { pub pose: Pose = .Stand, pub phase: f64 = 0.0, pub coat: u64 = 0, pub lantern: bool = false, pub bend: f64 = 0.0 }
-
-priv fn put(mut data: [f32; 64], at: u64, x: f64, y: f64, z: f64) {
-    data[at] = x.to_f32()
-    data[at + 1] = y.to_f32()
-    data[at + 2] = z.to_f32()
-}
-
-/// A man in a broad felt hat, short cape, long coat and boots, standing at `at` and facing `yaw`.
-pub fn figure(at: Vec3, yaw: f64, person: Person) -> Solid {
-    let p = person.phase
-    let bend = person.bend
-    let (code, walking): (f32, bool) = match person.pose {
-        .Stand => (0.0, false),
-        .Walk => (1.0, true),
-        .Carry => (2.0, true),
-        .Bowed => (3.0, false),
-        .Up => (4.0, false),
-        .Sight => (5.0, false),
-    }
-    let data: [f32; 64] = [0.0; 64]
-    // Legs: hip, knee, foot, left then right.
-    for leg in 0u64..2u64 {
-        let side = if leg == 0 { -1.0 } else { 1.0 }
-        let offset = if leg == 0 { 0.0 } else { 3.141592653589793 }
-        let swing = if walking { 0.5 * std.f64.sin(p + offset) } else { 0.04 * side }
-        let lift = if walking { std.f64.max(0.0, std.f64.cos(p + offset)) * 0.11 } else { 0.0 }
-        put(mut data, 9 * leg, side * 0.095, 0.93, 0.0)
-        put(mut data, 9 * leg + 3, side * 0.115, 0.5 + lift * 0.5, std.f64.sin(swing) * 0.42 + lift * 0.5)
-        put(mut data, 9 * leg + 6, side * 0.125, 0.09 + lift, std.f64.sin(swing) * 0.72)
-    }
-    let lean = if walking { 0.07 } else { 0.0 }
-    put(mut data, 18, 0.0, 1.69, lean + 0.02)
-    // Arms: shoulder, elbow, hand; left at 21, right at 30.
-    put(mut data, 21, -0.27, 1.45, lean)
-    put(mut data, 24, -0.34, 1.13, 0.0)
-    put(mut data, 27, -0.33, 0.84, 0.05)
-    put(mut data, 30, 0.27, 1.45, lean)
-    put(mut data, 33, 0.34, 1.13, 0.0)
-    put(mut data, 36, 0.33, 0.84, 0.05)
-    if walking {
-        put(mut data, 24, -0.34, 1.13, -0.18 * std.f64.sin(p))
-        put(mut data, 27, -0.32, 0.86, -0.34 * std.f64.sin(p))
-        put(mut data, 33, 0.34, 1.13, 0.18 * std.f64.sin(p))
-        put(mut data, 36, 0.32, 0.86, 0.34 * std.f64.sin(p))
-    }
-    match person.pose {
-        .Carry => {
-            put(mut data, 24, -0.42, 1.27, 0.2)
-            put(mut data, 27, -0.23, 1.55, 0.22)
-        }
-        .Bowed => {
-            put(mut data, 18, 0.0, 1.69 - 0.1 * bend, 0.05 + 0.13 * bend)
-            put(mut data, 21, -0.27, 1.43, 0.02)
-            put(mut data, 24, -0.31, 1.13, 0.1)
-            put(mut data, 27, -0.05, 1.02, 0.27)
-            put(mut data, 30, 0.27, 1.43, 0.02)
-            put(mut data, 33, 0.31, 1.13, 0.1)
-            put(mut data, 36, 0.05, 1.02, 0.27)
-        }
-        .Up => { put(mut data, 18, 0.0, 1.7, -0.04) }
-        .Sight => {
-            let raised = 1.0 - bend
-            put(mut data, 18, 0.0, 1.69, 0.03)
-            put(mut data, 30, 0.27, 1.45, 0.02)
-            put(mut data, 33, 0.3, 1.2 + 0.13 * raised, 0.3)
-            put(mut data, 36, 0.08, 0.96 + 0.77 * raised, 0.48)
-            put(mut data, 21, -0.27, 1.45, 0.02)
-            put(mut data, 24, -0.34, 1.15, 0.06 + 0.1 * raised)
-            put(mut data, 27, -0.22, 0.95 + 0.33 * raised, 0.14 + 0.22 * raised)
-        }
-        _ => {}
-    }
-    if person.lantern {
-        put(mut data, 30, 0.27, 1.45, lean)
-        put(mut data, 33, 0.42, 1.18, 0.1)
-        put(mut data, 36, 0.47, 1.0, 0.33 + 0.03 * std.f64.sin(p))
-    }
-    data[39] = lean.to_f32()
-    data[40] = code
-    data[41] = p.to_f32()
-    let coats: [(f32, f32, f32); 5] = [(50.0, 34.0, 28.0), (30.0, 36.0, 52.0), (66.0, 30.0, 26.0), (44.0, 44.0, 32.0), (36.0, 30.0, 30.0)]
-    let (r, g, b) = coats[person.coat % 5]
-    data[42] = r
-    data[43] = g
-    data[44] = b
-    data[45] = if person.lantern { 1.0 } else { 0.0 }
-    data[46] = bend.to_f32()
-    // The man with the instrument fills the frame: he keeps the exact distance.
-    let voxel = if code == 5.0 { 0.0 } else { FIGURE_VOXEL }
-    Solid { kind: SOLID_FIGURE, origin: at, yaw: yaw.to_f32(), lo: [-0.75, -0.05, -0.8], hi: [0.75, 2.15, 1.0], data, voxel }
-}
-
 /// Object coordinates to world coordinates.
 priv fn Solid.to_world(s: Solid, v: Vec3) -> Vec3 {
     let c = std.f32.cos(s.yaw)
@@ -170,37 +66,28 @@ priv fn Solid.to_world(s: Solid, v: Vec3) -> Vec3 {
     v3(v.x * c + v.z * n, v.y, -v.x * n + v.z * c).add(s.origin)
 }
 
-/// World position of the flame of the lantern a figure carries.
-pub fn Solid.lantern_light(s: Solid) -> Vec3 {
-    s.to_world(v3(s.data[36] + 0.01, s.data[37] - 0.2, s.data[38] + 0.02))
-}
-
-/// What lights the objects: sun or moon, sky, ground bounce and small warm lamps.
+/// What lights the objects: sun or moon, sky and ground bounce.
 pub struct Stage {
     pub sun: Vec3,
     pub sun_color: Vec3,
     pub sky: Vec3,
     pub ground: Vec3,
-    pub lamps: Vec<Lamp> = [],
-    /// How much the sun catches the outline of people.
-    pub rim: f32 = 0.0,
     /// Snow dusted on everything that faces up.
     pub snow: f32 = 0.0,
 }
 
 /// Lights the objects like the landscape under the same sky.
-pub fn Stage.under(look: Look, move lamps: Vec<Lamp>, rim: f32 = 0.35, snow: f32 = 0.8) -> Stage {
+pub fn Stage.under(look: Look, snow: f32 = 0.8) -> Stage {
     let sky = look.zenith.scale(0.85).add(look.horizon.scale(0.55))
     let ground = look.horizon.scale(0.4).add(look.zenith.scale(0.25))
-    Stage { sun: look.sun, sun_color: look.sun_color, sky, ground, lamps, rim, snow: snow * std.f32.min(look.ground_snow * 1.5, 1.0) }
+    Stage { sun: look.sun, sun_color: look.sun_color, sky, ground, snow: snow * std.f32.min(look.ground_snow * 1.5, 1.0) }
 }
 
 priv struct Baked { key: [f32; 5], volume: u64, nx: i32, ny: i32, nz: i32 }
 
-/// Device memory of the solids: hit distances, one grid per cabin shape and one reused for people.
+/// Device memory of the solids: hit distances and one grid per cabin shape.
 pub struct Solids {
     priv dist: u64,
-    priv person: u64,
     priv baked: Vec<Baked>,
 }
 
@@ -208,8 +95,7 @@ priv fn cells(lo: f32, hi: f32, voxel: f64) -> u64 { ((hi.to_f64() - lo.to_f64()
 
 pub fn Solids.open(mut engine: Engine) -> Solids needs { Native } fails { Failure } {
     let dist = engine.gpu.alloc(engine.width * engine.height * 4)?
-    let person = engine.gpu.alloc(cells(-0.75, 0.75, FIGURE_VOXEL) * cells(-0.05, 2.15, FIGURE_VOXEL) * cells(-0.8, 1.0, FIGURE_VOXEL) * 4)?
-    Solids { dist, person, baked: [] }
+    Solids { dist, baked: [] }
 }
 
 priv fn Solids.bake(mut store: Solids, mut engine: Engine, mut p: SolidParams) needs { Native } fails { Failure } {
@@ -277,21 +163,9 @@ pub fn Solids.draw(mut store: Solids, mut engine: Engine, solids: [Solid], stage
             w: w.to_i32(), h: h.to_i32(), kind: solid.kind, t: t.to_f32(), yaw: solid.yaw, cam: camera.params(),
             origin: solid.origin.array(), lo: solid.lo, hi: solid.hi, data: solid.data,
             sun: stage.sun.unit().array(), sun_color: stage.sun_color.array(), sky: stage.sky.array(), ground: stage.ground.array(),
-            rim: stage.rim, snow: stage.snow,
+            snow: stage.snow,
             fog: look.fog.array(), fog_density: look.fog_density, fog_falloff: look.fog_falloff,
             fog_sun: look.sun.unit().array(), fog_sun_color: look.sun_color.array(),
-        }
-        let lamps = std.num.min(stage.lamps.len(), 24u64)
-        p.lamps_n = lamps.to_i32()
-        for j in 0u64..lamps {
-            let lamp = stage.lamps[j]
-            let at = lamp.at.array()
-            let color = lamp.color.array()
-            for a in 0u64..3u64 {
-                p.lamps[7 * j + a] = at[a]
-                p.lamps[7 * j + 3 + a] = color[a]
-            }
-            p.lamps[7 * j + 6] = lamp.reach
         }
         if solid.voxel > 0.0 {
             let nx = cells(solid.lo[0], solid.hi[0], solid.voxel)
@@ -300,22 +174,17 @@ pub fn Solids.draw(mut store: Solids, mut engine: Engine, solids: [Solid], stage
             p.nx = nx.to_i32()
             p.ny = ny.to_i32()
             p.nz = nz.to_i32()
-            if solid.kind == SOLID_CABIN {
-                // A cabin's shape never changes: one grid per shape, shared by all frames.
-                let key: [f32; 5] = [solid.data[0], solid.data[1], solid.data[2], solid.data[3], if solid.data[5] > 0.0 { 1.0 } else { 0.0 }]
-                for baked in store.baked {
-                    if baked.key[0] == key[0] && baked.key[1] == key[1] && baked.key[2] == key[2] && baked.key[3] == key[3] && baked.key[4] == key[4] {
-                        p.volume = baked.volume
-                    }
+            // A cabin's shape never changes: one grid per shape, shared by all frames.
+            let key: [f32; 5] = [solid.data[0], solid.data[1], solid.data[2], solid.data[3], if solid.data[5] > 0.0 { 1.0 } else { 0.0 }]
+            for baked in store.baked {
+                if baked.key[0] == key[0] && baked.key[1] == key[1] && baked.key[2] == key[2] && baked.key[3] == key[3] && baked.key[4] == key[4] {
+                    p.volume = baked.volume
                 }
-                if p.volume == 0 {
-                    p.volume = engine.gpu.alloc(nx * ny * nz * 4)?
-                    store.bake(mut engine, mut p)?
-                    store.baked.push(Baked { key, volume: p.volume, nx: p.nx, ny: p.ny, nz: p.nz })
-                }
-            } else {
-                p.volume = store.person
+            }
+            if p.volume == 0 {
+                p.volume = engine.gpu.alloc(nx * ny * nz * 4)?
                 store.bake(mut engine, mut p)?
+                store.baked.push(Baked { key, volume: p.volume, nx: p.nx, ny: p.ny, nz: p.nz })
             }
         }
         p.x0 = x0.to_i32()

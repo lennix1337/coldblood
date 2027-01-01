@@ -149,14 +149,14 @@ extern "C" __global__ void stamp(const Stamp* S) {
 struct Plate {
     u64 frame;
     int w, h, x0, y0, x1, y1;
-    float cx, cy, rx, ry, strength;
+    float cx, cy, rx, ry, strength, edge;
 };
 
 extern "C" __global__ void plate(const Plate* P) {
     int x = P->x0 + blockIdx.x * blockDim.x + threadIdx.x, y = P->y0 + blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= P->x1 || y >= P->y1) return;
     float dx = (x - P->cx) / P->rx, dy = (y - P->cy) / P->ry;
-    float shade = 1.0f - P->strength * expf(-(dx * dx * dx * dx * 0.7f + dy * dy * dy * dy * 0.7f));
+    float shade = 1.0f - P->strength * expf(-(powf(fabsf(dx), P->edge) * 0.7f + powf(fabsf(dy), P->edge) * 0.7f));
     unsigned char* p = (unsigned char*)P->frame + 3 * ((u64)y * P->w + x);
     for (int k = 0; k < 3; k++) p[k] = (unsigned char)((float)p[k] * shade);
 }
