@@ -110,8 +110,9 @@ priv fn Clip.begin(mut clip: Clip, ffmpeg: str, fps: u64) needs { std.sys.Proces
         cmd.args.push("${t.out_point - t.in_point}")
     }
     for a in ["-i", clip.path.clone(), "-map", "0:V:0", "-an", "-sn", "-dn", "-filter_threads", "1"] { cmd.args.push(a.clone()) }
+    // One microsecond early: at 30 frames a second a time such as 0.066667 is a hair late and would wait a whole frame.
     let filter = if t.freeze >= 0.0 { clip.conversion.clone() }
-        else { "settb=AVTB,setpts=(PTS-STARTPTS)/${t.speed},fps=fps=$fps:start_time=0:round=up:eof_action=pass,${clip.conversion}" }
+        else { "settb=AVTB,setpts=(PTS-STARTPTS)/${t.speed}-1,fps=fps=$fps:start_time=0:round=up:eof_action=pass,${clip.conversion}" }
     if t.freeze >= 0.0 {
         cmd.args.push("-frames:v")
         cmd.args.push("1")
