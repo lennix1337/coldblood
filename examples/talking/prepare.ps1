@@ -20,9 +20,9 @@ foreach ($name in $files.Keys) {
     if ($LASTEXITCODE) { throw "Could not fetch $name." }
     Move-Item "$path.part" $path
 }
-# 33 seconds of the interview: the raw take.
+# 34 seconds of the interview: the raw take, with a breath after the last sentence.
 if (-not (Test-Path "$Out\take.mp4")) {
-    ffmpeg -v error -y -ss 197.4 -t 33.6 -i "$Out\omar.webm" -c:v libx264 -crf 15 -preset fast -pix_fmt yuv420p -c:a aac -b:a 192k "$Out\take.mp4"
+    ffmpeg -v error -y -ss 197.4 -t 34.4 -i "$Out\omar.webm" -c:v libx264 -crf 15 -preset fast -pix_fmt yuv420p -c:a aac -b:a 192k "$Out\take.mp4"
     if ($LASTEXITCODE) { throw 'Could not cut the take.' }
 }
 if (-not (Test-Path "$Out\take.json")) {

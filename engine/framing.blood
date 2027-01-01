@@ -30,14 +30,16 @@ pub fn safe_area(width: u64, height: u64) -> Box2 {
     else { Box2 { x0: 0.05 * w, y0: 0.06 * h, x1: 0.95 * w, y1: 0.92 * h } }
 }
 
-/// Where the person goes in each seat, laid out for the shape of the frame.
-pub fn person_spot(seat: Seat, width: u64, height: u64) -> Spot {
+/// Where the person goes in each seat, laid out for the shape of the frame. A tall frame is always filled,
+/// however close the face: the face only moves the crop sideways. `band` asks for the whole take as a band
+/// there instead, over a blurred copy.
+pub fn person_spot(seat: Seat, width: u64, height: u64, band: bool = false) -> Spot {
     let w = width.to_f32()
     let h = height.to_f32()
     let wide = width > height
     let full = Spot { box: Box2 { x0: 0.0, y0: 0.0, x1: w, y1: h }, at: if wide { 0.42 } else { 0.38 },
         // A square has little room under a close face, so the take gives way sooner.
-        fill: if width == height { 0.43 } else { 0.62 },
+        fill: if width == height { 0.43 } else if height > width && !band { 1000.0 } else { 0.62 },
         floor: if height > width { 0.65 } else if height == width { 0.77 } else { 1.0 } }
     match seat {
         .Circle => {
@@ -92,6 +94,8 @@ pub fn frame_face(face: FaceBox, sw: f32, sh: f32, spot: Spot, zoom: f32, wide: 
     tall = tall / std.f32.max(zoom, 1.0)
     // Never cut the face, however far the push goes.
     tall = std.f32.min(std.f32.max(tall, std.f32.max(face.h * 1.45, face.w * 1.35 / shape)), std.f32.min(sh, sw / shape))
+    // A filled frame keeps a little of every push, so a face too close for more still hides a jump cut.
+    if spot.fill > 1.0 { tall = std.f32.min(tall, most / std.f32.clamp(zoom, 1.0, 1.08)) }
     let across = tall * shape
     let x0 = std.f32.clamp(face.x - across / 2.0, 0.0, std.f32.max(sw - across, 0.0))
     let y0 = face.y - tall * spot.at

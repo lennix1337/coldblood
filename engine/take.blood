@@ -362,8 +362,11 @@ pub fn cuts_decide(words: [Word], script: [str], level: [f32], take: u64 = 0, ru
         let after = if last + 1 == n { words[last].end + 0.5 } else { std.f64.max(words[last + 1].start, words[last].end) }
         let a = quiet_point(level, std.f64.max(before, words[first].start - 0.22), words[first].start, std.f64.max(words[first].start - rules.lead, before))
         let b = quiet_point(level, words[last].end, std.f64.min(after, words[last].end + 0.3), std.f64.min(words[last].end + rules.tail, after))
-        // A scrap between two drops is heard as a glitch, not as a word.
+        // A scrap between two drops is heard as a glitch, not as a word; so is a lone word that the speaker
+        // leaves to start again.
+        let hanging = first == last && last + 1 < n && why[last + 1] == "broken word" && !ends_sentence(words[last].text)
         if !scripted && b - a < 0.15 { for k in first..(last + 1) { why[k] = "too short" } }
+        else if !scripted && hanging { why[first] = "left hanging" }
         else { out.push(Cut { keep: true, a, b, take, text: joined(words, first, last + 1), why: "" }) }
         start = end
     }
@@ -380,6 +383,18 @@ pub fn cuts_decide(words: [Word], script: [str], level: [f32], take: u64 = 0, ru
     // Without a script the file reads in the order of the take.
     if !scripted { out.sort_by_key({ c => (c.a * 1000.0).to_u64() }) }
     out
+}
+
+/// Where the last kept line of a film should end: `tail` seconds after its last word, as far as the take
+/// goes (`length`) and short of the next thing said in it. Never before `b`.
+pub fn breath(b: f64, words: [Word], length: f64, tail: f64 = 0.4) -> f64 {
+    let said = 0.0
+    let next = length
+    for w in words {
+        if (w.start + w.end) / 2.0 < b { said = std.f64.max(said, w.end) }
+        else { next = std.f64.min(next, w.start) }
+    }
+    std.f64.max(b, std.f64.min(said + tail, next))
 }
 
 priv fn seconds(t: f64) -> str {

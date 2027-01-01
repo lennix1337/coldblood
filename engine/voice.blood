@@ -146,5 +146,12 @@ pub fn voice_film(film: Film, voices: [str], offsets: [f64], out: str) needs { s
             mix[i] += v * gains[film.segments[0].take] * std.f32.sqrt(std.f32.max(1.0 - cover[i], 0.0))
         }
     }
+    // The film ends quietly: the sound goes down over the breath left after the last word.
+    let said = if film.words.len() > 0 { film.words[film.words.len() - 1].end } else { 0.0 }
+    let quiet = std.f64.max(std.f64.min(film.duration - said, 0.4), 0.05)
+    let count = std.num.min((quiet * VOICE_RATE.to_f64()).to_u64(), total)
+    for k in 0u64..count {
+        mix[total - count + k] *= std.f32.cos(1.5707963 * (k + 1).to_f32() / count.to_f32())
+    }
     write_float_wav(out, mix.view_of(), mix.view_of(), VOICE_RATE)?
 }

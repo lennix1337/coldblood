@@ -3,7 +3,7 @@
 ///
 ///     talking --take me.mp4 --words me.json [--take b.mp4 --words b.json] [--mic me.wav]
 ///             [--script lines.txt] [--cues cues.txt] [--shape 9:16|16:9|1:1]
-///             [--captions clean|outline|box|karaoke] [--cut out/cut.txt] [--recut]
+///             [--captions clean|outline|box|karaoke] [--cut out/cut.txt] [--recut] [--band]
 namespace talking
 
 priv struct Scene {
@@ -16,6 +16,8 @@ priv struct Scene {
     sync: f64,
     width: u64,
     height: u64,
+    /// A take too close for a tall frame is shown as a band instead of filling it.
+    band: bool,
 }
 
 /// Where everything is at one moment.
@@ -24,6 +26,7 @@ priv struct View {
     person: coldblood.Spot,
     framed: coldblood.Framed,
     head: coldblood.Box2,
+    mouth: f32,
     /// The insert on screen, if any, and how far the person has moved out of its way.
     insert: Option<u64>,
     moved: f32,
@@ -72,13 +75,23 @@ priv fn decide(mut file: coldblood.CutFile, out: str, script: str, path: str)
     if script.len() > 0 {
         for line in std.sys.Fs.read_text(script)?.split("\n") { lines.push(std.text.trim(line)) }
     }
+    let lengths: Vec<f64> = []
     for n in 0u64..file.takes.len() {
         if file.takes[n].words.len() == 0 { fail coldblood.Failure { what: "every take needs --words" } }
         let words = coldblood.words_read(file.takes[n].words)?
         let level = coldblood.sound_levels("$out/take$n.camera.wav")?
+        lengths.push(level.len().to_f64() / 200.0)
         for cut in coldblood.cuts_decide(words.view_of(), lines.view_of(), level.view_of(), n) {
             file.cuts.push(cut.clone())
         }
+    }
+    // The film does not stop on its last word.
+    let last: Option<u64> = .None
+    for i in 0u64..file.cuts.len() { if file.cuts[i].keep { last = .Some(i) } }
+    if last is .Some(i) {
+        let take = file.cuts[i].take
+        let words = coldblood.words_read(file.takes[take].words)?
+        file.cuts[i].b = coldblood.breath(file.cuts[i].b, words.view_of(), lengths[take])
     }
     coldblood.cuts_write(path, file)?
 }
@@ -94,7 +107,7 @@ priv fn view(scene: Scene, t: f64) -> View {
     let a = scene.film.segments[s].a
     let length = scene.film.segments[s].length
     let end = scene.film.segments[s].start + length
-    let full = coldblood.person_spot(.Full, scene.width, scene.height)
+    let full = coldblood.person_spot(.Full, scene.width, scene.height, scene.band)
     let person = full
     let insert: Option<u64> = .None
     let moved: f32 = 0.0
@@ -136,7 +149,13 @@ priv fn view(scene: Scene, t: f64) -> View {
     if insert is .Some(_) { wide += (seated - wide) * std.f32.clamp(2.0 * moved, 0.0, 1.0) }
     let framed = coldblood.frame_face(face, sw, sh, person, zoom, wide)
     let head = coldblood.face_on_frame(face, framed.source, framed.to)
-    View { segment: s, person, framed, head, insert, moved }
+    // The lower lip of a person who fills the frame.
+    let mouth: f32 = 0.0
+    if face.h > 0.0 && person.box.height() >= scene.height.to_f32() - 1.0 {
+        let scale = framed.to.height() / std.f32.max(framed.source.height(), 1.0)
+        mouth = framed.to.y0 + (face.y + face.h * 0.36 - framed.source.y0) * scale
+    }
+    View { segment: s, person, framed, head, mouth, insert, moved }
 }
 
 /// The face at take time `t` of the stretch `from..to`, in the picture's pixels.
@@ -302,10 +321,14 @@ priv fn draw(mut e: coldblood.Engine, scene: Scene, mut camera: coldblood.Reel, 
         last = std.f64.max(last - 0.02, first)
         let clear: Vec<coldblood.Box2> = []
         let samples = ((last - first) / 0.1).to_u64() + 2
+        let mouth: f32 = 0.0
+        let filled = true
         for n in 0u64..samples {
             let then = view(scene, std.f64.min(first + 0.1 * n.to_f64(), last))
             let hidden = if then.insert is .Some(i) { scene.cues.inserts[i].stage == .Away } else { false }
             if hidden { continue }
+            mouth = std.f32.max(mouth, then.mouth)
+            if then.person.box.height() < scene.height.to_f32() - 1.0 { filled = false }
             if then.person.border > 1.0 { clear.push(then.person.box) }
             else { clear.push(then.head) }
             let band = then.framed.to
@@ -315,7 +338,8 @@ priv fn draw(mut e: coldblood.Engine, scene: Scene, mut camera: coldblood.Reel, 
             }
         }
         if art.height() > 0.0 { clear.push(art) }
-        let spot = captions.place(page, scene.width, scene.height, clear.view_of())
+        // Under the mouth only while the person fills the frame for all of that time.
+        let spot = captions.place(page, scene.width, scene.height, clear.view_of(), if filled { mouth } else { 0.0 })
         // In the first moments of a move the head can still be where the words go: they wait for it.
         let words = captions.area(page, spot)
         let moving = seat != .Away && now.insert is .Some(_) && now.moved < 0.9
@@ -403,7 +427,8 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     job.force = true
     job.sound = sound
     let shots: Vec<coldblood.Shot> = [coldblood.Shot { name: "talk", start: 0.0, end: film.duration }]
-    let scene = Scene { file, film, cues, tracks, gains, offsets, sync, width: format.width, height: format.height }
+    let scene = Scene { file, film, cues, tracks, gains, offsets, sync, width: format.width, height: format.height,
+        band: coldblood.flag(args, "--band") }
     let camera = coldblood.Reel.empty()
     defer e.end_reel(move camera)?
     let inserts = coldblood.Reel.empty()

@@ -64,11 +64,14 @@ from one to the other), `phone` (grain, hand-held drift, breathing exposure) and
 of the take itself, lined up by its sound). Relative paths start at the cue file's folder.
 
 `--captions` picks `outline` (default), `box`, `clean` or `karaoke`. `--shape` picks `9:16` (default),
-`16:9` or `1:1`.
+`16:9` or `1:1`. A 9:16 frame is always filled, cutting the sides of the take as much as needed;
+`--band` shows a take too close for that as a band over a blurred copy.
+
+The film ends a short breath after its last word, when the take goes on, and the sound goes down over it.
 
 ## Sources
 
-- Take: 33 s of [WIKITONGUES – Omar speaking English and Jamaican Patois](https://commons.wikimedia.org/wiki/File:WIKITONGUES-_Omar_Speaking_English_and_Jamaican_Patois.webm),
+- Take: 34 s of [WIKITONGUES – Omar speaking English and Jamaican Patois](https://commons.wikimedia.org/wiki/File:WIKITONGUES-_Omar_Speaking_English_and_Jamaican_Patois.webm),
   Wikitongues, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Cut, reframed and captioned here.
 - Pictures: [jigsaw puzzle](https://commons.wikimedia.org/wiki/File:Jigsaw_Puzzle_interchangeable_pieces.jpg) (CC0),
   [King Street, Kingston](https://commons.wikimedia.org/wiki/File:A._Duperly_%26_Sons_-_King_Street,_Kingston,_Jamaica_3006513438.jpg)

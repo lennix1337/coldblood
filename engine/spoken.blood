@@ -113,7 +113,10 @@ pub fn Captions.area(captions: Captions, index: u64, spot: CaptionSpot) -> Box2 
 
 /// Where page `index` should go so that it covers none of `keep_clear` and stays clear of the platform's
 /// own buttons. The first free place in the order of preference wins; a wide frame also has the two sides.
-pub fn Captions.place(captions: Captions, index: u64, width: u64, height: u64, keep_clear: [Box2]) -> CaptionSpot {
+/// `mouth` is the lowest the mouth of a person filling a tall frame reaches: when no place is free there, the
+/// words go just under it, on the chin and chest.
+pub fn Captions.place(captions: Captions, index: u64, width: u64, height: u64, keep_clear: [Box2],
+    mouth: f32 = 0.0) -> CaptionSpot {
     let safe = safe_area(width, height)
     let w = width.to_f32()
     let h = height.to_f32()
@@ -150,6 +153,7 @@ pub fn Captions.place(captions: Captions, index: u64, width: u64, height: u64, k
         if covered <= 0.0 { return spot }
         if covered < least { least = covered; best = spot }
     }
+    if height > width && mouth > 0.0 { return CaptionSpot { middle: 0.5 * w, top: std.f32.min(mouth, 0.9 * h - size.height()) } }
     best
 }
 
