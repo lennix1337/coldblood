@@ -10,7 +10,8 @@ memory. Coldblood draws the same shot with no Python and no PyTorch, and the [fr
 
 [![Watch the 29-second film: Coldblood against the Python renderer](compare/film.jpg)](https://github.com/lennix1337/coldblood/releases/download/film/coldblood-film.mp4)
 
-Free for noncommercial use. [Commercial use needs a paid license](COMMERCIAL.md).
+Free for noncommercial use. Commercial use needs a paid license:
+[buy one from $199 a year](https://coldblood.pages.dev/?utm_source=github&utm_medium=readme#price).
 
 ## Speed
 
@@ -72,6 +73,9 @@ This is a first version. The list of what is missing is below.
 - **Frames of your own:** a frame can be handed over as raw RGB bytes, for example read from another clip.
 - **Films with sound and subtitles:** mix WAV and other audio clips on the film clock, master the mix, and join it as AAC.
   Burn SRT or timed words over the picture, export `picture.srt`, and optionally mux a selectable subtitle track.
+- **Talking to camera:** cut a raw take from timed words into an editable cut file, clean the voice, keep the
+  face framed with an ONNX face detector, move the person between full frame, circle and split screen, and
+  burn word-by-word captions and cutaways, in 9:16, 16:9 or 1:1. See [talking](examples/talking).
 - **Animated maps:** load GeoJSON countries, fly between places in Mercator or equal-area projection, draw moving routes,
   and blend the existing globe into a tilted map. See [The Atlantic Crossing](examples/map).
 - **Layers in space:** any layer source (clip, picture, canvas, text) drawn into four corners in true perspective,
@@ -84,6 +88,19 @@ This is a first version. The list of what is missing is below.
   the thousand, metal, glass, plastic and matte, soft shadows on a studio floor or on a surface of the footage.
   Drop, bounce, scatter and assemble from the time alone. See [the blocks](examples/blocks).
 - **Output:** any frame size and frame rate per scene; H.264 by NVENC in bt709.
+- **2D shapes:** antialiased paths with holes, per-corner radii, linear, radial, conic and picture
+  paints, strokes with caps, joins, dashes and partial drawing, soft shadows, frosted glass, nested
+  clips, groups, shape morphing, SVG path data and simple SVG files.
+- **Type:** wrapped and aligned paragraphs with mixed styles, titles drawn from outlines (sharp at any
+  zoom), reveals by letter, word or line, rolling counters, typewriter, highlighted code, pictures
+  inline. Left to right only.
+- **Motion:** easings, springs, keyframe tracks, stagger, beat times and a 2D camera that never shows
+  past the edge of its scene.
+- **Interface pieces:** phone and browser frames, cursor, controls, lists, cards, chat, notification,
+  charts, stickers, confetti, social post, vertical feed, comments and end card. See the
+  [app launch ad](examples/app-ad) and the [sheet of every piece](examples/pieces).
+- **Hand-drawn:** wobbly outlines and hatching, handwriting and TeX formulas written stroke by stroke,
+  chalk or pen. See the [whiteboard explainer](examples/whiteboard).
 
 The example uses the landscape, smoke, finish, text and timeline. The other parts draw and mix a 106 second
 documentary that is not in this repository; they have no example yet.

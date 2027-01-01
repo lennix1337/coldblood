@@ -1,0 +1,448 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Simple SVG files (icons, logos) as paths with their paints: shapes, groups, transforms, solid colours and
+/// linear or radial gradients. Text, filters, masks and CSS style sheets are left out.
+namespace coldblood
+
+priv struct SvgGradient {
+    id: str,
+    radial: bool,
+    /// In the units of the shape's box, not of the drawing.
+    boxed: bool,
+    p: [f32; 4],
+    m: Affine,
+    colors: Vec<Color>,
+    stops: Vec<f32>,
+    href: str,
+}
+
+/// `m` maps the piece's own units to the drawing's: `path` is already mapped, a gradient in those units is not.
+priv struct SvgPiece { path: Path, paint: Paint, even_odd: bool, outline: bool, style: Stroke, gradient: str, alpha: f32, m: Affine }
+
+/// A loaded drawing, in its own units: `width` by `height`.
+pub struct Drawing {
+    priv layers: Vec<SvgPiece>,
+    priv gradients: Vec<SvgGradient>,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What a group hands down to its children.
+@derive(Copy)
+priv struct SvgLook {
+    m: Affine = Affine {},
+    fill: Color = Color { r: 0.0, g: 0.0, b: 0.0 },
+    has_fill: bool = true,
+    stroke: Color = Color {},
+    has_stroke: bool = false,
+    width: f32 = 1.0,
+    cap: Cap = .Butt,
+    join: Join = .Miter,
+    opacity: f32 = 1.0,
+    fill_opacity: f32 = 1.0,
+    stroke_opacity: f32 = 1.0,
+    even_odd: bool = false,
+    /// Index + 1 of a gradient name in the name list, 0 for none.
+    fill_url: u64 = 0,
+    stroke_url: u64 = 0,
+    hidden: bool = false,
+}
+
+priv fn text_bytes(text: str) -> [u8] from { text } { text }
+
+priv fn number(text: str, fallback: f32) -> f32 {
+    let bytes = text_bytes(text)
+    let end: u64 = 0
+    while end < bytes.len() {
+        let c = bytes[end]
+        if !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') { break }
+        end += 1
+    }
+    if end == 0 { return fallback }
+    let value = std.num.parse_f64(text[0..end]) ?? fallback.to_f64()
+    let value = value.to_f32()
+    if end < bytes.len() && bytes[end] == '%' { value / 100.0 } else { value }
+}
+
+/// A size of the root element; 0 when it is missing or a percentage of a page this file does not have.
+priv fn size_of(text: str) -> f32 { if std.text.trim(text).ends_with("%") { 0.0 } else { number(text, 0.0) } }
+
+/// Every number of a list such as `points` or `viewBox`.
+priv fn numbers(text: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let bytes = text_bytes(text)
+    let start: u64 = 0
+    let dots = 0u32
+    for i in 0u64..=bytes.len() {
+        let c = if i < bytes.len() { bytes[i] } else { ' ' }
+        let previous = if i > start { bytes[i - 1] } else { ' ' }
+        let split = c == ' ' || c == ',' || c == '\n' || c == '\t' || c == '\r'
+        let sign = (c == '-' || c == '+') && i > start && previous != 'e'
+        let second = c == '.' && dots > 0u32
+        if split || sign || second {
+            if i > start { out.push(number(text[start..i], 0.0)) }
+            start = if split { i + 1 } else { i }
+            dots = 0u32
+        }
+        if c == '.' { dots += 1u32 }
+    }
+    out
+}
+
+/// A colour in any of the SVG spellings; `.None` for `none` and what is not understood.
+priv fn paint_colour(text: str) -> Option<Color> {
+    let data = text_bytes(text)
+    let parsed = svg.parse_color(data, svg.Span { start: 0, end: data.len() })?
+    .Some(Color {
+        r: parsed.r.to_f32() / 255.0, g: parsed.g.to_f32() / 255.0, b: parsed.b.to_f32() / 255.0, a: parsed.a.to_f32() / 255.0,
+    })
+}
+
+priv fn url_of(value: str) -> str {
+    let at = std.text.find(value, "#") ?? value.len
+    let end = std.text.find(value, ")") ?? value.len
+    if end > at { value[(at + 1)..end].clone() } else { "" }
+}
+
+priv fn transform_of(value: str) -> Affine {
+    let data = text_bytes(value)
+    let t = svg.parse_transform(data, svg.Span { start: 0, end: data.len() })
+    Affine { a: t.a.to_f32(), b: t.b.to_f32(), c: t.c.to_f32(), d: t.d.to_f32(), e: t.e.to_f32(), f: t.f.to_f32() }
+}
+
+priv struct SvgAttr { name: str, value: str }
+
+priv fn find_value(attrs: Vec<SvgAttr>, name: str) -> str {
+    for i in 0u64..attrs.len() {
+        // A later declaration (from `style`) wins.
+        let k = attrs.len() - 1 - i
+        if attrs[k].name == name { return attrs[k].value.clone() }
+    }
+    ""
+}
+
+priv fn attributes(token: xml.Token, buf: [u8]) -> Vec<SvgAttr> {
+    let out: Vec<SvgAttr> = []
+    let it = token.attrs(buf)
+    loop {
+        let .Some(a) = it.next(buf) else { break }
+        let name = std.text.from_utf8_lossy(buf[a.name_start..a.name_end])
+        let value = xml.decode(buf[a.value_start..a.value_end])
+        out.push(SvgAttr { name, value })
+    }
+    let style_text = find_value(out, "style")
+    if style_text.len > 0 {
+        for part in style_text.split(";") {
+            let at = std.text.find(part, ":") ?? part.len
+            if at < part.len {
+                out.push(SvgAttr { name: std.text.trim(part[0..at]).clone(), value: std.text.trim(part[(at + 1)..part.len]).clone() })
+            }
+        }
+    }
+    out
+}
+
+priv fn svg_inherit(parent: SvgLook, attrs: Vec<SvgAttr>, mut urls: Vec<str>) -> SvgLook {
+    let look = parent
+    let transform = find_value(attrs, "transform")
+    if transform.len > 0 { look.m = look.m.then(transform_of(transform)) }
+    let fill = find_value(attrs, "fill")
+    if fill.len > 0 {
+        look.fill_url = 0
+        if fill.starts_with("url") {
+            urls.push(url_of(fill))
+            look.fill_url = urls.len()
+            look.has_fill = true
+        } else if fill == "none" {
+            look.has_fill = false
+        } else if paint_colour(fill) is .Some(c) {
+            look.fill = c
+            look.has_fill = true
+        }
+    }
+    let stroke = find_value(attrs, "stroke")
+    if stroke.len > 0 {
+        look.stroke_url = 0
+        if stroke.starts_with("url") {
+            urls.push(url_of(stroke))
+            look.stroke_url = urls.len()
+            look.has_stroke = true
+        } else if stroke == "none" {
+            look.has_stroke = false
+        } else if paint_colour(stroke) is .Some(c) {
+            look.stroke = c
+            look.has_stroke = true
+        }
+    }
+    look.width = number(find_value(attrs, "stroke-width"), look.width)
+    match find_value(attrs, "stroke-linecap") {
+        "round" => { look.cap = .Round }
+        "square" => { look.cap = .Square }
+        "butt" => { look.cap = .Butt }
+        _ => {}
+    }
+    match find_value(attrs, "stroke-linejoin") {
+        "round" => { look.join = .Round }
+        "bevel" => { look.join = .Bevel }
+        "miter" => { look.join = .Miter }
+        _ => {}
+    }
+    look.opacity *= number(find_value(attrs, "opacity"), 1.0)
+    look.fill_opacity = number(find_value(attrs, "fill-opacity"), look.fill_opacity)
+    look.stroke_opacity = number(find_value(attrs, "stroke-opacity"), look.stroke_opacity)
+    let rule = find_value(attrs, "fill-rule")
+    if rule.len > 0 { look.even_odd = rule == "evenodd" }
+    if find_value(attrs, "display") == "none" || find_value(attrs, "visibility") == "hidden" { look.hidden = true }
+    look
+}
+
+priv fn value_of(attrs: Vec<SvgAttr>, name: str) -> f32 { number(find_value(attrs, name), 0.0) }
+
+priv fn shape_of(tag: str, attrs: Vec<SvgAttr>) -> Path {
+    let path = Path.new()
+    match tag {
+        "path" => { path.append(Path.svg(find_value(attrs, "d"))) }
+        "rect" => {
+            let r = rect(value_of(attrs, "x"), value_of(attrs, "y"), value_of(attrs, "width"), value_of(attrs, "height"))
+            let round = std.f32.max(value_of(attrs, "rx"), value_of(attrs, "ry"))
+            if r.w > 0.0 && r.h > 0.0 {
+                if round > 0.0 { path.rounded(r, round) } else { path.rectangle(r) }
+            }
+        }
+        "circle" => { if value_of(attrs, "r") > 0.0 { path.circle(value_of(attrs, "cx"), value_of(attrs, "cy"), value_of(attrs, "r")) } }
+        "ellipse" => { if value_of(attrs, "rx") > 0.0 { path.ellipse(value_of(attrs, "cx"), value_of(attrs, "cy"), value_of(attrs, "rx"), value_of(attrs, "ry")) } }
+        "line" => {
+            path.move_to(value_of(attrs, "x1"), value_of(attrs, "y1"))
+            path.line_to(value_of(attrs, "x2"), value_of(attrs, "y2"))
+        }
+        "polyline" | "polygon" => {
+            let list = numbers(find_value(attrs, "points"))
+            for i in 0u64..(list.len() / 2) {
+                if i == 0 { path.move_to(list[0], list[1]) } else { path.line_to(list[i * 2], list[i * 2 + 1]) }
+            }
+            if tag == "polygon" && list.len() >= 4 { path.close() }
+        }
+        _ => {}
+    }
+    path
+}
+
+/// Reads a drawing from the text of an SVG file.
+pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
+    let scanner = xml.Scanner.new()
+    scanner.push(text_bytes(source))
+    scanner.finish()
+    let drawing = Drawing { layers: [], gradients: [], width: 0.0, height: 0.0 }
+    let looks: Vec<SvgLook> = [SvgLook {}]
+    let urls: Vec<str> = []
+    let in_gradient = false
+    let rooted = false
+    // Depth of elements whose children are not drawn where they stand.
+    let hidden_depth = 0u64
+    loop {
+        let step = try { scanner.next()? } catch { e => fail Failure { what: "not a readable SVG drawing" } }
+        let token = match step { .Token { token } => token, .Eof => break, .NeedMore => break }
+        let buf = scanner.buffer()
+        let opening = token.kind is .StartTag || token.kind is .EmptyTag
+        let closing = token.kind is .EndTag
+        if !opening && !closing { continue }
+        let tag = std.text.from_utf8_lossy(token.local(buf))
+        if closing {
+            if tag == "linearGradient" || tag == "radialGradient" { in_gradient = false }
+            if hidden_depth > 0 && (tag == "defs" || tag == "clipPath" || tag == "mask" || tag == "marker" || tag == "symbol" || tag == "pattern") { hidden_depth -= 1 }
+            if tag == "g" || tag == "svg" || tag == "a" {
+                if looks.len() > 1 { looks.truncate(looks.len() - 1) }
+            }
+            continue
+        }
+        let attrs = attributes(token, buf)
+        let parent = looks[looks.len() - 1]
+        let open = token.kind is .StartTag
+        match tag {
+            "svg" | "g" | "a" => {
+                if tag == "svg" && !rooted {
+                    rooted = true
+                    let view = numbers(find_value(attrs, "viewBox"))
+                    if view.len() == 4 {
+                        drawing.width = view[2]
+                        drawing.height = view[3]
+                    } else {
+                        drawing.width = size_of(find_value(attrs, "width"))
+                        drawing.height = size_of(find_value(attrs, "height"))
+                    }
+                    let look = svg_inherit(parent, attrs, mut urls)
+                    if view.len() == 4 { look.m = look.m.then(Affine.translate(0.0 - view[0], 0.0 - view[1])) }
+                    if open { looks.push(look) }
+                } else if open {
+                    let look = svg_inherit(parent, attrs, mut urls)
+                    looks.push(look)
+                }
+            }
+            "linearGradient" | "radialGradient" => {
+                let radial = tag == "radialGradient"
+                let boxed = find_value(attrs, "gradientUnits") != "userSpaceOnUse"
+                let p: [f32; 4] = if radial {
+                    [number(find_value(attrs, "cx"), 0.5), number(find_value(attrs, "cy"), 0.5), number(find_value(attrs, "r"), 0.5), 0.0]
+                } else {
+                    [number(find_value(attrs, "x1"), 0.0), number(find_value(attrs, "y1"), 0.0),
+                     number(find_value(attrs, "x2"), 1.0), number(find_value(attrs, "y2"), 0.0)]
+                }
+                let link = find_value(attrs, "xlink:href")
+                let link = if link.len > 0 { link } else { find_value(attrs, "href") }
+                let href = if link.starts_with("#") { link[1..link.len].clone() } else { "" }
+                drawing.gradients.push(SvgGradient {
+                    id: find_value(attrs, "id"), radial, boxed, p, m: transform_of(find_value(attrs, "gradientTransform")),
+                    colors: [], stops: [], href,
+                })
+                in_gradient = open
+            }
+            "stop" => {
+                if in_gradient && drawing.gradients.len() > 0 {
+                    let tone = paint_colour(find_value(attrs, "stop-color")) ?? Color {}
+                    let last = drawing.gradients.len() - 1
+                    drawing.gradients[last].colors.push(tone.alpha(number(find_value(attrs, "stop-opacity"), 1.0)))
+                    drawing.gradients[last].stops.push(number(find_value(attrs, "offset"), 0.0))
+                }
+            }
+            "defs" | "clipPath" | "mask" | "marker" | "symbol" | "pattern" => { if open { hidden_depth += 1 } }
+            "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
+                if hidden_depth > 0 { continue }
+                let look = svg_inherit(parent, attrs, mut urls)
+                if look.hidden { continue }
+                let local = shape_of(tag, attrs)
+                if local.verbs.len() == 0 { continue }
+                let path = Path.new()
+                path.append(local, look.m)
+                if look.has_fill && tag != "line" {
+                    let gradient = if look.fill_url > 0 { urls[look.fill_url - 1].clone() } else { "" }
+                    let shape = Path.new()
+                    shape.append(path)
+                    drawing.layers.push(SvgPiece {
+                        path: shape, paint: solid(look.fill), even_odd: look.even_odd, outline: false, style: Stroke {},
+                        gradient, alpha: look.opacity * look.fill_opacity, m: look.m,
+                    })
+                }
+                if look.has_stroke && look.width > 0.0 {
+                    let gradient = if look.stroke_url > 0 { urls[look.stroke_url - 1].clone() } else { "" }
+                    drawing.layers.push(SvgPiece {
+                        path, paint: solid(look.stroke), even_odd: false, outline: true,
+                        style: Stroke { width: look.width * look.m.stretch(), cap: look.cap, join: look.join },
+                        gradient, alpha: look.opacity * look.stroke_opacity, m: look.m,
+                    })
+                }
+            }
+            _ => {}
+        }
+    }
+    if drawing.layers.len() == 0 { fail Failure { what: "the SVG drawing has no shapes" } }
+    // Without a size of its own, the drawing is as large as its shapes reach.
+    if drawing.width <= 0.0 || drawing.height <= 0.0 {
+        let flat = Polys.new()
+        drawing.outline().flatten(Affine {}, mut flat, 0.5)
+        for p in flat.points {
+            drawing.width = std.f32.max(drawing.width, p.x)
+            drawing.height = std.f32.max(drawing.height, p.y)
+        }
+    }
+    drawing
+}
+
+pub fn Drawing.load(path: str) -> Drawing needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    Drawing.parse(std.text.from_utf8_lossy(bytes.view_of()))?
+}
+
+/// All the outlines of the drawing as one path, for morphs, sketches and write-on effects.
+pub fn Drawing.outline(drawing: Drawing) -> Path {
+    let out = Path.new()
+    for i in 0u64..drawing.layers.len() { out.append(drawing.layers[i].path) }
+    out
+}
+
+priv fn Drawing.gradient_named(drawing: Drawing, id: str) -> Option<u64> {
+    for i in 0u64..drawing.gradients.len() {
+        if drawing.gradients[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The paint of a layer that uses a gradient, placed in the drawing's units. Gradients keep their first,
+/// middle and last stops.
+priv fn Drawing.gradient_paint(drawing: Drawing, at: u64, shape: Path, own: Affine) -> Paint {
+    let g = drawing.gradients[at]
+    let colors = at
+    if g.colors.len() == 0 && g.href.len > 0 {
+        if drawing.gradient_named(g.href) is .Some(other) { colors = other }
+    }
+    let stops = drawing.gradients[colors].colors
+    let places = drawing.gradients[colors].stops
+    if stops.len() == 0 { return solid(Color {}) }
+    let flat = Polys.new()
+    shape.flatten(Affine {}, mut flat, 0.5)
+    let x0: f32 = 1.0e9
+    let y0: f32 = 1.0e9
+    let x1: f32 = -1.0e9
+    let y1: f32 = -1.0e9
+    for p in flat.points {
+        x0 = std.f32.min(x0, p.x)
+        y0 = std.f32.min(y0, p.y)
+        x1 = std.f32.max(x1, p.x)
+        y1 = std.f32.max(y1, p.y)
+    }
+    let place = if g.boxed { Affine.translate(x0, y0).then(Affine.scale(std.f32.max(x1 - x0, 0.001), std.f32.max(y1 - y0, 0.001))).then(g.m) } else { own.then(g.m) }
+    let first = stops[0]
+    let last = stops[stops.len() - 1]
+    let half = stops.len() / 2
+    if g.radial {
+        let centre = place.apply(point(g.p[0], g.p[1]))
+        let edge = place.apply(point(g.p[0] + g.p[2], g.p[1]))
+        let radius = edge.sub(centre).length()
+        if stops.len() > 2 {
+            Paint.radial3(centre, radius, first, stops[half], last, places[half])
+        } else {
+            Paint.radial(centre, radius, first, last)
+        }
+    } else {
+        let from = place.apply(point(g.p[0], g.p[1]))
+        let to = place.apply(point(g.p[2], g.p[3]))
+        if stops.len() > 2 {
+            Paint.linear3(from, to, first, stops[half], last, places[half])
+        } else {
+            Paint.linear(from, to, first, last)
+        }
+    }
+}
+
+/// Draws the drawing inside `area`, centred and keeping its proportions. `drawn` below 1 writes the outlines
+/// on before the colours arrive; `tone` repaints the whole of it in one colour.
+pub fn Artboard.drawing(mut art: Artboard, drawing: Drawing, area: Rect, drawn: f32 = 1.0, tone: Option<Color> = .None) {
+    let k = std.f32.min(area.w / std.f32.max(drawing.width, 0.001), area.h / std.f32.max(drawing.height, 0.001))
+    art.save()
+    art.translate(area.cx() - drawing.width * k * 0.5, area.cy() - drawing.height * k * 0.5)
+    art.scale(k)
+    let fills = std.f32.clamp((drawn - 0.6) / 0.4, 0.0, 1.0)
+    for i in 0u64..drawing.layers.len() {
+        let layer = drawing.layers[i]
+        let paint = layer.paint
+        if layer.gradient.len > 0 {
+            if drawing.gradient_named(layer.gradient) is .Some(at) { paint = drawing.gradient_paint(at, layer.path, layer.m) }
+        }
+        if tone is .Some(c) { paint = solid(c) }
+        if layer.outline {
+            art.save()
+            art.fade(layer.alpha)
+            art.stroke(layer.path, paint, Stroke { width: layer.style.width, cap: layer.style.cap, join: layer.style.join, to: std.f32.clamp(drawn / 0.75, 0.0, 1.0) })
+            art.restore()
+        } else {
+            if drawn < 1.0 {
+                art.stroke(layer.path, paint, Stroke { width: 1.5 / k, to: std.f32.clamp(drawn / 0.6, 0.0, 1.0) })
+            }
+            if fills > 0.0 {
+                art.save()
+                art.fade(layer.alpha * fills)
+                art.fill(layer.path, paint, layer.even_odd)
+                art.restore()
+            }
+        }
+    }
+    art.restore()
+}

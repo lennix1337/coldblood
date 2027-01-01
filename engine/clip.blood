@@ -99,7 +99,12 @@ priv fn Clip.begin(mut clip: Clip, ffmpeg: str, fps: u64) needs { std.sys.Proces
     let t = clip.timing
     let at = if t.freeze >= 0.0 { t.freeze } else { t.in_point }
     let cmd = std.sys.command(ffmpeg)
-    for a in ["-v", "error", "-nostdin", "-xerror", "-hwaccel", "auto", "-threads", "2", "-ss", "$at"] { cmd.args.push(a.clone()) }
+    for a in ["-v", "error", "-nostdin", "-xerror", "-hwaccel", "auto", "-threads", "2"] { cmd.args.push(a.clone()) }
+    // A still picture yields no frame at all under `-ss`, even `-ss 0`.
+    if at > 0.0 {
+        cmd.args.push("-ss")
+        cmd.args.push("$at")
+    }
     if t.freeze < 0.0 && t.out_point >= 0.0 {
         cmd.args.push("-t")
         cmd.args.push("${t.out_point - t.in_point}")
