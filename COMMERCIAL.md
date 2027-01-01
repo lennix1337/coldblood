@@ -25,6 +25,11 @@ Videos made while the license is active stay licensed after it ends.
 
 ## How to buy
 
-To buy one, [open a license request](https://github.com/lennix1337/coldblood/issues/new?title=Commercial%20license%20request).
-Say what you make, how many people will use Coldblood, and for how long. Requests are public, so leave
-private details out. You get the final price and a written license for your use.
+**[Buy on the site](https://coldblood.pages.dev/?utm_source=github&utm_medium=commercial#price).** Pay by
+card, and your license opens at once in the name you typed, ready to save as a PDF. It is a
+[short text](https://coldblood.pages.dev/terms), and its address shows anyone if the license is active.
+You can ask for a full refund within 14 days.
+
+For 51 people or more, or to put Coldblood inside your product,
+[open a request](https://github.com/lennix1337/coldblood/issues/new?title=Commercial%20license%20request).
+Say what you make and how many people will use it. Requests are public, so leave private details out.

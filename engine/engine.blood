@@ -20,6 +20,7 @@ priv struct Kernels {
     chalk_over: u64,
     composite: u64,
     sheet_light: u64, flake_draw: u64, flake_clear: u64, flake_over: u64, field_view: u64, develop: u64,
+    ugc_picture: u64, ugc_word: u64,
 }
 
 pub struct Engine {
@@ -52,7 +53,7 @@ pub struct Engine {
 
 pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
     let sources: Vec<str> = []
-    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "models.cu", "composite.cu", "maps.cu", "vector.cu"] {
+    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "models.cu", "composite.cu", "maps.cu", "vector.cu", "ugc.cu"] {
         sources.push(std.sys.Fs.read_text("${tools.kernels}/$name")?)
     }
     let gpu = Gpu.open(tools.nvrtc, sources.view_of())?
@@ -96,6 +97,7 @@ pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.s
         flake_over: gpu.kernel("flake_over")?,
         field_view: gpu.kernel("field_view")?,
         develop: gpu.kernel("develop")?,
+        ugc_picture: gpu.kernel("ugc_picture")?, ugc_word: gpu.kernel("ugc_word")?,
     }
     let n = format.width * format.height
     // The widest low-resolution bloom buffer: a seventh of the frame on each side.

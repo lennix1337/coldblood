@@ -1,0 +1,10 @@
+# What happens on which word. Words are the ones the finished film says.
+punch puzzle
+show media/puzzle.jpg split puzzle away
+sound media/pop.wav puzzle
+show media/waves.webm full picture words phone ramp=1.7:0.5
+sound media/whoosh.wav picture
+punch typographer
+show media/kingston.jpg circle things home
+sound media/pop.wav things
+music media/bed.wav db=-19

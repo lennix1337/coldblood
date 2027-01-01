@@ -246,7 +246,7 @@ priv fn Polys.end_contour(mut polys: Polys, start: u64, closed: bool) {
 }
 
 /// Number of line pieces for a curve whose control polygon bends by `bend` pixels.
-priv fn pieces(bend: f32, tolerance: f32) -> u64 {
+priv fn curve_steps(bend: f32, tolerance: f32) -> u64 {
     std.num.min(std.num.max(std.f32.ceil(std.f32.sqrt(bend / (4.0 * tolerance))).to_u64(), 1u64), 96u64)
 }
 
@@ -275,7 +275,7 @@ pub fn Path.flatten(path: Path, m: Affine, mut out: Polys, tolerance: f32 = 0.08
                 let a = last
                 let b = m.apply(c)
                 let e = m.apply(p)
-                let n = pieces(point(a.x - 2.0 * b.x + e.x, a.y - 2.0 * b.y + e.y).length(), tolerance)
+                let n = curve_steps(point(a.x - 2.0 * b.x + e.x, a.y - 2.0 * b.y + e.y).length(), tolerance)
                 for i in 1u64..=n {
                     let t = i.to_f32() / n.to_f32()
                     let u = 1.0 - t
@@ -291,7 +291,7 @@ pub fn Path.flatten(path: Path, m: Affine, mut out: Polys, tolerance: f32 = 0.08
                 let e = m.apply(p)
                 let bend = std.f32.max(point(a.x - 2.0 * b.x + c.x, a.y - 2.0 * b.y + c.y).length(),
                     point(b.x - 2.0 * c.x + e.x, b.y - 2.0 * c.y + e.y).length())
-                let n = pieces(bend * 3.0, tolerance)
+                let n = curve_steps(bend * 3.0, tolerance)
                 for i in 1u64..=n {
                     let t = i.to_f32() / n.to_f32()
                     let u = 1.0 - t
