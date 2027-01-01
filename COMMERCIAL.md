@@ -11,15 +11,16 @@ You need one if you:
 
 ## Price
 
-One license covers everyone in the company for one year, with every update released in that year.
+A yearly license covers everyone in the company for one year, with every update released in that year. It does
+not renew by itself. If you work alone, you can pay by the month instead and cancel any time.
 
-| Who uses Coldblood | Price per year (USD) |
+| Who uses Coldblood | Price (USD) |
 |---|---|
-| 1 person, freelancers included | $199 |
-| 2 to 10 people | $990 |
-| 11 to 50 people | $2,900 |
-| 51 people or more | from $6,000 |
-| Coldblood inside a product or service that you sell | from $6,000 |
+| 1 person, freelancers included | $20 a month, or $199 a year |
+| 2 to 10 people | $990 a year |
+| 11 to 50 people | $2,900 a year |
+| 51 people or more | from $6,000 a year |
+| Coldblood inside a product or service that you sell | from $6,000 a year |
 
 Videos made while the license is active stay licensed after it ends.
 
@@ -28,7 +29,8 @@ Videos made while the license is active stay licensed after it ends.
 **[Buy on the site](https://coldblood.pages.dev/?utm_source=github&utm_medium=commercial#price).** Pay by
 card, and your license opens at once in the name you typed, ready to save as a PDF. It is a
 [short text](https://coldblood.pages.dev/terms), and its address shows anyone if the license is active.
-You can ask for a full refund within 14 days.
+You can ask for a full refund within 14 days of your first payment. Cancel a monthly license at
+[coldblood.pages.dev/manage](https://coldblood.pages.dev/manage).
 
 For 51 people or more, or to put Coldblood inside your product,
 [open a request](https://github.com/lennix1337/coldblood/issues/new?title=Commercial%20license%20request).
