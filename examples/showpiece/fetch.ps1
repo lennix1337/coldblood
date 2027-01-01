@@ -43,7 +43,12 @@ foreach ($size in $skies.Keys) { foreach ($id in $skies[$size]) { Save (Files $i
 Add-Type -AssemblyName System.Drawing
 $ring = Join-Path $Out "Camera_01\textures\Camera_01_lens_body_diff_4k.jpg"
 if (!(Test-Path "$ring.done")) {
-    $source = [Drawing.Image]::FromFile($ring)
+    # Drawn from a copy of the download, so that an interrupted run never draws over its own work.
+    if (!(Test-Path "$ring.original")) {
+        Copy-Item -Force $ring "$ring.copy"
+        Move-Item "$ring.copy" "$ring.original"
+    }
+    $source = [Drawing.Image]::FromFile("$ring.original")
     $picture = New-Object Drawing.Bitmap $source
     $source.Dispose()
     $g = [Drawing.Graphics]::FromImage($picture)
