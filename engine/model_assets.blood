@@ -80,23 +80,29 @@ fn TextureAtlas.glow(atlas: TextureAtlas, spec: [f32; 64]) -> f32 {
     let mean: [f32; 3] = [1.0; 3]
     if w > 0 && spec[4] + spec[5] + spec[6] > 0.0 {
         let start = (spec[20].to_u64() + 65536 * spec[21].to_u64()) * 4
-        let step = std.num.max(w * h / 65536, 1u64)
+        let across = std.num.min(w, 256u64)
+        let down = std.num.min(h, 256u64)
         let sums: [f64; 3] = [0.0; 3]
-        let count: u64 = 0
-        let i: u64 = 0
-        while i < w * h {
-            for a in 0u64..3u64 { sums[a] += std.f64.pow(atlas.pixels[start + 4 * i + a].to_f64() / 255.0, 2.2) }
-            count += 1
-            i += step
+        for y in 0u64..down {
+            // Each row starts elsewhere, so the samples reach every column.
+            let shift = y.to_f64() * 0.618034
+            for x in 0u64..across {
+                let column = ((x.to_f64() + shift % 1.0) * w.to_f64() / across.to_f64()).to_u64()
+                let i = y * h / down * w + std.num.min(column, w - 1)
+                for a in 0u64..3u64 { sums[a] += std.f64.pow(atlas.pixels[start + 4 * i + a].to_f64() / 255.0, 2.2) }
+            }
         }
-        for a in 0u64..3u64 { mean[a] = (sums[a] / count.to_f64()).to_f32() }
+        for a in 0u64..3u64 { mean[a] = (sums[a] / (across * down).to_f64()).to_f32() }
     }
     0.2126 * spec[4] * mean[0] + 0.7152 * spec[5] * mean[1] + 0.0722 * spec[6] * mean[2]
 }
 
 /// Writes a scene's own material over `spec`, keeping the pictures it does not replace.
 fn TextureAtlas.dress(mut atlas: TextureAtlas, mut spec: [f32; 64], m: ModelMaterial) needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
-    let plain = [m.color.x, m.color.y, m.color.z, 1.0, m.glow.x, m.glow.y, m.glow.z, m.metal, m.rough, -1.0, m.relief]
+    if !(m.tile > 0.0) || !std.f32.is_finite(m.tile) { fail Failure { what: "invalid material tile: ${m.tile}" } }
+    // A picture that stays keeps its holes.
+    let cutout = if m.picture.len() == 0 { spec[9] } else { -1.0f32 }
+    let plain = [m.color.x, m.color.y, m.color.z, 1.0, m.glow.x, m.glow.y, m.glow.z, m.metal, m.rough, cutout, m.relief]
     for i in 0u64..11u64 { spec[i] = plain[i] }
     let rest = [m.glass, m.ior, if m.solid { 1.0f32 } else { 0.0f32 }, m.depth, m.tint.x, m.tint.y, m.tint.z, m.dispersion, m.coat, m.coat_rough,
         if m.thin.length() > 0.0 { 1.0f32 } else { 0.0f32 }, m.thin.x, m.thin.y, m.thin.z, 0.0f32, 1.0f32, m.shine.x, m.shine.y, m.shine.z]

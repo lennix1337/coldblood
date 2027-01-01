@@ -315,6 +315,7 @@ priv fn stage_models(cast: Models, gpu: Gpu, actors: [Instance], turns: [Turn], 
     let rows: Vec<[f32; 28]> = []
     let lit: Vec<[f32; 4]> = []
     let owners: Vec<u64> = []
+    for t in turns { if t.actor >= actors.len() { fail Failure { what: "a turn of ${t.node} names actor ${t.actor}, which is not there" } } }
     for index in 0u64..actors.len() {
         let actor = actors[index]
         if actor.model >= cast.assets.len() { fail Failure { what: "unknown cast member" } }
