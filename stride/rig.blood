@@ -1,0 +1,100 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace stride
+
+/// Direct hip -> knee -> ankle chain. A distinct foot is the last link of a
+/// digitigrade leg. All distances are metres, phase is in cycles.
+@derive(Copy)
+pub struct Leg {
+    pub hip: u64, pub knee: u64, pub ankle: u64, pub foot: u64,
+    pub bend: f64 = 1.0, pub strike: f64, pub stance: f64, pub lift: f64,
+}
+@derive(Copy)
+pub struct Wheel { pub node: u64, pub radius: f64 }
+@derive(Copy)
+pub struct Spring { pub node: u64, pub tip: u64, pub stiffness: f64 = 0.09, pub drag: f64 = 0.32 }
+
+pub struct Rig {
+    pub legs: Vec<Leg> = [], pub wheels: Vec<Wheel> = [], pub springs: Vec<Spring> = [],
+    pub scale: f64 = 1.0, pub cadence: f64 = 1.0, pub cycle: u64 = 0, pub idle: i64 = -1, pub roll_speed: f64 = 0.0,
+}
+
+pub struct Ground { pub res: u64, pub half: f64, pub height: Vec<f32> }
+
+pub fn Ground.at(g: Ground, x: f64, z: f64) -> f64 {
+    let last = g.res - 1
+    let u = std.f64.clamp((x / g.half + 1.0) * 0.5 * g.res.to_f64() - 0.5, 0.0, last.to_f64())
+    let v = std.f64.clamp((z / g.half + 1.0) * 0.5 * g.res.to_f64() - 0.5, 0.0, last.to_f64())
+    let col = u.to_u64()
+    let row = v.to_u64()
+    let next = std.num.min(col + 1, last)
+    let a = row * g.res
+    let b = std.num.min(row + 1, last) * g.res
+    let k = u - col.to_f64()
+    let h = g.height[a + col].to_f64() * (1.0 - k) + g.height[a + next].to_f64() * k
+    let j = g.height[b + col].to_f64() * (1.0 - k) + g.height[b + next].to_f64() * k
+    h + (j - h) * (v - row.to_f64())
+}
+
+/// A circular arc (zero curvature is a straight line). Ramp is the duration
+/// of each acceleration or braking interval, included in seconds.
+pub struct Path {
+    pub seconds: f64, pub ramp: f64 = 0.45, pub yaw: f64 = 0.0, pub curvature: f64 = 0.0,
+    pub x: f64 = 0.0, pub z: f64 = 0.0, pub end_here: bool = false,
+    pub hold: f64 = 0.0, pub idle_offset: f64 = 0.0,
+}
+
+/// Integral of smoothstep velocity. Query absolute time, including negative
+/// pre-roll and the stop hold, so out-of-order shutters take the same steps.
+pub fn Path.clock(p: Path, t: f64) -> f64 {
+    let dt = std.f64.clamp(t, 0.0, p.seconds)
+    let zero = if p.end_here { p.seconds - p.ramp } else { 0.0 }
+    let edge = std.f64.min(dt, p.seconds - dt)
+    if edge >= p.ramp { return dt - 0.5 * p.ramp - zero }
+    let u = edge / p.ramp
+    let s = p.ramp * u * u * u * (1.0 - 0.5 * u)
+    if dt <= p.ramp { s - zero } else { p.seconds - p.ramp - s - zero }
+}
+
+pub fn Path.frame(p: Path, d: f64, ground: Ground) -> [f64; 16] {
+    let yaw = p.yaw + p.curvature * d
+    let x = p.x + (if std.f64.abs(p.curvature) < 1e-8 { d * std.f64.sin(p.yaw) }
+        else { (std.f64.cos(p.yaw) - std.f64.cos(yaw)) / p.curvature })
+    let z = p.z + (if std.f64.abs(p.curvature) < 1e-8 { d * std.f64.cos(p.yaw) }
+        else { (std.f64.sin(yaw) - std.f64.sin(p.yaw)) / p.curvature })
+    let dx = std.f64.sin(yaw) * 0.1
+    let dz = std.f64.cos(yaw) * 0.1
+    let rise = ground.at(x + dx, z + dz) - ground.at(x - dx, z - dz)
+    let tilt = rotation(Point { x: 1.0 }, -std.f64.atan2(rise, 0.2))
+    place(gltf.mat4_mul(rotation(Point { y: 1.0 }, yaw), tilt), Point { x, y: ground.at(x, z), z })
+}
+
+priv fn duration(doc: gltf.Document, buffers: [Vec<u8>], clip: u64) -> f64 fails { gltf.Error } {
+    if clip >= doc.animations.len() { fail gltf.Error.new(.OutOfBounds, "unknown animation", clip) }
+    let end: f64 = 0.0
+    for s in doc.animations[clip].samplers {
+        let keys = gltf.accessor_scalar_f32_in(doc, buffers, s.input, gltf.Limits.default())?
+        if !keys.is_empty() { end = std.f64.max(end, keys[keys.len() - 1].to_f64()) }
+    }
+    if end <= 0.0 { fail gltf.Error.new(.InvalidValue, "empty cycle", clip) }
+    end
+}
+
+priv fn wrap(t: f64, period: f64) -> f64 { t - std.f64.floor(t / period) * period }
+
+/// Least squares constant speed from each planted interval's backward travel.
+pub fn Rig.speed(r: Rig, doc: gltf.Document, buffers: [Vec<u8>], period: f64) -> f64 fails { gltf.Error } {
+    if r.legs.is_empty() { return r.roll_speed }
+    let pose = doc.clone()
+    let sum: f64 = 0.0
+    let norm: f64 = 0.0
+    for leg in r.legs {
+        let dt = leg.stance * period
+        sample(mut pose, buffers, r.cycle, (leg.strike * period).to_f32())?
+        let start = origin(gltf.world_matrices(pose)?[leg.foot])
+        sample(mut pose, buffers, r.cycle, wrap(leg.strike * period + dt, period).to_f32())?
+        let end = origin(gltf.world_matrices(pose)?[leg.foot])
+        sum += (start.z - end.z) * r.scale * dt
+        norm += dt * dt
+    }
+    sum / norm
+}

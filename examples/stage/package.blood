@@ -3,6 +3,8 @@ Package {
     version: "0.1.0"
     entry: "stage.main"
     deps: [
+        Dep { name: "rigs", source: .Path { path: "../rigs" } },
+        Dep { name: "stride", source: .Path { path: "../../stride" } },
         Dep { name: "coldblood", source: .Path { path: "../../engine" }, allow_ffi: true }
     ]
     ffi: Ffi { symbols: ["@indirect"] }

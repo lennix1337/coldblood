@@ -24,6 +24,10 @@ reflections and diffuse lighting on the models. The scene's sun still supplies d
 - Each `Instance` selects a model and optionally an animation clip (zero-based, `-1` for the rest pose).
   Set `time` in clip seconds at shutter open. Loop it in the scene if needed. Set `at` in metres, `yaw`
   in radians, `velocity` in metres per second and `speed` in clip seconds per film second.
+- For grounded movement, call `cast.follow(model, rig, path, grid)` before rendering. Select the resulting
+  zero-based `track` instead of `clip` on the instance; leave its placement at identity. Each track samples
+  the same height field and solves the pose at both shutter ends. `cast.position` supplies the root for the
+  camera and lights. See [Stride](../../stride/README.md) and the [mesh checker](../stridecheck/README.md).
 - `Lens.camera` uses a 36 mm wide sensor. Animate `focus` in metres for a focus pull. Set `f_stop` to
   zero for a pinhole. `shutter` is an angle in degrees; provide cameras for the beginning and end of
   the exposure. The renderer interpolates camera axes and vertex positions between shutter endpoints.
@@ -46,6 +50,6 @@ Blood samples the clips, skins the vertices and builds the BVH each frame. CUDA 
 - [Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox): model by PixelMannen
   ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)), rigging and animation © 2014 tomkranis,
   glTF conversion © 2017 @AsoboStudio and @scurest ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
-  The scene scales, places, lights and renders the model and plays its three clips.
+  The scene scales, places, lights and renders the model and blends its three clips with foot locking and tail motion.
 - [Lantern](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Lantern): © 2017 Microsoft,
   initial version by sbtron ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).

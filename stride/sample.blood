@@ -1,0 +1,56 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace stride
+
+pub fn sample(mut doc: gltf.Document, buffers: [Vec<u8>], clip: u64, time: f32) fails { gltf.Error } {
+    if clip >= doc.animations.len() { fail gltf.Error.new(.OutOfBounds, "unknown animation clip", clip) }
+    let limits = gltf.Limits.default()
+    let anim = doc.animations[clip]
+    for channel in anim.channels {
+        let .Some(n) = channel.target_node else { continue }
+        let s = anim.samplers[channel.sampler]
+        let times = gltf.accessor_scalar_f32_in(doc, buffers, s.input, limits)?
+        let path = channel.target_path
+        if path == .Rotation {
+            let values = gltf.accessor_vec4_in(doc, buffers, s.output, limits)?
+            let q = gltf.sample_quat(times.view_of(), values.view_of(), s.interpolation, time)?
+            doc.nodes[n].rotation = [q[0].to_f64(), q[1].to_f64(), q[2].to_f64(), q[3].to_f64()]
+        } else if path == .Weights {
+            let .Some(mesh) = doc.nodes[n].mesh else { continue }
+            let count = doc.meshes[mesh].primitives[0].targets.len()
+            let values = gltf.accessor_scalar_f32_in(doc, buffers, s.output, limits)?
+            let w = gltf.sample_weights(times.view_of(), values.view_of(), s.interpolation, count, time)?
+            doc.nodes[n].weights.clear()
+            for x in w { doc.nodes[n].weights.push(x.to_f64()) }
+        } else if path == .Translation || path == .Scale {
+            let values = gltf.accessor_vec3_in(doc, buffers, s.output, limits)?
+            let v = gltf.sample_vec3(times.view_of(), values.view_of(), s.interpolation, time)?
+            let xyz = [v[0].to_f64(), v[1].to_f64(), v[2].to_f64()]
+            if path == .Translation { doc.nodes[n].translation = xyz } else { doc.nodes[n].scale = xyz }
+        }
+    }
+}
+
+/// Blend local transforms before evaluating descendants. The quintic has zero
+/// speed and acceleration at both ends (the Rest envelope in pi-avatar).
+pub fn ease(x: f64) -> f64 {
+    let u = std.f64.clamp(x, 0.0, 1.0)
+    u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+
+priv fn quat(q: [f64; 4]) -> [f32; 4] { [q[0].to_f32(), q[1].to_f32(), q[2].to_f32(), q[3].to_f32()] }
+
+pub fn blend(mut doc: gltf.Document, other: gltf.Document, weight: f64) fails { gltf.Error } {
+    if doc.nodes.len() != other.nodes.len() { fail gltf.Error.new(.InvalidValue, "different skeletons", 0) }
+    let u = std.f64.clamp(weight, 0.0, 1.0)
+    for i in 0..doc.nodes.len() {
+        let b = other.nodes[i]
+        let q = gltf.quat_slerp(quat(doc.nodes[i].rotation), quat(b.rotation), u.to_f32())
+        for j in 0u64..4u64 { doc.nodes[i].rotation[j] = q[j].to_f64() }
+        for j in 0u64..3u64 {
+            let t = doc.nodes[i].translation[j]
+            let s = doc.nodes[i].scale[j]
+            doc.nodes[i].translation[j] = t + (b.translation[j] - t) * u
+            doc.nodes[i].scale[j] = s + (b.scale[j] - s) * u
+        }
+    }
+}

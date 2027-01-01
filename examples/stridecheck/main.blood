@@ -1,0 +1,111 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace stridecheck
+
+/// Observe the deformed mesh, not the desired IK positions. Measure travel
+/// from first touch of each stance, and penetration throughout swing as well.
+priv fn check(doc: gltf.Document, buffers: [Vec<u8>], rig: stride.Rig, track: stride.Track, ground: stride.Ground)
+    needs { std.sys.Stdio } fails { gltf.Error } {
+    let limits = gltf.Limits.default()
+    let vertices = gltf.accessor_vec3_in(doc, buffers, 0, limits)?
+    let joints = gltf.accessor_joints_in(doc, buffers, 2, limits)?
+    let weights = gltf.accessor_vec4_in(doc, buffers, 3, limits)?
+    let slide = Vec.filled<f64>(rig.legs.len(), 0.0)
+    let touches = Vec.filled<u64>(rig.legs.len(), 0)
+    let anchors = Vec.filled<stride.Point>(vertices.len(), stride.Point {})
+    let depth: f64 = 0.0
+    let air: f64 = 0.0
+    for i in 0..track.frames.len() {
+        let frame = track.frames[i]
+        let matrices = gltf.skin_matrices(doc, frame.world.view_of(), buffers, 0, limits)?
+        for k in 0..rig.legs.len() {
+            let leg = rig.legs[k]
+            let first = i == 0 || !track.frames[i - 1].planted[k]
+            if frame.planted[k] && first && i + 1 < track.frames.len() && track.frames[i + 1].planted[k] { touches[k] += 1 }
+            let low: f64 = 1e9
+            for j in 0..vertices.len() {
+                let v = vertices[j]
+                if doc.skins[0].joints[joints[j][0].to_u64()] != leg.foot { continue }
+                let p = stride.Point { x: v[0].to_f64(), y: v[1].to_f64(), z: v[2].to_f64() }
+                let skinned = stride.Point {}
+                for h in 0u64..4u64 {
+                    let m = matrices[joints[j][h].to_u64()]
+                    skinned = skinned.add(stride.transform(m, p).times(weights[j][h].to_f64()))
+                }
+                let gap = skinned.y - ground.at(skinned.x, skinned.z)
+                low = std.f64.min(low, gap)
+                depth = std.f64.max(depth, -gap)
+                if frame.planted[k] && v[1] <= 2.0 {
+                    if first { anchors[j] = skinned }
+                    slide[k] = std.f64.max(slide[k], skinned.sub(anchors[j]).length())
+                }
+            }
+            if frame.planted[k] { air = std.f64.max(air, low) }
+        }
+    }
+    let worst: f64 = 0.0
+    for k in 0..rig.legs.len() {
+        std.sys.Stdio.eprintln("  paw ${rig.legs[k].foot}: ${touches[k]} contacts, max slide ${slide[k] * 1000.0} mm")
+        if touches[k] < 2 { fail gltf.Error.new(.InvalidValue, "insufficient contacts", k) }
+        worst = std.f64.max(worst, slide[k])
+    }
+    std.sys.Stdio.eprintln("  penetration ${depth * 1000.0} mm, planted clearance ${air * 1000.0} mm")
+    if !(worst < 0.01 && depth <= 0.01 && air <= 0.01) { fail gltf.Error.new(.InvalidValue, "contact outside tolerance", 0) }
+}
+
+priv fn run(name: str, rig: stride.Rig, slope: f64, curve: f64, dump: bool)
+    needs { std.sys.Fs, std.sys.Stdio } fails { gltf.Error, std.sys.IoError } {
+    let limits = gltf.Limits.default()
+    let bytes = std.sys.Fs.read("$name.glb")?
+    let (doc, bin) = gltf.parse_glb_document(bytes.view_of(), limits)?
+    let buffers: Vec<Vec<u8>> = [move bin]
+    gltf.validate_buffers(doc, buffers.view_of(), limits)?
+    let h = (slope * 32.0).to_f32()
+    let ground = stride.Ground { res: 2, half: 64.0, height: [-h, -h, h, h] }
+    let path = stride.Path { seconds: 6.0, ramp: 0.8, curvature: curve }
+    let track = stride.bake(rig, doc, buffers.view_of(), path, ground)?
+    let last = track.frames.len() - 1
+    let start = track.frames[0].root
+    let end = track.frames[last].root
+    std.sys.Stdio.eprintln("$name clip ${rig.cycle}, slope $slope, ${track.speed} m/s, ${track.frames.len()} samples; end x=${end.x} z=${end.z}")
+    if !(end.sub(start).length() > 0.5 && (curve == 0.0 || end.x > 0.1) && track.frames[1].root.sub(start).length() < 0.0001
+        && track.frames[last - 1].root.sub(end).length() < 0.0001) { fail gltf.Error.new(.InvalidValue, "path endpoints", last) }
+    // Check both the initial and final hold, and bound per-step travel at
+    // every joint (including the tip of the spring and both wheel axles).
+    let peak: f64 = 0.0
+    for i in 1u64..=last {
+        let now = track.frames[i].world
+        let prev = track.frames[i - 1].world
+        for j in 0..now.len() {
+            let step = stride.origin(now[j]).sub(stride.origin(prev[j])).length()
+            if !(step < 0.12) { fail gltf.Error.new(.InvalidValue, "discontinuous joint", j) }
+            peak = std.f64.max(peak, step)
+        }
+    }
+    std.sys.Stdio.eprintln("  max joint step at 120 Hz: ${peak * 1000.0} mm")
+    if name == "Fox" { check(doc, buffers.view_of(), rig, track, ground)? }
+    if dump {
+        for i in 0..track.frames.len() {
+            if i % 4 != 0 { continue }
+            let frame = track.frames[i]
+            let line = "$name ${rig.cycle} $slope $curve $i ${frame.root.x} ${frame.root.y} ${frame.root.z}"
+            for m in frame.world { for f in m { line.push(" $f") } }
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let dump = std.os.args().contains("--dump")
+        for run_fast in [false, true] {
+            run("Fox", rigs.fox(run_fast), 0.0, 0.0, dump)?
+            run("Fox", rigs.fox(run_fast), 0.12, 0.13, dump)?
+        }
+        run("CesiumMan", rigs.person(), 0.0, 0.28, dump)?
+        run("CesiumMilkTruck", rigs.truck(), 0.0, 0.08, dump)?
+        0u8
+    } catch {
+        gltf.Error { message, offset, .. } => { std.sys.Stdio.eprintln("$message at $offset"); 1u8 }
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$kind $path"); 1u8 }
+    }
+}

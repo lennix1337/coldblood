@@ -2,34 +2,6 @@
 /// Evaluate the node hierarchy twice per shutter. Each vertex follows the chord between poses.
 namespace coldblood
 
-priv fn animate_nodes(mut doc: gltf.Document, buffers: [Vec<u8>], clip: u64, time: f32) fails { gltf.Error } {
-    let limits = gltf.Limits.default()
-    let anim = doc.animations[clip]
-    for channel in anim.channels {
-        let .Some(n) = channel.target_node else { continue }
-        let s = anim.samplers[channel.sampler]
-        let times = gltf.accessor_scalar_f32_in(doc, buffers, s.input, limits)?
-        let path = channel.target_path
-        if path == .Rotation {
-            let values = gltf.accessor_vec4_in(doc, buffers, s.output, limits)?
-            let q = gltf.sample_quat(times.view_of(), values.view_of(), s.interpolation, time)?
-            doc.nodes[n].rotation = [q[0].to_f64(), q[1].to_f64(), q[2].to_f64(), q[3].to_f64()]
-        } else if path == .Weights {
-            let .Some(mesh) = doc.nodes[n].mesh else { continue }
-            let count = doc.meshes[mesh].primitives[0].targets.len()
-            let values = gltf.accessor_scalar_f32_in(doc, buffers, s.output, limits)?
-            let w = gltf.sample_weights(times.view_of(), values.view_of(), s.interpolation, count, time)?
-            doc.nodes[n].weights.clear()
-            for x in w { doc.nodes[n].weights.push(x.to_f64()) }
-        } else if path == .Translation || path == .Scale {
-            let values = gltf.accessor_vec3_in(doc, buffers, s.output, limits)?
-            let v = gltf.sample_vec3(times.view_of(), values.view_of(), s.interpolation, time)?
-            let xyz = [v[0].to_f64(), v[1].to_f64(), v[2].to_f64()]
-            if path == .Translation { doc.nodes[n].translation = xyz } else { doc.nodes[n].scale = xyz }
-        }
-    }
-}
-
 priv fn vector3(a: [f32; 3]) -> Vec3 { v3(a[0], a[1], a[2]) }
 priv fn column(m: [f64; 16], i: u64) -> Vec3 { v3(m[i].to_f32(), m[i + 1].to_f32(), m[i + 2].to_f32()) }
 
@@ -49,9 +21,12 @@ priv fn pose(asset: MeshAsset, actor: Instance, dt: f32, mut vertices: Vec<f32>,
     let doc = asset.doc.clone()
     if actor.clip >= 0 {
         if actor.clip.to_u64() >= doc.animations.len() { fail Failure { what: "unknown animation clip" } }
-        animate_nodes(mut doc, asset.buffers.view_of(), actor.clip.to_u64(), actor.time + dt * actor.speed)?
+        stride.sample(mut doc, asset.buffers.view_of(), actor.clip.to_u64(), actor.time + dt * actor.speed)?
     }
-    let world = gltf.world_matrices(doc)?
+    let world = if actor.track >= 0 {
+        if actor.track.to_u64() >= asset.tracks.len() || actor.clip >= 0 { fail Failure { what: "invalid motion track or simultaneous clip" } }
+        asset.tracks[actor.track.to_u64()].pose((actor.time + dt * actor.speed).to_f64())
+    } else { gltf.world_matrices(doc)? }
     let angle = actor.yaw.to_f64() * 0.5
     let at = actor.at.add(actor.velocity.scale(dt))
     let placement = gltf.trs_to_mat4([at.x.to_f64(), at.y.to_f64(), at.z.to_f64()],

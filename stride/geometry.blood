@@ -1,0 +1,66 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace stride
+
+@derive(Copy)
+pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+pub fn Point.add(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Point.sub(a: Point, b: Point) -> Point { Point { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Point.times(a: Point, s: f64) -> Point { Point { x: a.x * s, y: a.y * s, z: a.z * s } }
+priv fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Point.length(a: Point) -> f64 { std.f64.sqrt(a.dot(a)) }
+pub fn Point.unit(a: Point) -> Point { a.times(1.0 / std.f64.max(a.length(), 1e-10)) }
+priv fn Point.cross(a: Point, b: Point) -> Point {
+    Point { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+priv fn column(m: [f64; 16], i: u64) -> Point { Point { x: m[i], y: m[i + 1], z: m[i + 2] } }
+pub fn origin(m: [f64; 16]) -> Point { column(m, 12) }
+pub fn transform(m: [f64; 16], p: Point) -> Point {
+    origin(m).add(column(m, 0).times(p.x)).add(column(m, 4).times(p.y)).add(column(m, 8).times(p.z))
+}
+priv fn place(m: [f64; 16], p: Point) -> [f64; 16] {
+    let out = m
+    out[12] = p.x
+    out[13] = p.y
+    out[14] = p.z
+    out
+}
+priv fn rotation(axis: Point, angle: f64) -> [f64; 16] {
+    let a = axis.times(std.f64.sin(angle * 0.5))
+    gltf.trs_to_mat4([0.0; 3], [a.x, a.y, a.z, std.f64.cos(angle * 0.5)], [1.0; 3])
+}
+
+/// Shortest-arc swing, preserving the twist of the source animation.
+priv fn aim(m: [f64; 16], old: Point, target: Point, at: Point) -> [f64; 16] {
+    let a = old.unit()
+    let b = target.unit()
+    let c = a.cross(b)
+    let w = 1.0 + a.dot(b)
+    let n = std.f64.sqrt(c.dot(c) + w * w)
+    if n < 1e-9 { return place(m, at) }
+    let r = gltf.trs_to_mat4([0.0; 3], [c.x / n, c.y / n, c.z / n, w / n], [1.0; 3])
+    place(gltf.mat4_mul(r, m), at)
+}
+
+/// Law of cosines. The pole fixes the bend plane even as the source
+/// straightens. For an overextended reach, share the excess between bones.
+priv fn solve(mut world: Vec<[f64; 16]>, leg: Leg, target: Point, pole: Point) {
+    let a = origin(world[leg.hip])
+    let b = origin(world[leg.knee])
+    let c = origin(world[leg.ankle])
+    let upper = b.sub(a)
+    let lower = c.sub(b)
+    let axis = target.sub(a).unit()
+    let bend = pole.sub(axis.times(axis.dot(pole))).unit()
+    let d = std.f64.max(target.sub(a).length(), 1e-8)
+    let reach = upper.length() + lower.length()
+    let along = if d >= reach { d * upper.length() / std.f64.max(reach, 1e-8) }
+        else { (d * d + upper.dot(upper) - lower.dot(lower)) / (2.0 * d) }
+    // Smooth the square-root singularity at full extension. Otherwise a
+    // millimetre of vertical travel can snap the knee several centimetres.
+    let h2 = upper.dot(upper) - along * along
+    let soft = reach * reach * 0.004
+    let height = std.f64.sqrt(0.5 * (h2 + std.f64.sqrt(h2 * h2 + soft * soft)))
+    let knee = a.add(axis.times(along)).add(bend.times(height))
+    world[leg.hip] = aim(world[leg.hip], upper, knee.sub(a), a)
+    world[leg.knee] = aim(world[leg.knee], lower, target.sub(knee), knee)
+}
