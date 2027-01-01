@@ -60,6 +60,9 @@ pub fn Paint.linear3(from: Point, to: Point, a: Color, b: Color, c: Color, middl
 pub fn Paint.radial(centre: Point, radius: f32, inner: Color, outer: Color) -> Paint {
     Paint { kind: 2u32, colors: [inner, outer, outer, outer], stops: [0.0, 1.0, 1.0, 1.0], count: 2u32, p: [centre.x, centre.y, radius, 0.0] }
 }
+pub fn Paint.radial3(centre: Point, radius: f32, a: Color, b: Color, c: Color, middle: f32 = 0.5) -> Paint {
+    Paint { kind: 2u32, colors: [a, b, c, c], stops: [0.0, middle, 1.0, 1.0], count: 3u32, p: [centre.x, centre.y, radius, 0.0] }
+}
 /// A sweep around a centre, starting at `angle` degrees.
 pub fn Paint.conic(centre: Point, angle: f32, a: Color, b: Color, c: Color) -> Paint {
     Paint { kind: 3u32, colors: [a, b, c, c], stops: [0.0, 0.5, 1.0, 1.0], count: 3u32, p: [centre.x, centre.y, angle / 360.0, 0.0] }
@@ -87,7 +90,8 @@ const OP_PUSH_LAYER: u32 = 4
 const OP_POP_LAYER: u32 = 5
 const OP_BACKDROP: u32 = 6
 const TILE: i64 = 16
-const BACKDROPS: u64 = 4
+/// Clips, and layers, that can be inside one another. The kernel's VG_DEPTH.
+const NEST: u64 = 6
 const BLUR_FACTOR: u64 = 4
 
 /// A box in device pixels; empty when x1 <= x0.
@@ -141,7 +145,7 @@ priv struct Bins {
 @repr(C) @derive(Copy)
 pub struct VectorParams {
     pub frame: u64 = 0, pub wide: u64 = 0, pub tiles: u64 = 0, pub entries: u64 = 0, pub segs: u64 = 0, pub cmds: u64 = 0,
-    pub paints: u64 = 0, pub stops: u64 = 0, pub snap: u64 = 0, pub blur: [u64; 4] = [0u64; 4], pub src: u64 = 0, pub dst: u64 = 0,
+    pub paints: u64 = 0, pub stops: u64 = 0, pub snap: u64 = 0, pub blur: u64 = 0, pub src: u64 = 0, pub dst: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub tiles_x: i32 = 0, pub tiles_y: i32 = 0, pub ox: i32 = 0, pub oy: i32 = 0,
     pub limit: i32 = 0, pub snapshot: i32 = 0, pub bw: i32 = 0, pub bh: i32 = 0, pub radius: i32 = 0, pub axis: i32 = 0,
     pub sigma: f32 = 0.0, pub factor: i32 = 1,
@@ -175,7 +179,10 @@ pub struct Artboard {
     priv snap: u64,
     priv small: u64,
     priv spare: u64,
-    priv blurred: [u64; 4],
+    /// One blurred copy of the frame per frosted shape, one after another.
+    priv blurred: u64,
+    priv panels: u64,
+    priv too_deep: bool,
     /// Loaded fonts with their glyph outlines.
     priv faces: Vec<Typeface>,
 }
@@ -188,7 +195,7 @@ pub fn Engine.artboard(mut engine: Engine) -> Artboard needs { Native } fails { 
         polys: Polys.new(), stroker: Stroker.new(),
         bins: Bins { head: [], tail: [], next: [], entries: [], segments: [], counts: [], offsets: [], winding: [], starts: [], ordered: [] },
         tile_store: Store {}, entry_store: Store {}, segment_store: Store {}, command_store: Store {}, paint_store: Store {},
-        stop_store: Store {}, snap: 0, small: 0, spare: 0, blurred: [0u64; 4], faces: [],
+        stop_store: Store {}, snap: 0, small: 0, spare: 0, blurred: 0, panels: 0, too_deep: false, faces: [],
     }
 }
 
@@ -348,12 +355,13 @@ pub fn Artboard.backdrop(mut art: Artboard, path: Path, tint: Paint, blur: f32) 
     art.shape(OP_BACKDROP, path, tint, false, std.f32.clamp(blur * 0.5 * k, 2.0, 48.0), 0.0)
 }
 
-/// Keeps what follows inside the shape, until `pop_clip`. Clips nest.
+/// Keeps what follows inside the shape, until `pop_clip`. Clips nest, up to 6 deep.
 pub fn Artboard.push_clip(mut art: Artboard, path: Path) {
     let (first, count, own) = art.segments_of(path, false)
     let bounds = own.meet(art.clip_bounds())
     let at = art.records.len()
     art.clips.push((at, bounds))
+    if art.clips.len() > NEST { art.too_deep = true }
     art.command(Record { op: OP_PUSH_CLIP, first, count, bounds }, 0, 0u32, 0u32, 0.0, 0.0)
 }
 
@@ -366,9 +374,11 @@ pub fn Artboard.pop_clip(mut art: Artboard) {
 }
 
 /// Draws what follows on its own, then puts the group down with one opacity and blend, until `pop_layer`.
+/// Layers nest, up to 6 deep.
 pub fn Artboard.push_layer(mut art: Artboard, opacity: f32, blend: Blend = .Normal) {
     let at = art.records.len()
     art.layers.push((at, Bounds {}))
+    if art.layers.len() > NEST { art.too_deep = true }
     art.command(Record { op: OP_PUSH_LAYER }, 0, 0u32, mode_of(blend), std.f32.clamp(opacity, 0.0, 1.0), 0.0)
 }
 
@@ -576,6 +586,7 @@ priv fn Gpu.vector(gpu: Gpu, function: u64, p: VectorParams, width: u64, height:
 pub fn Engine.paint(mut engine: Engine, mut art: Artboard) needs { Native } fails { Failure } {
     while art.clips.len() > 0 { art.pop_clip() }
     while art.layers.len() > 0 { art.pop_layer() }
+    if art.too_deep { fail Failure { what: "more than 6 clips or layers inside one another" } }
     art.bin()
     let bins = art.bins
     if bins.ordered.len() > 0 {
@@ -607,6 +618,15 @@ priv fn Artboard.raster_frame(mut art: Artboard, mut engine: Engine) needs { Nat
         bw: bw.to_i32(), bh: bh.to_i32(), factor: BLUR_FACTOR.to_i32(),
     }
     // Each frosted shape needs the picture under it: draw up to it, shrink, blur.
+    let panels = 0u64
+    for record in art.records {
+        if record.op == OP_BACKDROP && !record.bounds.empty() { panels += 1 }
+    }
+    if panels > art.panels {
+        if art.blurred != 0 { engine.gpu.free(art.blurred, art.panels * bw * bh * 12)? }
+        art.blurred = engine.gpu.alloc(panels * bw * bh * 12)?
+        art.panels = panels
+    }
     let slot = 0u64
     for i in 0u64..art.records.len() {
         let record = art.records[i]
@@ -616,9 +636,7 @@ priv fn Artboard.raster_frame(mut art: Artboard, mut engine: Engine) needs { Nat
             art.small = engine.gpu.alloc(bw * bh * 12)?
             art.spare = engine.gpu.alloc(bw * bh * 12)?
         }
-        let use = std.num.min(slot, BACKDROPS - 1)
-        if art.blurred[use] == 0 { art.blurred[use] = engine.gpu.alloc(bw * bh * 12)? }
-        art.commands[i * 8 + 7] = use.to_f32()
+        art.commands[i * 8 + 7] = slot.to_f32()
         art.command_store.send(mut engine.gpu, art.commands.view_of())?
         let snapshot = p
         snapshot.snap = art.snap
@@ -640,7 +658,7 @@ priv fn Artboard.raster_frame(mut art: Artboard, mut engine: Engine) needs { Nat
         engine.gpu.vector(art.blur, across, bw, bh)?
         let along = across
         along.src = art.spare
-        along.dst = art.blurred[use]
+        along.dst = art.blurred + slot * bw * bh * 12
         along.axis = 1i32
         engine.gpu.vector(art.blur, along, bw, bh)?
         slot += 1
@@ -653,7 +671,8 @@ priv fn Artboard.raster_frame(mut art: Artboard, mut engine: Engine) needs { Nat
 
 // --- pictures ---
 
-/// Puts a picture with 3 or 4 channels on the card, with its half-size levels.
+/// Puts a picture with 3 or 4 channels on the card, with its half-size levels. Load each picture once, before
+/// the frames: it stays on the card until the render ends.
 pub fn Engine.image(mut engine: Engine, picture: Picture) -> Image needs { Native } fails { Failure } {
     let w = picture.width
     let h = picture.height
@@ -695,7 +714,7 @@ pub fn Engine.image(mut engine: Engine, picture: Picture) -> Image needs { Nativ
     Image { width: w, height: h, address, levels }
 }
 
-/// A picture file with its transparency (PNG, WebP, ...), decoded by ffmpeg.
+/// A picture file with its transparency (PNG, WebP, ...), decoded by ffmpeg. Load it once, like `image`.
 pub fn Engine.load_image(mut engine: Engine, path: str) -> Image
     needs { Native, std.sys.Process } fails { Failure, std.sys.IoError } {
     let cmd = std.sys.command(engine.ffmpeg.clone())

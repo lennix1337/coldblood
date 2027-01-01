@@ -312,9 +312,7 @@ pub fn Artboard.bubble(mut art: Artboard, theme: Theme, x: f32, y: f32, width: f
     let face = style(theme.regular, 17.0, if mine { color(0xFFFFFFu32) } else { theme.ink })
     let runs: Vec<Run> = [run(text, face)]
     let block = art.set(runs.view_of(), width * 0.78 - 32.0, .Left, 1.25)?
-    let widest: f32 = 0.0
-    for line in block.lines { widest = std.f32.max(widest, line.width) }
-    let r = rect(if mine { x + width - widest - 32.0 } else { x }, y, widest + 32.0, block.height + 22.0)
+    let r = rect(if mine { x + width - block.width - 32.0 } else { x }, y, block.width + 32.0, block.height + 22.0)
     let corner = point(if mine { r.right() } else { r.x }, r.bottom())
     if appear > 0.001 {
         art.save()

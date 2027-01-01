@@ -134,7 +134,9 @@ pub fn Artboard.set(mut art: Artboard, runs: [Run], wrap: f32 = 0.0, align: Alig
         icons.push(runs[r].icon)
         let face = runs[r].style.face
         for c in runs[r].text.chars() {
-            if c != '\n' && runs[r].icon is .None { art.load_glyph(face, c)? }
+            // Tabs are set as spaces, and the `\r` of Windows line ends is dropped.
+            let shown = if c == '\t' { std.text.Char(32u32) } else { c }
+            if shown != '\n' && shown != '\r' && runs[r].icon is .None { art.load_glyph(face, shown)? }
         }
     }
     let x: f32 = 0.0
@@ -157,15 +159,17 @@ pub fn Artboard.set(mut art: Artboard, runs: [Run], wrap: f32 = 0.0, align: Alig
                 word_start = glyphs.len()
                 continue
             }
-            let key: u32 = c
-            let space = c == ' '
+            if c == '\r' { continue }
+            let tab = c == '\t'
+            let key: u32 = if tab { ' ' } else { c }
+            let space = c == ' ' || tab
             let advance: f32 = 0.0
             if icons[r] is .Some(image) {
                 advance = s.size * image.width.to_f32() / std.num.max(image.height, 1u64).to_f32()
                 previous = .None
             } else if typeface.glyphs.get_view(key) is .Some(g) {
                 if previous is .Some(left) { x += parsed.kern_advance(left, g.id).to_f32() * scale }
-                advance = g.advance * scale
+                advance = g.advance * scale * if tab { 4.0 } else { 1.0 }
                 previous = .Some(g.id)
             }
             if space {
@@ -421,7 +425,9 @@ pub fn Artboard.typewriter(mut art: Artboard, block: Block, x: f32, y: f32, show
 pub fn Artboard.counter(mut art: Artboard, value: f64, x: f32, y: f32, style: TextStyle, align: Align = .Left,
     prefix: str = "", suffix: str = "", decimals: u64 = 0, thousands: str = ",") -> f32 fails { Failure } {
     let scale: f64 = std.f64.pow(10.0, decimals.to_f64())
-    let whole = std.f64.max(value, 0.0) * scale
+    let whole = std.f64.abs(value) * scale
+    // No sign while the wheels still show zero.
+    let sign = if value < 0.0 && whole >= 0.5 { "-" } else { "" }
     let digit: f32 = 0.0
     let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
     for n in names { digit = std.f32.max(digit, art.measure(n, style)?) }
@@ -434,9 +440,11 @@ pub fn Artboard.counter(mut art: Artboard, value: f64, x: f32, y: f32, style: Te
     let groups = if thousands.len > 0 && columns > decimals { (columns - decimals - 1) / 3 } else { 0u64 }
     let before = art.measure(prefix, style)?
     let after = art.measure(suffix, style)?
-    let total = before + after + digit * columns.to_f32() + comma * groups.to_f32() + if decimals > 0 { dot } else { 0.0 }
+    let minus = art.measure(sign, style)?
+    let total = minus + before + after + digit * columns.to_f32() + comma * groups.to_f32() + if decimals > 0 { dot } else { 0.0 }
     let left = match align { .Left => x, .Center => x - total * 0.5, .Right => x - total }
     let at = left
+    if sign.len > 0 { at += art.label(sign, at, y, style)? }
     if prefix.len > 0 { at += art.label(prefix, at, y, style)? }
     let window = Path.new()
     window.rectangle(rect(left - style.size, y - style.size * 0.86, total + 2.0 * style.size, style.size * 1.08))
@@ -527,11 +535,4 @@ pub fn code_runs(source: str, style: TextStyle, colors: CodeColors = CodeColors 
         out.push(Run { text: word, style: style.toned(tone) })
     }
     out
-}
-
-/// The width of the longest line.
-pub fn Block.widest(block: Block) -> f32 {
-    let width: f32 = 0.0
-    for line in block.lines { width = std.f32.max(width, line.width) }
-    width
 }

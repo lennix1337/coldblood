@@ -365,7 +365,9 @@ pub fn handwriting(value: str, size: f32, leading: f32 = 1.25, seed: u32 = 3u32)
             y += size * leading
             continue
         }
-        x += ink.put(c, x, y, size)
+        if c == '\r' { continue }
+        // A tab is four spaces.
+        x += if c == '\t' { 4.0 * ink.put(std.text.Char(32u32), x, y, size) } else { ink.put(c, x, y, size) }
         ink.width = std.f32.max(ink.width, x)
     }
     ink.top = 0.0 - size * 0.75

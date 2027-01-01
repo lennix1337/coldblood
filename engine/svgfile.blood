@@ -15,7 +15,8 @@ priv struct SvgGradient {
     href: str,
 }
 
-priv struct SvgPiece { path: Path, paint: Paint, even_odd: bool, outline: bool, style: Stroke, gradient: str, alpha: f32 }
+/// `m` maps the piece's own units to the drawing's: `path` is already mapped, a gradient in those units is not.
+priv struct SvgPiece { path: Path, paint: Paint, even_odd: bool, outline: bool, style: Stroke, gradient: str, alpha: f32, m: Affine }
 
 /// A loaded drawing, in its own units: `width` by `height`.
 pub struct Drawing {
@@ -61,6 +62,9 @@ priv fn number(text: str, fallback: f32) -> f32 {
     let value = value.to_f32()
     if end < bytes.len() && bytes[end] == '%' { value / 100.0 } else { value }
 }
+
+/// A size of the root element; 0 when it is missing or a percentage of a page this file does not have.
+priv fn size_of(text: str) -> f32 { if std.text.trim(text).ends_with("%") { 0.0 } else { number(text, 0.0) } }
 
 /// Every number of a list such as `points` or `viewBox`.
 priv fn numbers(text: str) -> Vec<f32> {
@@ -231,6 +235,7 @@ pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
     let looks: Vec<SvgLook> = [SvgLook {}]
     let urls: Vec<str> = []
     let in_gradient = false
+    let rooted = false
     // Depth of elements whose children are not drawn where they stand.
     let hidden_depth = 0u64
     loop {
@@ -243,7 +248,7 @@ pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
         let tag = std.text.from_utf8_lossy(token.local(buf))
         if closing {
             if tag == "linearGradient" || tag == "radialGradient" { in_gradient = false }
-            if hidden_depth > 0 && (tag == "clipPath" || tag == "mask" || tag == "symbol" || tag == "pattern") { hidden_depth -= 1 }
+            if hidden_depth > 0 && (tag == "defs" || tag == "clipPath" || tag == "mask" || tag == "marker" || tag == "symbol" || tag == "pattern") { hidden_depth -= 1 }
             if tag == "g" || tag == "svg" || tag == "a" {
                 if looks.len() > 1 { looks.truncate(looks.len() - 1) }
             }
@@ -254,14 +259,15 @@ pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
         let open = token.kind is .StartTag
         match tag {
             "svg" | "g" | "a" => {
-                if tag == "svg" && drawing.width == 0.0 {
+                if tag == "svg" && !rooted {
+                    rooted = true
                     let view = numbers(find_value(attrs, "viewBox"))
                     if view.len() == 4 {
                         drawing.width = view[2]
                         drawing.height = view[3]
                     } else {
-                        drawing.width = number(find_value(attrs, "width"), 24.0)
-                        drawing.height = number(find_value(attrs, "height"), 24.0)
+                        drawing.width = size_of(find_value(attrs, "width"))
+                        drawing.height = size_of(find_value(attrs, "height"))
                     }
                     let look = svg_inherit(parent, attrs, mut urls)
                     if view.len() == 4 { look.m = look.m.then(Affine.translate(0.0 - view[0], 0.0 - view[1])) }
@@ -297,7 +303,7 @@ pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
                     drawing.gradients[last].stops.push(number(find_value(attrs, "offset"), 0.0))
                 }
             }
-            "clipPath" | "mask" | "symbol" | "pattern" => { if open { hidden_depth += 1 } }
+            "defs" | "clipPath" | "mask" | "marker" | "symbol" | "pattern" => { if open { hidden_depth += 1 } }
             "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
                 if hidden_depth > 0 { continue }
                 let look = svg_inherit(parent, attrs, mut urls)
@@ -312,7 +318,7 @@ pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
                     shape.append(path)
                     drawing.layers.push(SvgPiece {
                         path: shape, paint: solid(look.fill), even_odd: look.even_odd, outline: false, style: Stroke {},
-                        gradient, alpha: look.opacity * look.fill_opacity,
+                        gradient, alpha: look.opacity * look.fill_opacity, m: look.m,
                     })
                 }
                 if look.has_stroke && look.width > 0.0 {
@@ -320,7 +326,7 @@ pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
                     drawing.layers.push(SvgPiece {
                         path, paint: solid(look.stroke), even_odd: false, outline: true,
                         style: Stroke { width: look.width * look.m.stretch(), cap: look.cap, join: look.join },
-                        gradient, alpha: look.opacity * look.stroke_opacity,
+                        gradient, alpha: look.opacity * look.stroke_opacity, m: look.m,
                     })
                 }
             }
@@ -328,6 +334,15 @@ pub fn Drawing.parse(source: str) -> Drawing fails { Failure } {
         }
     }
     if drawing.layers.len() == 0 { fail Failure { what: "the SVG drawing has no shapes" } }
+    // Without a size of its own, the drawing is as large as its shapes reach.
+    if drawing.width <= 0.0 || drawing.height <= 0.0 {
+        let flat = Polys.new()
+        drawing.outline().flatten(Affine {}, mut flat, 0.5)
+        for p in flat.points {
+            drawing.width = std.f32.max(drawing.width, p.x)
+            drawing.height = std.f32.max(drawing.height, p.y)
+        }
+    }
     drawing
 }
 
@@ -352,7 +367,7 @@ priv fn Drawing.gradient_named(drawing: Drawing, id: str) -> Option<u64> {
 
 /// The paint of a layer that uses a gradient, placed in the drawing's units. Gradients keep their first,
 /// middle and last stops.
-priv fn Drawing.gradient_paint(drawing: Drawing, at: u64, shape: Path) -> Paint {
+priv fn Drawing.gradient_paint(drawing: Drawing, at: u64, shape: Path, own: Affine) -> Paint {
     let g = drawing.gradients[at]
     let colors = at
     if g.colors.len() == 0 && g.href.len > 0 {
@@ -373,17 +388,22 @@ priv fn Drawing.gradient_paint(drawing: Drawing, at: u64, shape: Path) -> Paint 
         x1 = std.f32.max(x1, p.x)
         y1 = std.f32.max(y1, p.y)
     }
-    let place = if g.boxed { Affine.translate(x0, y0).then(Affine.scale(std.f32.max(x1 - x0, 0.001), std.f32.max(y1 - y0, 0.001))).then(g.m) } else { g.m }
+    let place = if g.boxed { Affine.translate(x0, y0).then(Affine.scale(std.f32.max(x1 - x0, 0.001), std.f32.max(y1 - y0, 0.001))).then(g.m) } else { own.then(g.m) }
     let first = stops[0]
     let last = stops[stops.len() - 1]
+    let half = stops.len() / 2
     if g.radial {
         let centre = place.apply(point(g.p[0], g.p[1]))
         let edge = place.apply(point(g.p[0] + g.p[2], g.p[1]))
-        Paint.radial(centre, edge.sub(centre).length(), first, last)
+        let radius = edge.sub(centre).length()
+        if stops.len() > 2 {
+            Paint.radial3(centre, radius, first, stops[half], last, places[half])
+        } else {
+            Paint.radial(centre, radius, first, last)
+        }
     } else {
         let from = place.apply(point(g.p[0], g.p[1]))
         let to = place.apply(point(g.p[2], g.p[3]))
-        let half = stops.len() / 2
         if stops.len() > 2 {
             Paint.linear3(from, to, first, stops[half], last, places[half])
         } else {
@@ -404,7 +424,7 @@ pub fn Artboard.drawing(mut art: Artboard, drawing: Drawing, area: Rect, drawn: 
         let layer = drawing.layers[i]
         let paint = layer.paint
         if layer.gradient.len > 0 {
-            if drawing.gradient_named(layer.gradient) is .Some(at) { paint = drawing.gradient_paint(at, layer.path) }
+            if drawing.gradient_named(layer.gradient) is .Some(at) { paint = drawing.gradient_paint(at, layer.path, layer.m) }
         }
         if tone is .Some(c) { paint = solid(c) }
         if layer.outline {

@@ -109,7 +109,7 @@ fn hook(mut art: coldblood.Artboard, theme: coldblood.Theme, st: Stage, t: f32) 
         let block = art.set(words.view_of(), st.w * 0.9, .Center, 1.06)?
         art.reveal(block, st.w * 0.05, cy - block.height * 0.5, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 1.6, stagger: 0.022, length: 0.4 }, t)
         let ring = coldblood.Path.new()
-        ring.ellipse(cx, cy + 8.0 * u, block.widest() * 0.56, block.height * 0.72)
+        ring.ellipse(cx, cy + 8.0 * u, block.width * 0.56, block.height * 0.72)
         art.doodle(ring, coldblood.solid(hex(MINT)), 9.0 * u, coldblood.anim(t, 1.98, 0.5, .InOutCubic), 4u32)
     }
     art.restore()

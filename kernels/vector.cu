@@ -4,7 +4,7 @@
 // Colours are composited in display space (sRGB), premultiplied, as browsers and design tools do.
 
 struct Vg {
-    u64 frame, wide, tiles, entries, segs, cmds, paints, stops, snap, blur[4], src, dst;
+    u64 frame, wide, tiles, entries, segs, cmds, paints, stops, snap, blur, src, dst;
     int w, h, tiles_x, tiles_y, ox, oy, limit, snapshot, bw, bh, radius, axis;
     float sigma;
     int factor;
@@ -171,7 +171,7 @@ __device__ inline vg4 vg_over(vg4 dst, vg4 src, int mode) {
 }
 
 __device__ inline vg4 vg_blurred(const Vg& p, int slot, float px, float py) {
-    const float* src = (const float*)p.blur[slot];
+    const float* src = (const float*)p.blur + 3ull * slot * p.bw * p.bh;
     float x = px / p.factor - 0.5f, y = py / p.factor - 0.5f, xf = floorf(x), yf = floorf(y), fx = x - xf, fy = y - yf;
     int i = (int)xf, j = (int)yf;
     int x0 = i < 0 ? 0 : i >= p.bw ? p.bw - 1 : i, x1 = i + 1 < 0 ? 0 : i + 1 >= p.bw ? p.bw - 1 : i + 1;
@@ -192,7 +192,11 @@ extern "C" __global__ void vg_raster(const Vg* P) {
     u64 at = (u64)py * p.w + px;
     if (first == last && !p.snapshot) return;
     unsigned char* frame = (unsigned char*)p.frame + 3 * at;
-    vg4 cur = vg_mk(frame[0] / 255.0f, frame[1] / 255.0f, frame[2] / 255.0f, 1.0f);
+    unsigned short* wide = p.wide ? (unsigned short*)p.wide + 3 * at : 0;
+    // With a 16-bit frame, compose over it: its precision is kept.
+    vg4 cur = wide ? vg_mk(wide[0] / 65535.0f, wide[1] / 65535.0f, wide[2] / 65535.0f, 1.0f)
+        : vg_mk(frame[0] / 255.0f, frame[1] / 255.0f, frame[2] / 255.0f, 1.0f);
+    bool touched = false;
     vg4 under[VG_DEPTH];
     float under_opacity[VG_DEPTH], clips[VG_DEPTH], clip = 1.0f;
     int under_mode[VG_DEPTH];
@@ -227,7 +231,13 @@ extern "C" __global__ void vg_raster(const Vg* P) {
         float cover;
         if (op == VG_SOFT) {
             if (n == 0) cover = entry[1];
-            else cover = 0.5f * erfcf(vg_distance(segs, n, fx, fy) / (1.41421356f * cmd[5]));
+            else {
+                // A stroke much finer than the blur (cmd[4] wide) has two edges: its blur fades, it does not swell.
+                float d = vg_distance(segs, n, fx, fy), scale = 1.0f / (1.41421356f * cmd[5]), thin = cmd[4];
+                if (thin > 0.0f) d = fmaxf(d, -0.5f * thin);
+                cover = 0.5f * erfcf(d * scale);
+                if (thin > 0.0f) cover -= 0.5f * erfcf((d + thin) * scale);
+            }
         } else {
             float area = vg_area(segs, n, (float)px, (float)py, entry[1]);
             if ((int)cmd[2] == 1) cover = fabsf(area - 2.0f * floorf(0.5f * area + 0.5f));
@@ -239,6 +249,7 @@ extern "C" __global__ void vg_raster(const Vg* P) {
         }
         cover *= clip;
         if (cover <= 0.0f) continue;
+        touched = true;
         const float* paint = (const float*)p.paints + VG_PAINT * (int)cmd[1];
         if (cmd[6] > 0.0f) {
             // Chalk and pencil: the grain is fixed to the shape, so it does not swim when the camera moves.
@@ -264,14 +275,14 @@ extern "C" __global__ void vg_raster(const Vg* P) {
         write3((float*)p.snap, at, mk(cur.r, cur.g, cur.b));
         return;
     }
-    // Below half a level of noise: an untouched pixel keeps its value exactly.
+    // A pixel no shape covers keeps its value exactly.
+    if (!touched) return;
+    // Below half a level of noise.
     float d = (vg_hash(px, py) - 0.5f) * 0.9f;
     float c[3] = {cur.r, cur.g, cur.b};
     for (int k = 0; k < 3; ++k) frame[k] = (unsigned char)clampf(c[k] * 255.0f + d + 0.5f, 0.0f, 255.0f);
-    if (p.wide) {
-        unsigned short* q = (unsigned short*)p.wide + 3 * at;
-        for (int k = 0; k < 3; ++k) q[k] = (unsigned short)clampf(c[k] * 65535.0f + 0.5f, 0.0f, 65535.0f);
-    }
+    if (wide)
+        for (int k = 0; k < 3; ++k) wide[k] = (unsigned short)clampf(c[k] * 65535.0f + 0.5f, 0.0f, 65535.0f);
 }
 
 // The snapshot of the canvas, averaged down by `factor`.
