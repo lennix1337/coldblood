@@ -209,6 +209,11 @@ pub fn Engine.bare_ground(mut engine: Engine, mut land: Landscape, bare: Grid) n
 /// Draws the landscape over the whole frame, colour and depth. With `solid`, the buildings are left
 /// out, to be drawn as solids.
 pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera, look: Look, t: f64, solid: bool = false) needs { Native } fails { Failure } {
+    let p = engine.land_params(land, camera, look, t, solid)
+    engine.gpu.land(engine.kernels.land, p, engine.width, engine.height)?
+}
+
+fn Engine.land_params(engine: Engine, land: Landscape, camera: Camera, look: Look, t: f64, solid: bool) -> Land {
     let p = Land {
         color: engine.color, depth: engine.depth,
         near_height: if solid { land.bare_height } else { land.near_height },
@@ -234,5 +239,5 @@ pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera
         p.houses[6 * i + 4] = h.depth
         p.houses[6 * i + 5] = h.wall
     }
-    engine.gpu.land(engine.kernels.land, p, engine.width, engine.height)?
+    p
 }

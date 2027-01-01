@@ -1,0 +1,93 @@
+/// A depth-first, threaded BVH. Each node knows where to jump on a miss, so even shadow
+/// and reflected rays need no traversal stack. Both shutter endpoints contribute to each box.
+namespace coldblood
+
+@derive(Copy)
+priv struct Face { a: u64, b: u64, c: u64, material: u64, center: [f32; 3] }
+
+priv fn bvh(vertices: [f32], mut faces: Vec<Face>, first: u64, end: u64, mut tree: Vec<f32>) {
+    let lo: [f32; 3] = [1.0e30; 3]
+    let hi: [f32; 3] = [-1.0e30; 3]
+    for i in first..end {
+        let face = faces[i]
+        for v in [face.a, face.b, face.c] {
+            for a in 0u64..3u64 {
+                let x = vertices[v * 12 + a]
+                let y = vertices[v * 12 + a + 3]
+                lo[a] = std.f32.min(lo[a], std.f32.min(x, y))
+                hi[a] = std.f32.max(hi[a], std.f32.max(x, y))
+            }
+        }
+    }
+    let offset = tree.len()
+    let leaf = end - first <= 4
+    for f in [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], first.to_f32(), if leaf { (end - first).to_f32() } else { 0.0 }, 0.0] { tree.push(f) }
+    if !leaf {
+        let axis: u64 = 0
+        for i in 1u64..3u64 { if hi[i] - lo[i] > hi[axis] - lo[axis] { axis = i } }
+        let pivot = (hi[axis] + lo[axis]) * 0.5
+        let middle = first
+        for i in first..end {
+            if faces[i].center[axis] < pivot {
+                let tmp = faces[middle]
+                faces[middle] = faces[i]
+                faces[i] = tmp
+                middle += 1
+            }
+        }
+        // Bound recursion even for coincident triangles.
+        if middle - first <= (end - first) / 8 || end - middle <= (end - first) / 8 { middle = (first + end) / 2 }
+        bvh(vertices, mut faces, first, middle, mut tree)
+        bvh(vertices, mut faces, middle, end, mut tree)
+    }
+    let skip = tree.len() / 9
+    tree[offset + 8] = skip.to_f32()
+}
+
+priv fn rebuild_models(cast: Models, gpu: Gpu, actors: [Instance], shutter: f32) -> (u64, u64, i32)
+    needs { Native } fails { Failure, gltf.Error } {
+    let nv: u64 = 0
+    let nf: u64 = 0
+    for actor in actors {
+        if actor.model >= cast.assets.len() { fail Failure { what: "unknown cast member" } }
+        nv += cast.assets[actor.model].vertices
+        nf += cast.assets[actor.model].triangles
+    }
+    if nf == 0 || nv * 12 + nf * 22 > cast.capacity || nv > 16777216 || nf > 8388608 {
+        fail Failure { what: "model count outside reserved geometry capacity" }
+    }
+    let vertices = Vec.with_capacity<f32>(nv * 12)
+    let faces = Vec.with_capacity<Face>(nf)
+    for actor in actors {
+        let asset = cast.assets[actor.model]
+        let start = vertices.len()
+        pose(asset, actor, 0.0, mut vertices, start, false)?
+        if shutter > 0.0 && (actor.clip >= 0 || actor.velocity.length() > 0.0) {
+            pose(asset, actor, shutter, mut vertices, start, true)?
+        }
+        let base = start / 12
+        for s in asset.surfaces {
+            for i in 0u64..(s.indices.len() / 3) {
+                let a = base + s.indices[3 * i].to_u64()
+                let b = base + s.indices[3 * i + 1].to_u64()
+                let c = base + s.indices[3 * i + 2].to_u64()
+                let center: [f32; 3] = [0.0; 3]
+                for j in 0u64..3u64 { center[j] = (vertices[a * 12 + j] + vertices[b * 12 + j] + vertices[c * 12 + j]) / 3.0 }
+                faces.push(Face { a, b, c, material: s.material, center })
+            }
+            base += s.position.len()
+        }
+    }
+    let tree = Vec.with_capacity<f32>(nf * 18)
+    bvh(vertices.view_of(), mut faces, 0, nf, mut tree)
+    let indices = Vec.with_capacity<f32>(nf * 4)
+    for f in faces {
+        for x in [f.a, f.b, f.c, f.material] { indices.push(x.to_f32()) }
+    }
+    let triangles = cast.geometry + vertices.len() * 4
+    let nodes = triangles + indices.len() * 4
+    gpu.upload(cast.geometry, vertices.view_of())?
+    gpu.upload(triangles, indices.view_of())?
+    gpu.upload(nodes, tree.view_of())?
+    (triangles, nodes, (tree.len() / 9).to_i32())
+}

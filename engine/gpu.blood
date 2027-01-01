@@ -22,6 +22,7 @@ extern service Cuda {
     @indirect fn alloc(fp: u64, mut address: u64, bytes: u64) -> i32
     @indirect fn to_device_f32(fp: u64, to: u64, @ptr from: [f32], bytes: u64) -> i32
     @indirect fn to_device_u8(fp: u64, to: u64, @ptr from: [u8], bytes: u64) -> i32
+    @indirect fn to_device_models(fp: u64, to: u64, from: ModelParams, bytes: u64) -> i32
     @indirect fn to_device_land(fp: u64, to: u64, from: Land, bytes: u64) -> i32
     @indirect fn to_device_solid(fp: u64, to: u64, from: SolidParams, bytes: u64) -> i32
     @indirect fn to_device_splat(fp: u64, to: u64, from: Splat, bytes: u64) -> i32
@@ -284,7 +285,7 @@ pub fn Gpu.synchronize(gpu: Gpu) needs { Native } fails { Failure } {
 }
 
 /// Runs `function` over a grid of at least `width` x `height` threads; the parameters are already uploaded.
-priv fn Gpu.run(gpu: Gpu, function: u64, width: u64, height: u64, bx: u64, by: u64) needs { Native } fails { Failure } {
+fn Gpu.run(gpu: Gpu, function: u64, width: u64, height: u64, bx: u64, by: u64) needs { Native } fails { Failure } {
     if width == 0 || height == 0 { return }
     let gx = ((width + bx - 1) / bx).to_u32()
     let gy = ((height + by - 1) / by).to_u32()

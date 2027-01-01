@@ -1,0 +1,102 @@
+/// Evaluate the node hierarchy twice per shutter. Each vertex follows the chord between poses.
+namespace coldblood
+
+priv fn animate_nodes(mut doc: gltf.Document, buffers: [Vec<u8>], clip: u64, time: f32) fails { gltf.Error } {
+    let limits = gltf.Limits.default()
+    let anim = doc.animations[clip]
+    for channel in anim.channels {
+        let .Some(n) = channel.target_node else { continue }
+        let s = anim.samplers[channel.sampler]
+        let times = gltf.accessor_scalar_f32_in(doc, buffers, s.input, limits)?
+        let path = channel.target_path
+        if path == .Rotation {
+            let values = gltf.accessor_vec4_in(doc, buffers, s.output, limits)?
+            let q = gltf.sample_quat(times.view_of(), values.view_of(), s.interpolation, time)?
+            doc.nodes[n].rotation = [q[0].to_f64(), q[1].to_f64(), q[2].to_f64(), q[3].to_f64()]
+        } else if path == .Weights {
+            let .Some(mesh) = doc.nodes[n].mesh else { continue }
+            let count = doc.meshes[mesh].primitives[0].targets.len()
+            let values = gltf.accessor_scalar_f32_in(doc, buffers, s.output, limits)?
+            let w = gltf.sample_weights(times.view_of(), values.view_of(), s.interpolation, count, time)?
+            doc.nodes[n].weights.clear()
+            for x in w { doc.nodes[n].weights.push(x.to_f64()) }
+        } else if path == .Translation || path == .Scale {
+            let values = gltf.accessor_vec3_in(doc, buffers, s.output, limits)?
+            let v = gltf.sample_vec3(times.view_of(), values.view_of(), s.interpolation, time)?
+            let xyz = [v[0].to_f64(), v[1].to_f64(), v[2].to_f64()]
+            if path == .Translation { doc.nodes[n].translation = xyz } else { doc.nodes[n].scale = xyz }
+        }
+    }
+}
+
+priv fn vector3(a: [f32; 3]) -> Vec3 { v3(a[0], a[1], a[2]) }
+priv fn column(m: [f64; 16], i: u64) -> Vec3 { v3(m[i].to_f32(), m[i + 1].to_f32(), m[i + 2].to_f32()) }
+
+priv fn transform_vertex(m: [f64; 16], p: Vec3, n: Vec3) -> (Vec3, Vec3) {
+    let x = column(m, 0)
+    let y = column(m, 4)
+    let z = column(m, 8)
+    let position = x.scale(p.x).add(y.scale(p.y)).add(z.scale(p.z)).add(column(m, 12))
+    // Inverse transpose, including the sign of a mirrored transform.
+    let a = y.cross(z)
+    let normal = a.scale(n.x).add(z.cross(x).scale(n.y)).add(x.cross(y).scale(n.z))
+    (position, if a.dot(x) < 0.0 { normal.scale(-1.0) } else { normal })
+}
+
+priv fn pose(asset: MeshAsset, actor: Instance, dt: f32, mut vertices: Vec<f32>, start: u64, closing: bool)
+    fails { gltf.Error, Failure } {
+    let doc = asset.doc.clone()
+    if actor.clip >= 0 {
+        if actor.clip.to_u64() >= doc.animations.len() { fail Failure { what: "unknown animation clip" } }
+        animate_nodes(mut doc, asset.buffers.view_of(), actor.clip.to_u64(), actor.time + dt * actor.speed)?
+    }
+    let world = gltf.world_matrices(doc)?
+    let angle = actor.yaw.to_f64() * 0.5
+    let at = actor.at.add(actor.velocity.scale(dt))
+    let placement = gltf.trs_to_mat4([at.x.to_f64(), at.y.to_f64(), at.z.to_f64()],
+        [0.0, std.f64.sin(angle), 0.0, std.f64.cos(angle)], [actor.scale.to_f64(); 3])
+    let offset = start
+    for s in asset.surfaces {
+        let node = doc.nodes[s.node]
+        let transform = gltf.mat4_mul(placement, world[s.node])
+        let joints: Vec<[f64; 16]> = []
+        if node.skin is .Some(skin) {
+            let matrices = gltf.skin_matrices(doc, world.view_of(), asset.buffers.view_of(), skin, gltf.Limits.default())?
+            for m in matrices { joints.push(gltf.mat4_mul(placement, m)) }
+            if s.joints.len() != s.position.len() || s.weights.len() != s.position.len() { fail Failure { what: "missing skin attributes" } }
+        }
+        for i in 0u64..s.position.len() {
+            let p = vector3(s.position[i])
+            let n = if i < s.normal.len() { vector3(s.normal[i]) } else { Vec3 {} }
+            for j in 0u64..s.morphs.len() {
+                let mesh = node.mesh ?? 0u64
+                let w: f64 = if j < node.weights.len() { node.weights[j] } else if j < doc.meshes[mesh].weights.len() { doc.meshes[mesh].weights[j] } else { 0.0 }
+                let target = s.morphs[j]
+                if i < target.position.len() { p = p.add(vector3(target.position[i]).scale(w.to_f32())) }
+                if i < target.normal.len() { n = n.add(vector3(target.normal[i]).scale(w.to_f32())) }
+            }
+            let m = transform
+            if joints.len() > 0 {
+                m = [0.0; 16]
+                for j in 0u64..4u64 {
+                    let k = s.joints[i][j].to_u64()
+                    let w = s.weights[i][j].to_f64()
+                    if w == 0.0 { continue }
+                    if k >= joints.len() { fail Failure { what: "invalid joint index" } }
+                    for a in 0u64..16u64 { m[a] += w * joints[k][a] }
+                }
+            }
+            let (pos, norm) = transform_vertex(m, p, n)
+            if closing {
+                vertices[offset + 3] = pos.x
+                vertices[offset + 4] = pos.y
+                vertices[offset + 5] = pos.z
+            } else {
+                let uv: [f32; 2] = if i < s.uv.len() { s.uv[i] } else { [0.0; 2] }
+                let normal = norm.unit()
+                for f in [pos.x, pos.y, pos.z, pos.x, pos.y, pos.z, normal.x, normal.y, normal.z, uv[0], uv[1], 0.0] { vertices.push(f) }
+            }
+            offset += 12
+        }
+    }
+}

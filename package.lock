@@ -1,6 +1,31 @@
 Lock {
   deps: [
     LockedDep {
+      name: "draco"
+      url: "https://github.com/TON14/blood-draco.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "bc91064ad0cef875e50118e96dac64fad3e75dd8"
+      hash: "blake3:eb5ffdb66aa8b75f3f412023105ed283e62573e77724515a7aaeeea14c282a26"
+    }
+    LockedDep {
+      name: "gltf"
+      url: "https://github.com/TON14/blood-gltf.git"
+      version: "0.7.0"
+      ref: "refs/tags/v0.7.0"
+      commit: "2e3ac2668337969ebb057e7d5d8c73f2eb9d4228"
+      hash: "blake3:81abcf4017f0ce4b3c2098e5f398a9a42cfbd170d5d23fd1869356aafefc637c"
+      deps: ["draco", "meshopt"]
+    }
+    LockedDep {
+      name: "meshopt"
+      url: "https://github.com/TON14/blood-meshopt.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "4c2e1ec4abe87f9601bf1e3df6efdf038212b8a5"
+      hash: "blake3:27e5306845b355884b3d1b0c7e1c72756d6c72d4987306b12a198352e89adb31"
+    }
+    LockedDep {
       name: "text.font"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

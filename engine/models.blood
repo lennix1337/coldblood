@@ -1,0 +1,133 @@
+/// One copy of each model and texture. Instances select a clip and place it in metres.
+namespace coldblood
+
+@derive(Copy)
+pub struct Instance {
+    pub model: u64, pub at: Vec3, pub scale: f32 = 1.0, pub yaw: f32 = 0.0,
+    pub clip: i64 = -1, pub time: f32 = 0.0, pub speed: f32 = 1.0, pub velocity: Vec3 = Vec3 {},
+}
+
+pub struct Models {
+    priv assets: Vec<MeshAsset>, priv pixels: u64, priv materials: u64,
+    priv geometry: u64, priv capacity: u64, priv bytes: u64,
+    priv environment: u64, priv env_w: i32, priv env_h: i32,
+}
+
+/// Reserve for the largest shot, listing the model index of each instance in it.
+pub fn Models.open(mut engine: Engine, paths: [str], instances: [u64], hdr: str = "") -> Models
+    needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let atlas = Atlas {}
+    // White default material; the first texel keeps an untextured atlas non-empty.
+    atlas.pixels.push_bytes([255u8; 4])
+    atlas.materials = Vec.filled<f32>(32, 0.0)
+    for i in 0u64..4u64 { atlas.materials[i] = 1.0 }
+    atlas.materials[7] = 1.0
+    atlas.materials[8] = 1.0
+    atlas.materials[9] = -1.0
+    let assets: Vec<MeshAsset> = []
+    for path in paths {
+        let asset = load_model(path, mut atlas) catch {
+            gltf.Error { message, offset, .. } => { fail Failure { what: "$path: $message", code: offset.to_i64() } }
+            _ => ?
+        }
+        assets.push(move asset)
+    }
+    let capacity: u64 = 0
+    for id in instances {
+        if id >= assets.len() { fail Failure { what: "unknown model index" } }
+        capacity += assets[id].vertices * 12 + assets[id].triangles * 22
+    }
+    if capacity == 0 { fail Failure { what: "empty cast" } }
+    let (env_w, env_h, radiance) = if hdr.len() > 0 { read_environment(engine.ffmpeg, hdr)? } else { (0i32, 0i32, Vec.new<u8>()) }
+    let total = capacity * 4 + atlas.materials.len() * 4 + atlas.pixels.len() + radiance.len()
+    let geometry = engine.gpu.alloc(total)?
+    let materials = geometry + capacity * 4
+    let pixels = materials + atlas.materials.len() * 4
+    let env = pixels + atlas.pixels.len()
+    let result = try upload_assets(engine.gpu, pixels, materials, env, atlas, radiance.view_of())
+    if result is .Err(error) {
+        engine.gpu.free(geometry, total)?
+        fail error
+    }
+    Models { assets, pixels, materials, geometry, capacity, bytes: total, env_w, env_h,
+        environment: if env_w == 0 { 0u64 } else { env } }
+}
+
+priv fn upload_assets(gpu: Gpu, pixels: u64, materials: u64, env: u64, atlas: Atlas, radiance: [u8]) needs { Native } fails { Failure } {
+    gpu.upload_bytes(pixels, atlas.pixels.view_of())?
+    gpu.upload(materials, atlas.materials.view_of())?
+    if radiance.len() > 0 { gpu.upload_bytes(env, radiance)? }
+}
+
+pub fn Models.close(move cast: Models, mut engine: Engine) needs { Native } fails { Failure } {
+    engine.gpu.free(cast.geometry, cast.bytes)?
+}
+
+/// Full-frame 36 mm gate. Focus in metres; zero f-number selects a pinhole.
+@derive(Copy)
+pub struct Lens {
+    pub mm: f32 = 50.0, pub f_stop: f32 = 4.0, pub focus: f32 = 5.0, pub shutter: f32 = 180.0,
+}
+
+pub fn Lens.camera(lens: Lens, eye: Vec3, aim: Vec3, width: u64) -> Camera {
+    let c = Camera.look(eye, aim, 40.0, width)
+    c.focal = width.to_f32() * lens.mm / 36.0
+    c
+}
+
+/// A point, spot (positive cone cosine) or disk (positive radius). Direction points outwards.
+@derive(Copy)
+pub struct Light {
+    pub at: Vec3, pub color: Vec3, pub direction: Vec3 = Vec3 { y: -1.0 },
+    pub radius: f32 = 0.0, pub cone: f32 = -1.0,
+}
+
+pub struct Exposure {
+    pub lens: Lens, pub open: Camera, pub close: Camera, pub samples: i32 = 8,
+    pub sun_radius: f32 = 0.00465, pub emission: f32 = 1.0, pub ambient: f32 = 1.0,
+}
+
+@repr(C)
+priv struct ModelParams {
+    land: Land, close: CameraParams, samples: i32, aperture: f32, focus: f32,
+    vertices: u64, faces: u64, nodes: u64, materials: u64, pixels: u64, accumulation: u64,
+    environment: u64 = 0, env_w: i32 = 0, env_h: i32 = 0,
+    count: i32, lights: i32, sun_radius: f32, emission: f32, ambient: f32,
+    lamps: [f32; 176] = [0.0; 176],
+}
+
+pub fn Engine.draw_models(mut engine: Engine, cast: Models, actors: [Instance], lights: [Light],
+    exposure: Exposure, look: Look, t: f64, landscape: Option<view Landscape> = .None) needs { Native } fails { Failure } {
+    let lens = exposure.lens
+    if exposure.samples <= 0 || lens.mm <= 0.0 || lens.focus <= 0.0 || lens.shutter < 0.0 || lights.len() > 16 {
+        fail Failure { what: "invalid model exposure or too many lights" }
+    }
+    let shutter = lens.shutter / (360.0 * engine.fps.to_f32())
+    let (faces, nodes, count) = rebuild_models(cast, engine.gpu, actors, shutter) catch {
+        gltf.Error { message, offset, .. } => { fail Failure { what: "animation: $message", code: offset.to_i64() } }
+        _ => ?
+    }
+    let land = if landscape is .Some(grid) {
+        engine.land_params(grid, exposure.open, look, t, false)
+    } else {
+        Land { color: engine.color, depth: engine.depth, lattice: engine.lattice, w: engine.width.to_i32(), h: engine.height.to_i32(),
+            cam: exposure.open.params(), sun: look.sun.unit().array(), sun_color: look.sun_color.array(), zenith: look.zenith.array(),
+            horizon: look.horizon.array(), fog: look.fog.array(), fog_density: look.fog_density, fog_falloff: look.fog_falloff,
+            clouds: look.clouds, t: t.to_f32() }
+    }
+    let p = ModelParams { land, close: if shutter > 0.0 { exposure.close.params() } else { exposure.open.params() }, samples: exposure.samples,
+        aperture: if lens.f_stop > 0.0 { lens.mm * 0.0005 / lens.f_stop } else { 0.0 }, focus: lens.focus,
+        vertices: cast.geometry, faces, nodes, materials: cast.materials, pixels: cast.pixels, accumulation: engine.paint,
+        environment: cast.environment, env_w: cast.env_w, env_h: cast.env_h,
+        count, lights: lights.len().to_i32(), sun_radius: exposure.sun_radius, emission: exposure.emission, ambient: exposure.ambient }
+    for i in 0u64..lights.len() {
+        let l = lights[i]
+        let d = l.direction.unit()
+        let values = [l.at.x, l.at.y, l.at.z, l.color.x, l.color.y, l.color.z, d.x, d.y, d.z, l.radius, l.cone]
+        for j in 0u64..11u64 { p.lamps[11 * i + j] = values[j] }
+    }
+    let gpu = engine.gpu
+    check(Cuda.to_device_models(gpu.table.to_device, gpu.params, p, std.mem.size_of<ModelParams>()), "model parameters")?
+    gpu.run(engine.kernels.models, engine.width, engine.height, 16u64, 8u64)?
+    gpu.run(engine.kernels.model_filter, engine.width, engine.height, 16u64, 8u64)?
+}

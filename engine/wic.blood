@@ -3,6 +3,11 @@
 namespace coldblood
 
 extern service Com {
+    fn uninitialize() = "CoUninitialize"
+    fn stream(@ptr bytes: [u8], size: u32) -> u64 = "SHCreateMemStream"
+    fn convert(@ptr format: [u8], source: u64, mut out: u64) -> i32 = "WICConvertBitmapSource"
+    @indirect fn stream_decoder(fp: u64, this: u64, stream: u64, vendor: u64, options: i32, mut out: u64) -> i32
+    @indirect fn copy_pixels(fp: u64, this: u64, rect: u64, stride: u32, size: u32, @ptr mut buffer: [u8]) -> i32
     fn co_initialize(reserved: u64, flags: u32) -> i32 = "CoInitializeEx"
     fn co_create(@ptr clsid: [u8], outer: u64, context: u32, @ptr iid: [u8], mut out: u64) -> i32 = "CoCreateInstance"
     fn read_word(mut to: u64, from: u64, bytes: u64) = "RtlMoveMemory"

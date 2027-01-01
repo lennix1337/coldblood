@@ -1,0 +1,131 @@
+/// The last lamp. A short winter journey in four shots, 24 frames a second.
+namespace stage
+
+fn forest() -> coldblood.Grid {
+    let n = 512u64
+    let field = coldblood.Grid { res: n, half: 40.0, height: Vec.filled<f32>(n * n, 2.0), material: Vec.filled<f32>(n * n, 0.0) }
+    let rng = coldblood.Pcg64.seeded(704u32)
+    let noise = coldblood.uniform_table(317u32, 512u64 * 512u64)
+    for row in 0u64..n {
+        for col in 0u64..n {
+            let x = (col.to_f32() + 0.5) * field.cell() - field.half
+            let z = (row.to_f32() + 0.5) * field.cell() - field.half
+            let bank = coldblood.step(1.2, 6.0, std.f32.abs(z))
+            field.height[row * n + col] += bank * coldblood.fbm(noise.view_of(), x * 0.27, z * 0.27, 4u32)
+        }
+    }
+    let ground = field.height.clone()
+    for _ in 0u64..680u64 {
+        let x = rng.uniform(-36.0, 36.0).to_f32()
+        let z = rng.uniform(-36.0, 36.0).to_f32()
+        if std.f32.abs(z) < 5.0 || (z > 0.0 && z < 11.0 && std.f32.abs(x) < 10.0) { continue }
+        field.stamp_cone(ground.view_of(), x, z, rng.uniform(0.6, 1.6).to_f32(), rng.uniform(2.2, 8.0).to_f32(), coldblood.MATERIAL_TREE)
+    }
+    field
+}
+
+fn camera(shot: u64, time: f64, lens: coldblood.Lens, w: u64) -> coldblood.Camera {
+    let t = time.to_f32()
+    if shot == 0 {
+        return lens.camera(coldblood.v3(0.90 - t * 0.31, 3.67 + 0.09 * t, 0.95), coldblood.v3(-0.12 + t * 0.055, 3.865, -0.65), w)
+    }
+    if shot == 1 {
+        return lens.camera(coldblood.v3(-2.1 + 0.5 * t, 3.25 - 0.19 * t, 7.3 - 0.52 * t), coldblood.v3(-0.6, 3.13, 0.0), w)
+    }
+    if shot == 2 {
+        let u = t - 3.5
+        return lens.camera(coldblood.v3(1.85 - u * 0.21, 2.49 + u * 0.033, 1.85 + 0.15 * u), coldblood.v3(0.39, 2.565, 0.0), w)
+    }
+    let u = t - 6.75
+    return lens.camera(coldblood.v3(1.0 + u * 1.88, 2.28 + u * 0.18, 3.55 + u * 0.68), coldblood.v3(0.28 + u * 2.05, 2.5 + u * 0.12, 0.0), w)
+}
+
+fn draw(mut engine: coldblood.Engine, cast: coldblood.Models, land: coldblood.Landscape, seeds: [f32], frame: coldblood.Frame)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let t = frame.t.to_f32()
+    let shot = frame.shot
+    let (clip, elapsed, speed, x) = if shot < 2 {
+        (1i64, t, 0.84f32, (t - 3.5) * 0.84)
+    } else if shot == 2 { (0i64, t - 3.5, 0.0f32, 0.0f32) }
+    else { (2i64, t - 6.75, 2.1f32, 2.1 * (t - 6.75)) }
+    let period: f32 = if clip == 1 { 0.7083333 } else if clip == 0 { 3.4166667 } else { 1.1583333 }
+    let fox = coldblood.Instance { model: 0, at: coldblood.v3(x, 2.0, 0.0), scale: 0.01, yaw: 1.5707963,
+        clip, time: elapsed - std.f32.floor(elapsed / period) * period, velocity: coldblood.v3(speed, 0.0, 0.0) }
+    let actors: Vec<coldblood.Instance> = [fox]
+    let lights: Vec<coldblood.Light> = []
+    for base in [-0.94f32, 5.7f32, -7.58f32] {
+        actors.push(coldblood.Instance { model: 1, at: coldblood.v3(base, 1.98, -0.65), scale: 0.105 })
+        lights.push(coldblood.Light { at: coldblood.v3(base + 1.006, 3.55, -0.65), color: coldblood.v3(1.95, 0.61, 0.13), radius: 0.095 })
+    }
+    lights.push(coldblood.Light { at: coldblood.v3(1.8 + x, 3.5, 2.0), color: coldblood.v3(1.55, 0.85, 0.46),
+        direction: coldblood.v3(-1.8, -1.0, -2.0), cone: 0.84, radius: 0.55 })
+    lights.push(coldblood.Light { at: coldblood.v3(0.45, 4.04, -0.20), color: coldblood.v3(0.16, 0.07, 0.019) })
+    let lens = if shot == 0 {
+        coldblood.Lens { mm: 48.0, f_stop: 2.0, focus: 2.2 - 0.53 * coldblood.smooth(frame.t / 1.15).to_f32() }
+    } else if shot == 1 {
+        coldblood.Lens { mm: 39.0, f_stop: 1.8, focus: 8.0 - 0.73 * t }
+    } else if shot == 2 {
+        coldblood.Lens { mm: 73.0, f_stop: 3.5, focus: 2.56 - 0.25 * coldblood.smooth((frame.t - 3.5) / 1.25).to_f32() }
+    } else { coldblood.Lens { mm: 51.0, f_stop: 2.4, focus: 3.65 + (t - 6.75) * 0.68 } }
+    let open = camera(shot, frame.t, lens, engine.width)
+    let close = camera(shot, frame.t + 1.0 / 48.0, lens, engine.width)
+    let exposure = coldblood.Exposure { lens, open, close, samples: 16, sun_radius: 0.015, emission: if shot == 0 { 1.65 } else { 8.0 } }
+    let look = coldblood.Look {
+        sun: coldblood.v3(-0.55, 0.28, -0.95), sun_color: coldblood.v3(0.22, 0.38, 0.67),
+        zenith: coldblood.v3(0.021, 0.042, 0.106), horizon: coldblood.v3(0.09, 0.15, 0.25),
+        fog: coldblood.v3(0.07, 0.13, 0.21), fog_density: 0.033, fog_falloff: 0.11, clouds: 0.22,
+    }
+    engine.draw_models(cast, actors.view_of(), lights.view_of(), exposure, look, frame.t, .Some(land))?
+    engine.snowfall(seeds, 0.85, exposure.open, frame.t, 0.44, 0.09, coldblood.v3(0.57, 0.67, 0.8))?
+    let grade = coldblood.Grade { exposure: 1.04, vignette: 0.48, contrast: 1.13, bloom: 0.2, grain: 0.014,
+        shadow: coldblood.v3(0.79, 0.94, 1.08), light: coldblood.v3(1.04, 1.0, 0.92) }
+    let fade = coldblood.smooth(frame.t / 0.5) * coldblood.smooth((10.0 - frame.t) / 0.65)
+    engine.finish(grade, frame.number, fade.to_f32())?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let engine = coldblood.Engine.open(coldblood.Format { fps: 24 }, coldblood.Tools.from_args(args))?
+    let near = forest()
+    let far = coldblood.Grid { res: 32, half: 1200.0, height: Vec.filled<f32>(1024, 2.0), material: Vec.filled<f32>(1024, 0.0) }
+    let land = engine.landscape(near, far, [])?
+    let seeds = coldblood.uniform_table(812u32, 26000u64)
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "wick", start: 0.0, end: 1.5 },
+        coldblood.Shot { name: "approach", start: 1.5, end: 3.5 },
+        coldblood.Shot { name: "listen", start: 3.5, end: 6.75 },
+        coldblood.Shot { name: "flight", start: 6.75, end: 10.0 },
+    ]
+    let job = coldblood.Job.from_args(args)?
+    let cast = coldblood.Models.open(mut engine, ["Fox.glb", "Lantern.glb"], [0u64, 1u64, 1u64, 1u64], coldblood.option(args, "--hdr", ""))?
+    coldblood.render(mut engine, shots.view_of(), job) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try draw(mut e, cast, land, seeds.view_of(), frame)
+    } catch {
+        coldblood.Failure { what, code } => { cast.close(mut engine)?; fail coldblood.Failure { what, code } }
+        std.sys.IoError { path, kind } => { cast.close(mut engine)?; fail std.sys.IoError { path, kind } }
+        std.Malformed { at } => { cast.close(mut engine)?; fail std.Malformed { at } }
+    }
+    cast.close(mut engine)?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try {
+            run(std.os.args().view_of())?
+            0u8
+        } catch {
+            coldblood.Failure { what, code } => {
+                std.sys.Stdio.eprintln("stage: $what ($code)")
+                1u8
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("io: $kind $path")
+                1u8
+            }
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("malformed input at $at")
+                1u8
+            }
+        }
+    }
+}

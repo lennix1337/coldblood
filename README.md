@@ -43,6 +43,8 @@ This is a first version. The list of what is missing is below.
 
 ## What runs
 
+- **[3D models](examples/stage):** glTF and GLB, skeletal and morph animation, ray-traced lighting,
+  shadows and reflections, a thin lens and shutter blur, with or without the landscape.
 - **Landscape:** height fields (a detailed one near, a coarse one far), stamped trees and box houses,
   sky and clouds, sun shadows, water with waves and reflections, height fog. The scene chooses the
   colours of ground, rock and foliage, and can lay snow.
@@ -79,7 +81,7 @@ supported.
 You need Windows x64 and an NVIDIA GPU with a recent driver (tested: RTX 4070 SUPER, driver 621.24), and:
 
 - Visual Studio 2022 Build Tools with "Desktop development with C++" and "C++ Clang tools";
-- Git (the first build fetches one Blood package);
+- Git (the first build fetches the locked Blood packages);
 - [ffmpeg](https://ffmpeg.org/download.html) with `h264_nvenc`, on `PATH`;
 - NVRTC 12, NVIDIA's runtime compiler. A CUDA Toolkit 12 install has it. Without the toolkit, take it
   from NVIDIA's package:

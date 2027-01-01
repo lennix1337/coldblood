@@ -58,7 +58,7 @@ __device__ inline float material(const Land& L, const float* near_grid, float x,
 }
 
 // Distance to the first hit of terrain-or-water; negative when the ray escapes.
-__device__ float march(const Land& L, const float* grid, v3 o, v3 d) {
+__device__ float march(const Land& L, const float* grid, v3 o, v3 d, bool fine = false) {
     const float top = 260.0f, limit = 9000.0f, base = 0.3f;
     if (o.y > top && d.y >= -1e-4f) return -1.0f;
     float t = (o.y > top) ? (top - o.y) / d.y : 0.0f;
@@ -79,7 +79,11 @@ __device__ float march(const Land& L, const float* grid, v3 o, v3 d) {
         last = t;
         // Small steps close to the model, longer ones far away or high above the ground.
         float local = (fabsf(p.x) < L.near_half && fabsf(p.z) < L.near_half) ? base : 6.0f;
-        t = t + fmaxf(fmaxf(gap * 0.35f, local), t * 0.002f);
+        // A close-up can resolve individual crowns on a fine grid. Do not skip a narrow tree
+        // just because the previous sample was several metres above the forest floor.
+        float stride = fmaxf(gap * 0.35f, local);
+        if (fine && i < 150 && local == base) stride = fminf(stride, fmaxf(0.12f, 2.0f * L.near_half / L.near_res));
+        t = t + fmaxf(stride, t * 0.002f);
     }
     // Rays still walking graze the ground: close them where they are.
     if (d.y < -1e-4f) return fmaxf(t, -o.y / d.y);
@@ -151,7 +155,8 @@ __device__ inline v3 rgb(float r, float g, float b) {
 }
 
 // Colour of a dry-land hit point.
-__device__ v3 shade(const Land& L, const float* grid, const float* grid_material, const float* near_grid, v3 p, float dist) {
+__device__ v3 shade(const Land& L, const float* grid, const float* grid_material, const float* near_grid, v3 p, float dist,
+                    float visibility = 1.0f, v3 fill_light = {0, 0, 0}) {
     const float* lat = (const float*)L.lattice;
     float x = p.x, z = p.z;
     float eps = fmaxf(dist * 0.0012f, 0.35f);
@@ -213,7 +218,7 @@ __device__ v3 shade(const Land& L, const float* grid, const float* grid_material
     float vis = shadow(L, near_grid, p + normal * 0.25f, sun);
     v3 direct = load3(L.sun_color) * (lambert * vis);
     v3 ambient = (load3(L.zenith) * 0.8f + load3(L.horizon) * 0.5f) * (0.55f + 0.45f * normal.y);
-    v3 col = albedo * (direct + ambient);
+    v3 col = albedo * (direct * visibility + ambient + fill_light);
     if (L.windows != 0.0f) {
         for (int i = 0; i < L.houses_n; i++) {
             const float* h = L.houses + 6 * i;
