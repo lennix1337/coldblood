@@ -379,6 +379,21 @@ fn product(mut art: coldblood.Artboard, theme: coldblood.Theme, st: Stage, t: f3
 
 // --- the whole film ---
 
+/// The lit edge of a circle that opens onto the next scene, fading as it leaves the frame.
+fn wipe_edge(mut art: coldblood.Artboard, st: Stage, centre: coldblood.Point, radius: f32, open: f32) {
+    let edge = coldblood.disc(centre.x, centre.y, radius)
+    let glow = coldblood.Paint.linear(coldblood.point(centre.x - radius, centre.y - radius),
+        coldblood.point(centre.x + radius, centre.y + radius), hex(SUN), hex(PINK))
+    let widths: [f32; 3] = [64.0, 34.0, 12.0]
+    let strengths: [f32; 3] = [0.12, 0.25, 1.0]
+    for i in 0u64..3u64 {
+        art.save()
+        art.fade(strengths[i] * (1.0 - open * open))
+        art.stroke(edge, glow, coldblood.Stroke { width: widths[i] * st.u })
+        art.restore()
+    }
+}
+
 fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32)
     needs { coldblood.Native } fails { coldblood.Failure } {
     let st = stage(engine.width, engine.height)
@@ -386,17 +401,19 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, theme: coldbl
     if t >= 2.4 && t < 16.15 {
         // The product's world opens from the centre of the hook.
         let open = coldblood.anim(t, 2.4, 0.35, .InCubic)
-        if open < 1.0 {
-            art.push_clip(coldblood.disc(st.w * 0.5, st.h * 0.5, open * std.f32.sqrt(st.w * st.w + st.h * st.h) * 0.56 + 1.0))
-        }
+        let radius = open * std.f32.sqrt(st.w * st.w + st.h * st.h) * 0.56 + 1.0
+        let centre = coldblood.point(st.w * 0.5, st.h * 0.5)
+        if open < 1.0 { art.push_clip(coldblood.disc(centre.x, centre.y, radius)) }
         product(mut art, theme, st, t)?
-        if open < 1.0 { art.pop_clip() }
+        if open < 1.0 {
+            art.pop_clip()
+            wipe_edge(mut art, st, centre, radius, open)
+        }
     }
     if t >= 15.75 {
         let open = coldblood.anim(t, 15.75, 0.4, .InOutCubic)
-        if open < 1.0 {
-            art.push_clip(coldblood.disc(st.phone.x, st.phone.y, open * std.f32.sqrt(st.w * st.w + st.h * st.h) + 1.0))
-        }
+        let radius = open * std.f32.sqrt(st.w * st.w + st.h * st.h) + 1.0
+        if open < 1.0 { art.push_clip(coldblood.disc(st.phone.x, st.phone.y, radius)) }
         let night = theme.dark()
         art.background(coldblood.solid(night.page))
         cloud(mut art, st.w * 0.2, st.h * 0.2, 780.0 * st.u, hex(VIOLET).alpha(0.5))
@@ -408,7 +425,10 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, theme: coldbl
             note: "Free to start. No card needed.", mark: .Check,
         }, 15.9, t)?
         art.restore()
-        if open < 1.0 { art.pop_clip() }
+        if open < 1.0 {
+            art.pop_clip()
+            wipe_edge(mut art, st, st.phone, radius, open)
+        }
     }
     engine.paint(mut art)?
 }
