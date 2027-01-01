@@ -1,0 +1,190 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The desk at night: a laptop, a lamp and what stands around them. Metres.
+namespace launch
+
+const TABLE: f32 = 0.549
+/// The hinge of the laptop.
+const HINGE: coldblood.Vec3 = coldblood.Vec3 { x: 0.0, y: 0.565, z: -1.21 }
+const LAMP: coldblood.Vec3 = coldblood.Vec3 { x: 0.345, y: 0.549, z: -1.31 }
+/// The picture on the lid, across and along it from the hinge.
+const SCREEN_WIDE: f32 = 0.302
+const SCREEN_FROM: f32 = 0.019
+const SCREEN_TALL: f32 = 0.169875
+
+pub struct Desk { cast: coldblood.Cast, actors: Vec<coldblood.Instance>, lid: u64, camera: u64, folder: str }
+
+fn Desk.file(mut desk: Desk, name: str) -> u64 {
+    desk.cast.files.push("${desk.folder}/$name/$name.gltf")
+    desk.cast.files.len() - 1
+}
+
+fn Desk.build(mut desk: Desk, move mesh: coldblood.Mesh, at: coldblood.Vec3) -> u64 {
+    desk.cast.meshes.push(mesh)
+    desk.actors.push(coldblood.Instance { model: desk.cast.files.len() + desk.cast.meshes.len() - 1, at })
+    desk.actors.len() - 1
+}
+
+fn surface(folder: str, name: str, tile: f32, rough: f32 = 1.0) -> coldblood.ModelMaterial {
+    coldblood.ModelMaterial { picture: "$folder/surfaces/${name}_Diffuse.jpg", surface: "$folder/surfaces/${name}_arm.jpg", normal: "$folder/surfaces/${name}_nor_gl.jpg", tile, rough, metal: 0.0 }
+}
+
+/// A plate lying flat, with round corners and a fine round edge that catches the light.
+fn plate(mut mesh: coldblood.Mesh, lo: coldblood.Vec3, hi: coldblood.Vec3, radius: f32, edge: f32) {
+    let steps = 10u64
+    let around = 4 * (steps + 1)
+    // Each ring: how far in from the outline, its height, and how much its surface faces up.
+    let rings: [[f32; 3]; 8] = [[edge, lo.y, -1.0], [edge * 0.29, lo.y + edge * 0.29, -0.707], [0.0, lo.y + edge, 0.0], [0.0, hi.y - edge, 0.0],
+        [edge * 0.29, hi.y - edge * 0.29, 0.707], [edge, hi.y, 1.0], [edge, hi.y, 1.0], [edge, lo.y, -1.0]]
+    let base = mesh.points.len().to_u32()
+    for ring in rings {
+        for i in 0u64..around {
+            let corner = i / (steps + 1)
+            let angle = (corner.to_f32() + (i % (steps + 1)).to_f32() / steps.to_f32()) * 1.5707963
+            let c = std.f32.cos(angle)
+            let s = std.f32.sin(angle)
+            let x = if corner == 0 || corner == 3 { hi.x - radius } else { lo.x + radius }
+            let z = if corner < 2 { hi.z - radius } else { lo.z + radius }
+            let r = std.f32.max(radius - ring[0], 0.0)
+            let flat = std.f32.sqrt(1.0 - ring[2] * ring[2])
+            let _ = mesh.vertex(coldblood.v3(x + r * c, ring[1], z + r * s), coldblood.v3(c * flat, ring[2], s * flat), x + r * c, z + r * s)
+        }
+    }
+    let n = around.to_u32()
+    for ring in 0u32..5u32 { for i in 0u32..n {
+        let a = base + ring * n + i
+        let b = base + ring * n + (i + 1u32) % n
+        for k in [a, a + n, b + n, a, b + n, b] { mesh.triangles.push(k) }
+    } }
+    for i in 1u32..(n - 1u32) {
+        let top = base + 6u32 * n
+        let low = base + 7u32 * n
+        for k in [top, top + i + 1u32, top + i, low, low + i, low + i + 1u32] { mesh.triangles.push(k) }
+    }
+}
+
+/// Stands a turned piece up: the lathe turns about z.
+fn upright(mut mesh: coldblood.Mesh) {
+    for i in 0u64..mesh.points.len() {
+        let p = mesh.points[i]
+        let n = mesh.normals[i]
+        mesh.points[i] = coldblood.v3(p.x, p.z, -p.y)
+        mesh.normals[i] = coldblood.v3(n.x, n.z, -n.y)
+    }
+}
+
+fn aluminium() -> coldblood.ModelMaterial { coldblood.ModelMaterial { color: coldblood.v3(0.50, 0.51, 0.53), metal: 1.0, rough: 0.34 } }
+
+fn Desk.laptop(mut desk: Desk) {
+    let base = coldblood.Mesh { material: aluminium() }
+    plate(mut base, coldblood.v3(-0.1625, -0.0135, 0.0), coldblood.v3(0.1625, 0.0, 0.216), 0.011, 0.0022)
+    let _ = desk.build(move base, HINGE)
+    let well = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.035, 0.036, 0.040), rough: 0.55 } }
+    let pitch = 0.0192f32
+    for row in 0u64..6u64 {
+        let z = 0.020 + pitch * row.to_f32()
+        let x = -0.1385f32
+        let widths: [f32; 14] = match row {
+            0 => [1.03; 14],
+            1 => [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.43],
+            2 => [1.43, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            3 => [1.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.68, 0.0],
+            4 => [2.25, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.18, 0.0, 0.0],
+            _ => [1.1, 1.0, 1.0, 1.25, 5.3, 1.25, 1.0, 0.843, 0.843, 0.844, 0.0, 0.0, 0.0, 0.0],
+        }
+        for w in widths {
+            if w == 0.0 { continue }
+            let wide = w * pitch
+            plate(mut well, coldblood.v3(x + 0.0012, -0.0004, z - 0.0082), coldblood.v3(x + wide - 0.0012, 0.0011, z + 0.0082), 0.0018, 0.0005)
+            x += wide
+        }
+    }
+    let _ = desk.build(move well, HINGE)
+    let pad = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.42, 0.43, 0.45), metal: 1.0, rough: 0.22 } }
+    plate(mut pad, coldblood.v3(-0.058, -0.0004, 0.136), coldblood.v3(0.058, 0.0002, 0.208), 0.005, 0.0002)
+    let _ = desk.build(move pad, HINGE)
+    // Closed, the lid lies on the base with its picture down.
+    let shell = coldblood.Mesh { material: aluminium() }
+    plate(mut shell, coldblood.v3(-0.1625, 0.0022, 0.0), coldblood.v3(0.1625, 0.0078, 0.204), 0.011, 0.0018)
+    desk.lid = desk.build(move shell, HINGE)
+    let glass = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.008, 0.008, 0.009), rough: 0.10 } }
+    plate(mut glass, coldblood.v3(-0.1595, 0.0017, 0.003), coldblood.v3(0.1595, 0.0026, 0.201), 0.008, 0.0003)
+    let _ = desk.build(move glass, HINGE)
+    let picture = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.0, 0.0, 0.0), rough: 0.10, glow: coldblood.v3(1.0, 1.0, 1.0), glow_picture: coldblood.SCREEN } }
+    let down = coldblood.v3(0.0, -1.0, 0.0)
+    let half = SCREEN_WIDE * 0.5
+    let y = 0.0016f32
+    let a = picture.vertex(coldblood.v3(-half, y, SCREEN_FROM), down, 0.0003, 0.9997)
+    let b = picture.vertex(coldblood.v3(half, y, SCREEN_FROM), down, 0.9997, 0.9997)
+    let c = picture.vertex(coldblood.v3(half, y, SCREEN_FROM + SCREEN_TALL), down, 0.9997, 0.0003)
+    let d = picture.vertex(coldblood.v3(-half, y, SCREEN_FROM + SCREEN_TALL), down, 0.0003, 0.0003)
+    for k in [a, b, c, a, c, d] { picture.triangles.push(k) }
+    let _ = desk.build(move picture, HINGE)
+}
+
+fn Desk.lamp(mut desk: Desk) fails { coldblood.Failure } {
+    let brass = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.80, 0.58, 0.30), metal: 1.0, rough: 0.24 } }
+    brass.lathe([[0.0f32, 0.0f32], [0.062, 0.0], [0.065, 0.003], [0.065, 0.010], [0.061, 0.014], [0.012, 0.018], [0.0055, 0.024], [0.0055, 0.233], [0.0, 0.233]], 96)?
+    upright(mut brass)
+    let _ = desk.build(move brass, LAMP)
+    // The holder of the bulb is dull: polished, it would throw rare sparks of light about the room.
+    let holder = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.10, 0.08, 0.06), rough: 0.9 } }
+    holder.lathe([[0.0f32, 0.232f32], [0.0055, 0.232], [0.014, 0.236], [0.014, 0.262], [0.0, 0.262]], 96)?
+    upright(mut holder)
+    let _ = desk.build(move holder, LAMP)
+    let shade = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.80, 0.74, 0.62), rough: 0.9, thin: coldblood.v3(0.62, 0.47, 0.30) } }
+    shade.lathe([[0.098f32, 0.225f32], [0.066, 0.375]], 128)?
+    upright(mut shade)
+    let _ = desk.build(move shade, LAMP)
+    let trim = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.30, 0.20, 0.11), rough: 0.8 } }
+    trim.lathe([[0.0985f32, 0.2235f32], [0.0995, 0.2235], [0.0985, 0.2285], [0.0975, 0.2285]], 128)?
+    trim.lathe([[0.0665f32, 0.3710f32], [0.0675, 0.3710], [0.0665, 0.3760], [0.0655, 0.3760]], 128)?
+    upright(mut trim)
+    let _ = desk.build(move trim, LAMP)
+}
+
+fn furnish(folder: str) -> Desk fails { coldblood.Failure } {
+    let desk = Desk { cast: coldblood.Cast { hdr: "$folder/photo_studio_loft_hall.hdr" }, actors: [], lid: 0, camera: 0, folder: folder.clone() }
+    let table = desk.file("WoodenTable_01")
+    let shelf = desk.file("wooden_bookshelf_worn")
+    let books = desk.file("book_encyclopedia_set_01")
+    let camera = desk.file("Camera_01")
+    let bust = desk.file("marble_bust_01")
+    let frame = desk.file("hanging_picture_frame_01")
+    let rng = coldblood.Pcg64.seeded(77u32)
+    desk.actors.push(coldblood.Instance { model: table, at: coldblood.v3(0.05, 0.0, -1.10) })
+    for x in [-1.42f32, -0.02, 1.38] {
+        desk.actors.push(coldblood.Instance { model: shelf, at: coldblood.v3(x, 0.0, -2.55) })
+        for level in 1u64..6u64 {
+            let y = [0.109f32, 0.389, 0.67, 0.95, 1.27, 1.67][level]
+            for side in 0u64..2u64 {
+                if rng.uniform(0.0, 1.0) < 0.2 { continue }
+                let gap = rng.uniform(0.0, 0.10).to_f32()
+                desk.actors.push(coldblood.Instance { model: books, at: coldblood.v3(x - 0.60 + side.to_f32() * 0.60 + gap, y, -2.53), scale: 0.98 })
+            }
+        }
+    }
+    desk.actors.push(coldblood.Instance { model: bust, at: coldblood.v3(0.36, 0.98, -2.48), yaw: -0.4, scale: 0.55 })
+    desk.camera = desk.actors.len()
+    desk.actors.push(coldblood.Instance { model: camera, at: coldblood.v3(0.33, TABLE, -1.02), yaw: -0.55, scale: 0.9 })
+    desk.actors.push(coldblood.Instance { model: frame, at: coldblood.v3(-2.2, 1.5, -2.85), scale: 0.9 })
+    let wall = coldblood.Mesh { material: surface(folder, "beige_wall_001", 1.6) }
+    wall.sheet(coldblood.v3(-5.0, 0.0, -2.9), coldblood.v3(10.0, 0.0, 0.0), coldblood.v3(0.0, 3.2, 0.0))
+    let nowhere = coldblood.v3(0.0, 0.0, 0.0)
+    let _ = desk.build(move wall, nowhere)
+    let floor = coldblood.Mesh { material: surface(folder, "herringbone_parquet", 1.5, 0.75) }
+    floor.sheet(coldblood.v3(-5.0, 0.0, 3.0), coldblood.v3(10.0, 0.0, 0.0), coldblood.v3(0.0, 0.0, -5.9))
+    let _ = desk.build(move floor, nowhere)
+    desk.lamp()?
+    desk.laptop()
+    for a in desk.actors { desk.cast.instances.push(a.model) }
+    desk
+}
+
+/// The middle of the picture on the open lid, and where it faces.
+fn screen_middle(degrees: f32) -> (coldblood.Vec3, coldblood.Vec3) {
+    let a = degrees * 0.017453293
+    let along = SCREEN_FROM + SCREEN_TALL * 0.5
+    let c = std.f32.cos(a)
+    let s = std.f32.sin(a)
+    (HINGE.add(coldblood.v3(0.0, 0.0016 * c + along * s, -0.0016 * s + along * c)), coldblood.v3(0.0, -c, s))
+}

@@ -1,0 +1,145 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The code beside the picture: lines read from the files that draw it.
+namespace launch
+
+/// What the code column shows from `at` on.
+pub struct Page { at: f32, file: str, lines: Vec<str> }
+
+/// The lines of every take, as they stand in this file.
+fn read_takes(text: str) -> Vec<Vec<str>> {
+    let takes: Vec<Vec<str>> = []
+    let inside = false
+    for line in text.split("\n") {
+        let row = line.trim_end()
+        if row == "    Take {" { takes.push([]); inside = true }
+        if inside {
+            let last = takes.len() - 1
+            takes[last].push(row[4u64..row.len()].clone())
+        }
+        if row == "    }," { inside = false }
+    }
+    takes
+}
+
+/// Five constants around the one that changes.
+fn read_constants(text: str, edit: Edit) -> Vec<str> fails { coldblood.Failure } {
+    let all: Vec<str> = []
+    let found = -1i64
+    for line in text.split("\n") {
+        let row = line.trim_end()
+        if !row.starts_with("const ") { if all.len() > 0 && row.len() > 0 && !row.starts_with("//") { break } else { continue } }
+        if row.starts_with(edit.line) { found = all.len().to_i64() }
+        all.push(row.clone())
+    }
+    if found < 0 { fail coldblood.Failure { what: "no line ${edit.line} in ${edit.file}" } }
+    let from = std.num.max(std.num.min(found - 2, all.len().to_i64() - 5), 0i64).to_u64()
+    let out: Vec<str> = []
+    for i in from..std.num.min(from + 5, all.len()) { out.push(all[i].clone()) }
+    out
+}
+
+/// Every page of the column in order. `folder` holds the examples.
+pub fn read_pages(folder: str) -> Vec<Page> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, coldblood.Failure } {
+    let takes = read_takes(std.sys.Fs.read_text("$folder/launch/takes.blood")?)
+    let pages: Vec<Page> = []
+    for i in 0u64..5u64 { pages.push(Page { at: AT[i], file: "launch/takes.blood", lines: takes[i].clone() }) }
+    for edit in edits() {
+        let lines = read_constants(std.sys.Fs.read_text("$folder/${edit.file}/main.blood")?, edit)?
+        let old = lines.clone()
+        for i in 0u64..lines.len() {
+            if lines[i].starts_with(edit.line) { old[i] = "${edit.line}${edit.old}"; lines[i] = "${edit.line}${edit.new}" }
+        }
+        pages.push(Page { at: edit.from, file: "${edit.file}/main.blood", lines: old })
+        pages.push(Page { at: edit.at, file: "${edit.file}/main.blood", lines })
+    }
+    pages.push(Page { at: 14.15, file: "launch/takes.blood", lines: takes[4].clone() })
+    for i in 5u64..8u64 { pages.push(Page { at: AT[i], file: "launch/takes.blood", lines: takes[i].clone() }) }
+    pages
+}
+
+/// Seconds a changed value takes to type.
+const TYPING: f32 = 0.34
+const COLUMN: f32 = 720.0
+const MARGIN: f32 = 60.0
+
+/// Where the value of a line begins.
+fn value_at(line: str) -> u64 {
+    let from = 0u64
+    for i in 0u64..line.len { if line[i..i + 1] == " " { from = i + 1 } }
+    from
+}
+
+fn code_line(mut art: coldblood.Artboard, style: coldblood.TextStyle, line: str, before: str, x: f32, y: f32, age: f32) fails { coldblood.Failure } {
+    let amber = coldblood.color(0xFFC46Bu32)
+    let shown = line.clone()
+    if before != line {
+        // The row glows from the change until its effect has settled.
+        let fresh = 1.0 - coldblood.anim(age, TYPING + 0.9, 0.5, .InOutCubic)
+        let tall = style.size * 1.5
+        art.block(coldblood.rect(x - 20.0, y - 0.10 * style.size, COLUMN - 2.0 * (x - 20.0), tall), 12.0, coldblood.solid(amber.alpha(0.07 + 0.24 * fresh)))
+        let from = value_at(line)
+        let end = if line.ends_with(",") { line.len - 1 } else { line.len }
+        let typed = std.num.min((std.f32.clamp(age / TYPING, 0.0, 1.0) * (end - from + 1).to_f32()).to_u64(), end - from)
+        shown = "${line[0u64..from + typed]}${line[end..line.len]}"
+        if fresh > 0.0 {
+            let caret = x + art.measure("0", style)? * (from + typed).to_f32()
+            art.block(coldblood.rect(caret - 1.0, y + 0.08 * style.size, 4.0, style.size * 1.12), 2.0, coldblood.solid(amber.alpha(fresh)))
+        }
+    }
+    let runs = coldblood.code_runs(shown, style)
+    let block = art.set(runs.view_of())?
+    art.text(block, x, y)
+}
+
+fn page(mut art: coldblood.Artboard, faces: Faces, pages: Vec<Page>, t: f32, now: u64) fails { coldblood.Failure } {
+    let p = pages[now]
+    let same = now > 0 && pages[now - 1].file == p.file
+    let long = 0u64
+    for line in p.lines { long = std.num.max(long, line.len) }
+    let size = if long > 22 { 35.0f32 } else { 46.0f32 }
+    let style = coldblood.style(faces.mono, size, coldblood.color(0xFFFFFFu32))
+    let _ = art.label(p.file, MARGIN, 388.0, coldblood.style(faces.mono, 25.0, coldblood.color(0xFFFFFFu32, 0.55)))?
+    for i in 0u64..p.lines.len() {
+        let before = if same { pages[now - 1].lines[i].clone() } else { p.lines[i].clone() }
+        code_line(mut art, style, p.lines[i], before, MARGIN, 424.0 + size * 1.5 * i.to_f32(), t - p.at + TYPING)?
+    }
+}
+
+/// The column at `t`: what this is, the code, and what the film leaves out.
+pub fn column(mut art: coldblood.Artboard, faces: Faces, pages: Vec<Page>, t: f32, pace: str, facts: str) fails { coldblood.Failure } {
+    let white = coldblood.color(0xFFFFFFu32)
+    let last = coldblood.anim(t, 16.3, 0.22, .InOutCubic)
+    let area = coldblood.Path.new()
+    area.rectangle(coldblood.rect(0.0, 0.0, COLUMN, 1080.0))
+    art.backdrop(area, coldblood.solid(coldblood.color(0x0A0C12u32, 0.80)), 44.0)
+    art.block(coldblood.rect(COLUMN - 1.5, 0.0, 1.5, 1080.0), 0.0, coldblood.solid(white.alpha(0.14)))
+    let runs: Vec<coldblood.Run> = [coldblood.run("Launch videos,\nwritten in code.", coldblood.style(faces.serif, 76.0, white, -0.025))]
+    art.text(art.set(runs.view_of(), 640.0, .Left, 1.08)?, MARGIN, 104.0)
+
+    let now = 0u64
+    for k in 1u64..pages.len() { if t >= pages[k].at - (if pages[k].file == pages[k - 1].file { TYPING } else { 0.0f32 }) { now = k } }
+    // Another file slides in as the last one leaves.
+    let first = now
+    while first > 0 && pages[first - 1].file == pages[now].file { first -= 1 }
+    let turn = if first == 0 { 1.0f32 } else { coldblood.anim(t, pages[first].at, 0.28, .OutCubic) }
+    art.save()
+    art.fade(turn * (1.0 - last))
+    art.translate(26.0 * (1.0 - turn), 0.0)
+    page(mut art, faces, pages, t, now)?
+    art.restore()
+    let small = coldblood.style(faces.regular, 30.0, white.alpha(0.90))
+    art.save()
+    art.fade(1.0 - last)
+    let _ = art.label("Not live: each change is a new render.", MARGIN, 952.0, small)?
+    let _ = art.label(pace, MARGIN, 994.0, small)?
+    art.restore()
+    if t > 16.5 {
+        let name: Vec<coldblood.Run> = [coldblood.run("Coldblood", coldblood.style(faces.serif, 132.0, coldblood.color(0xFFC46Bu32), -0.035))]
+        art.reveal(art.set(name.view_of())?, MARGIN - 4.0, 420.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.022, length: 0.4 }, t - 16.52)
+        art.save()
+        art.fade(coldblood.anim(t, 16.68, 0.3))
+        let lines: Vec<coldblood.Run> = [coldblood.run(facts.replace("|", "\n"), coldblood.style(faces.regular, 30.0, white.alpha(0.90)))]
+        art.text(art.set(lines.view_of(), 610.0, .Left, 1.4)?, MARGIN, 628.0)
+        art.restore()
+    }
+}

@@ -1,0 +1,98 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Ebb, an invented planner that draws your attention through the day as a tide.
+namespace launch
+
+/// Typefaces of the product, and of the code.
+@derive(Copy)
+pub struct Faces { serif: coldblood.FontFace, bold: coldblood.FontFace, regular: coldblood.FontFace, mono: coldblood.FontFace }
+
+fn bump(u: f32, at: f32, wide: f32) -> f32 {
+    let d = (u - at) / wide
+    std.f32.exp(-d * d)
+}
+
+/// Attention from 8 to 18 h, 0 to 1: high before eleven, low after lunch, and a second, smaller tide.
+fn tide(u: f32) -> f32 { 0.10 + 0.86 * bump(u, 0.29, 0.17) + 0.50 * bump(u, 0.93, 0.13) }
+
+/// The ripple that keeps the water alive; `far` is the depth of the layer.
+fn ripple(x: f32, t: f32, far: f32) -> f32 {
+    7.0 * std.f32.sin(x * 0.0105 - t * 2.1 + far * 2.3) + 4.0 * std.f32.sin(x * 0.0231 + t * 2.9 + far * 1.1) + 11.0 * std.f32.sin(x * 0.0042 - t * 1.1 + far * 4.0)
+}
+
+/// Height of the water in the picture, for the tide of the day.
+fn water(x: f32, t: f32, far: f32) -> f32 { 905.0 - 400.0 * tide(x / 1920.0 - 0.035 * far) - 46.0 * far + ripple(x, t, far) }
+
+fn sea_path(t: f32, far: f32) -> coldblood.Path {
+    let path = coldblood.Path.new()
+    path.move_to(-20.0, 1100.0)
+    for i in 0u64..98u64 {
+        let x = -20.0 + 20.2 * i.to_f32()
+        path.line_to(x, water(x, t, far))
+    }
+    path.line_to(1940.0, 1100.0)
+    path.close()
+    path
+}
+
+/// One thing of the day, standing on the water like a boat.
+fn boat(mut art: coldblood.Artboard, faces: Faces, t: f32, u: f32, icon: coldblood.Icon, tone: coldblood.Color, name: str, time: str)
+    fails { coldblood.Failure } {
+    let x = u * 1920.0
+    let left = water(x - 150.0, t, 0.0)
+    let right = water(x + 150.0, t, 0.0)
+    // It lies along the water, as high as the highest wave under it.
+    let slope = (right - left) / 300.0
+    let level = (left + right) * 0.5
+    let top = level
+    for i in 0u64..9u64 {
+        let off = -180.0 + 45.0 * i.to_f32()
+        top = std.f32.min(top, water(x + off, t, 0.0) - slope * off)
+    }
+    let y = top - 45.0
+    let ink = coldblood.color(0x10202Eu32)
+    art.save()
+    art.around(coldblood.point(x, y), 1.0, std.f32.atan2(right - left, 300.0) * 57.29578)
+    let card = coldblood.rect(x - 245.0, y - 62.0, 490.0, 124.0)
+    let shape = coldblood.box_path(card, 30.0)
+    art.shadow(shape, coldblood.color(0x10202Eu32, 0.30), 46.0, 0.0, 22.0)
+    art.fill(shape, coldblood.solid(coldblood.color(0xFFFFFFu32)))
+    art.badge(icon, coldblood.rect(x - 223.0, y - 40.0, 80.0, 80.0), coldblood.solid(tone), coldblood.color(0xFFFFFFu32), 22.0)
+    let _ = art.label(name, x - 120.0, y - 4.0, coldblood.style(faces.bold, 36.0, ink, -0.01))?
+    let _ = art.label(time, x - 120.0, y + 36.0, coldblood.style(faces.regular, 27.0, ink.alpha(0.62)))?
+    art.restore()
+}
+
+/// The screen of the laptop at `t`: the planner at rest, in the colour of the take.
+fn ebb(mut art: coldblood.Artboard, faces: Faces, t: f32, sea: coldblood.Color) fails { coldblood.Failure } {
+    let white = coldblood.color(0xFFFFFFu32)
+    let night = coldblood.color(0x0B1430u32)
+    let plum = coldblood.color(0x5A1E6Eu32)
+    let ink = sea.mix(night, 0.86)
+    art.background(coldblood.Paint.linear3(coldblood.point(0.0, 0.0), coldblood.point(0.0, 900.0), sea.mix(white, 0.50), sea.mix(coldblood.color(0xFFE2B0u32), 0.62), white.mix(sea, 0.10), 0.55).with_grain(0.03))
+    // A low sun, and its light on the water.
+    let sun = coldblood.point(1330.0, 560.0)
+    art.dot(sun.x, sun.y, 520.0, coldblood.Paint.radial(sun, 520.0, white.alpha(0.75), white.alpha(0.0)))
+    art.dot(sun.x, sun.y, 118.0, coldblood.solid(white.alpha(0.95)))
+    for i in 0u64..3u64 {
+        let far = (3 - i).to_f32()
+        art.fill(sea_path(t, far), coldblood.Paint.linear(coldblood.point(0.0, 330.0), coldblood.point(0.0, 1080.0),
+            sea.mix(white, 0.16 * far).alpha(0.78), sea.mix(plum, 0.40).alpha(0.86)))
+    }
+    boat(mut art, faces, t, 0.29, .Bolt, sea.mix(plum, 0.25), "Write the pitch", "10:30")?
+    boat(mut art, faces, t, 0.645, .Comment, coldblood.color(0x7E8A99u32), "Status meeting", "14:30")?
+    art.fill(sea_path(t, 0.0), coldblood.Paint.linear(coldblood.point(0.0, 420.0), coldblood.point(0.0, 1080.0), sea.mix(plum, 0.10), sea.mix(plum, 0.72).mix(night, 0.35)).with_grain(0.03))
+    // A bright lip along the crest.
+    let lip = coldblood.Path.new()
+    for i in 0u64..98u64 {
+        let x = -20.0 + 20.2 * i.to_f32()
+        if i == 0 { lip.move_to(x, water(x, t, 0.0)) } else { lip.line_to(x, water(x, t, 0.0)) }
+    }
+    art.stroke(lip, coldblood.solid(white.alpha(0.85)), coldblood.Stroke { width: 5.0 })
+    for i in 0u64..6u64 {
+        let x = 384.0 * i.to_f32() + if i == 0 { 60.0f32 } else if i == 5 { -60.0f32 } else { 0.0 }
+        let _ = art.label("${8 + 2 * i}:00", x, 1036.0, coldblood.style(faces.bold, 30.0, white.alpha(0.82)), .Center)?
+    }
+    let _ = art.label("Ebb", 96.0, 168.0, coldblood.style(faces.serif, 96.0, ink, -0.03))?
+    let _ = art.label("Thursday", 1824.0, 128.0, coldblood.style(faces.bold, 46.0, ink), .Right)?
+    let _ = art.label("High tide at 10:50", 1824.0, 180.0, coldblood.style(faces.regular, 36.0, ink.alpha(0.75)), .Right)?
+}

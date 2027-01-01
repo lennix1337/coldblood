@@ -1,0 +1,111 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The film as a list of takes. Each take is the one before it with a single value changed.
+namespace launch
+
+@derive(Copy)
+pub struct Take {
+    /// Brightness of the desk lamp.
+    lamp: f32,
+    /// Degrees the laptop stands open.
+    lid: f32,
+    /// Colour of the planner: its sea, its sky, and the light its screen throws on the desk.
+    sea: u32,
+    /// The lens goes into the laptop, which plays the other films.
+    inside: bool,
+}
+
+/// The seconds at which each take replaces the one before it.
+const AT: [f32; 8] = [0.0, 0.5, 1.5, 3.0, 4.5, 14.5, 15.2, 16.0]
+
+/// The code in the picture is read from these lines.
+const TAKES: [Take; 8] = [
+    Take {
+        lamp: 0.0,
+        lid: 0.0,
+        sea: 0x12A6B0,
+        inside: false,
+    },
+    Take {
+        lamp: 1.0,
+        lid: 0.0,
+        sea: 0x12A6B0,
+        inside: false,
+    },
+    Take {
+        lamp: 1.0,
+        lid: 108.0,
+        sea: 0x12A6B0,
+        inside: false,
+    },
+    Take {
+        lamp: 1.0,
+        lid: 108.0,
+        sea: 0xFF5A3C,
+        inside: false,
+    },
+    Take {
+        lamp: 1.0,
+        lid: 108.0,
+        sea: 0xFF5A3C,
+        inside: true,
+    },
+    Take {
+        lamp: 1.0,
+        lid: 108.0,
+        sea: 0xFF5A3C,
+        inside: false,
+    },
+    Take {
+        lamp: 1.0,
+        lid: 0.0,
+        sea: 0xFF5A3C,
+        inside: false,
+    },
+    Take {
+        lamp: 0.0,
+        lid: 0.0,
+        sea: 0xFF5A3C,
+        inside: false,
+    },
+]
+
+/// One value changed in the code of another example. `scenes.ps1` reads these rows and renders each film twice, with
+/// the old value and with the new one.
+pub struct Edit {
+    file: str,
+    /// When its code appears beside the picture, and when the value changes.
+    from: f32, at: f32,
+    /// Start of the line, and its value before and after.
+    line: str, old: str, new: str,
+}
+
+fn edits() -> Vec<Edit> {
+    [
+        Edit { file: "blocks", from: 5.62, at: 6.85, line: "const GATHER: f64 = ", old: "9.0", new: "6.0" },
+        Edit { file: "tracked-phone", from: 9.15, at: 10.0, line: "const LIFT: f64 = ", old: "9.0", new: "6.0" },
+        Edit { file: "app-ad", from: 12.1, at: 13.2, line: "const VIOLET: u32 = ", old: "0x6C4CF1", new: "0xFF7A1A" },
+    ]
+}
+
+/// Share of the way from take `i - 1` to take `i` at `t`.
+fn arrival(i: u64, t: f32) -> f32 {
+    let s = t - AT[i]
+    if i == 2 { let (lid, _) = lifted(s); lid / OPEN } else if i == 6 { 1.0 - dropped(s) / OPEN }
+    else { ease(s / [1.0f32, 0.18, 1.0, 0.7, 1.15, 1.10, 1.0, 0.30][i]) }
+}
+
+/// Lamp, lid, colour and how far the lens is inside at `t`, moving to each take in turn.
+pub fn take_at(t: f32) -> (f32, f32, coldblood.Color, f32) {
+    let lamp = TAKES[0].lamp
+    let lid = TAKES[0].lid
+    let sea = coldblood.color(TAKES[0].sea)
+    let inside = 0.0f32
+    for i in 1u64..TAKES.len() {
+        let k = arrival(i, t)
+        lamp = coldblood.mix(lamp, TAKES[i].lamp, k)
+        lid = coldblood.mix(lid, TAKES[i].lid, k)
+        sea = sea.mix(coldblood.color(TAKES[i].sea), k)
+        inside = coldblood.mix(inside, if TAKES[i].inside { 1.0f32 } else { 0.0f32 }, k)
+    }
+    (lamp, lid, sea, inside)
+}

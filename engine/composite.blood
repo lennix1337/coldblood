@@ -85,6 +85,11 @@ pub fn Engine.free_layer_picture(mut engine: Engine, src: LayerSource) needs { N
     engine.gpu.free(src.address, src.width * src.height * (if src.kind == 2 { 4u64 } else { 3u64 }))?
 }
 
+/// The finished picture, already graded, as a layer: draw it back on the canvas to mix it with footage.
+pub fn Engine.finished(engine: Engine) -> LayerSource {
+    LayerSource { width: engine.width, height: engine.height, address: engine.frame, kind: 5i32 }
+}
+
 /// A snapshot of the rendered canvas: use it as a layer or as the outgoing transition shot.
 @derive(Copy)
 pub struct Canvas { priv source: LayerSource = LayerSource {} }
