@@ -190,7 +190,7 @@ fn camera(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { c
     let h = 450.0
     let scene = coldblood.rect(0.0, 0.0, 1200.0, 900.0)
     let wide = coldblood.View { x: 600.0, y: 450.0, zoom: 0.5 }
-    let sign = coldblood.View { x: 236.0, y: 478.0, zoom: 3.6 }
+    let sign = coldblood.View.on(coldblood.rect(160.0, 455.0, 152.0, 40.0), w, h, 0.06)
     let moon = coldblood.View { x: 1200.0, y: 300.0, zoom: 0.95 }
     let first = coldblood.View.mix(wide, sign, coldblood.anim(t, 0.4, 1.0, .InOutCubic))
     let view = coldblood.View.mix(first, moon, coldblood.anim(t, 2.0, 0.8, .InOutCubic)).within(scene, w, h)
@@ -348,11 +348,17 @@ fn springs(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { 
         let _ = art.label(names[i], 50.0, y + 8.0, theme.soft(22.0), .Left)?
         art.dot(170.0 + 320.0 * coldblood.sprung(t, 0.4, kinds[i]), y, 34.0, theme.glow(coldblood.rect(150.0, y - 34.0, 380.0, 68.0)))
     }
+    let track = coldblood.Track.new(170.0)
+    track.move_to(0.4, 0.6, 490.0)
+    track.move_to(1.4, 0.6, 320.0, .OutBack)
+    track.move_to(2.6, 0.6, 490.0, .OutBounce)
+    let _ = art.label("keys", 50.0, 428.0, theme.soft(22.0), .Left)?
+    art.dot(track.at(t), 420.0, 24.0, coldblood.solid(theme.good))
     let beat = coldblood.Beat { bpm: 120.0, offset: 0.5 }
     for i in 0u64..6u64 {
         let k = coldblood.sprung(t, coldblood.stagger(0.5, i, 0.12), coldblood.Spring.bouncy())
         let size = (60.0 + 14.0 * beat.pulse(t)) * k
-        art.block(coldblood.rect(85.0 + i.to_f32() * 86.0 - size * 0.5, 490.0 - size * 0.5, size, size), size * 0.28, coldblood.solid(theme.accent2))
+        art.block(coldblood.rect(85.0 + i.to_f32() * 86.0 - size * 0.5, 515.0 - size * 0.5, size, size), size * 0.28, coldblood.solid(theme.accent2))
     }
 }
 
