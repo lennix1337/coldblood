@@ -500,8 +500,8 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     let e = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
     defer e.free_compositor()?
     let job = coldblood.Job.from_args(args)?
-    let bold = coldblood.Font.load(coldblood.option(args, "--bold", "C:/Windows/Fonts/segoeuib.ttf"))?
-    let plain = coldblood.Font.load(coldblood.option(args, "--plain", "C:/Windows/Fonts/segoeui.ttf"))?
+    let bold = coldblood.Font.load(coldblood.font_option(args, "--bold", "segoeuib.ttf")?)?
+    let plain = coldblood.Font.load(coldblood.font_option(args, "--plain", "segoeui.ttf")?)?
     let samples = coldblood.option(args, "--samples", "40").parse_u64() ?? 40
     let short = std.num.min(width, height)
     let line = e.label(plain, "Build something small.", short * 42 / 1000)?

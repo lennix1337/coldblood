@@ -3,15 +3,15 @@
 namespace coldblood
 
 extern service Ort {
-    fn copy_floats(@ptr mut to: [f32], from: u64, bytes: u64) = "RtlMoveMemory"
-    fn copy_chars(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
     @indirect fn api_base(fp: u64) -> u64
     @indirect fn get_api(fp: u64, version: u32) -> u64
     @indirect fn error_text(fp: u64, status: u64) -> u64
     @indirect fn create_env(fp: u64, level: i32, @ptr log_id: [u8], mut out: u64) -> u64
     @indirect fn create_options(fp: u64, mut out: u64) -> u64
     @indirect fn set_level(fp: u64, options: u64, level: i32) -> u64
+    /// `ORTCHAR_T` is UTF-16 on Windows and bytes on Linux.
     @indirect fn create_session(fp: u64, env: u64, @ptr path: [u16], options: u64, mut out: u64) -> u64
+    @indirect fn create_session_utf8(fp: u64, env: u64, @ptr path: [u8], options: u64, mut out: u64) -> u64
     @indirect fn allocator(fp: u64, mut out: u64) -> u64
     @indirect fn name(fp: u64, session: u64, index: u64, allocator: u64, mut out: u64) -> u64
     @indirect fn cpu_memory(fp: u64, allocator_kind: i32, memory_kind: i32, mut out: u64) -> u64
@@ -37,19 +37,19 @@ pub struct Model {
     priv output: u64,
 }
 
-priv fn entry(api: u64, index: u64) -> u64 needs { Com } {
+priv fn entry(api: u64, index: u64) -> u64 needs { Memory } {
     let function: u64 = 0
-    Com.read_word(mut function, api + index * 8, 8u64)
+    Memory.read_word(mut function, api + index * 8, 8u64)
     function
 }
 
-priv fn ort_check(api: u64, status: u64, what: str) needs { Com, Ort } fails { Failure } {
+priv fn ort_check(api: u64, status: u64, what: str) needs { Memory, Ort } fails { Failure } {
     if status == 0u64 { return }
     let at = Ort.error_text(entry(api, 2u64), status)
     let text: Vec<u8> = []
     let one: Vec<u8> = [0u8]
     for i in 0u64..400u64 {
-        Ort.copy_chars(mut one, at + i, 1u64)
+        Memory.copy_chars(mut one, at + i, 1u64)
         if one[0] == 0u8 { break }
         text.push(one[0])
     }
@@ -62,7 +62,7 @@ pub fn Model.open(runtime: str, path: str) -> Model needs { Native } fails { Fai
     let dll = library(runtime)?
     let base = Ort.api_base(symbol(dll, "OrtGetApiBase")?)
     let get: u64 = 0
-    Com.read_word(mut get, base, 8u64)
+    Memory.read_word(mut get, base, 8u64)
     let api = Ort.get_api(get, ORT_API)
     if api == 0u64 { fail Failure { what: "ONNX Runtime is too old: $runtime" } }
     let env: u64 = 0
@@ -72,9 +72,15 @@ pub fn Model.open(runtime: str, path: str) -> Model needs { Native } fails { Fai
     ort_check(api, Ort.create_options(entry(api, 10u64), mut options), "onnx options")?
     // All graph optimisations, as the Python runtime does by default.
     ort_check(api, Ort.set_level(entry(api, 23u64), options, 99i32), "onnx options")?
-    let file = wide(path)
     let session: u64 = 0
-    ort_check(api, Ort.create_session(entry(api, 7u64), env, file.view_of(), options, mut session), "cannot load $path")?
+    let status = if std.os.target() is .Linux {
+        let file = cstring(path)
+        Ort.create_session_utf8(entry(api, 7u64), env, file.view_of(), options, mut session)
+    } else {
+        let file = wide(path)
+        Ort.create_session(entry(api, 7u64), env, file.view_of(), options, mut session)
+    }
+    ort_check(api, status, "cannot load $path")?
     let names: u64 = 0
     ort_check(api, Ort.allocator(entry(api, 78u64), mut names), "onnx allocator")?
     let input: u64 = 0
@@ -87,7 +93,7 @@ pub fn Model.open(runtime: str, path: str) -> Model needs { Native } fails { Fai
     Model { api, session, memory, input, output }
 }
 
-priv fn tensor_of(api: u64, value: u64) -> (Vec<f32>, Vec<u64>) needs { Com, Ort } fails { Failure } {
+priv fn tensor_of(api: u64, value: u64) -> (Vec<f32>, Vec<u64>) needs { Memory, Ort } fails { Failure } {
     let info: u64 = 0
     ort_check(api, Ort.type_and_shape(entry(api, 65u64), value, mut info), "onnx output")?
     let rank: u64 = 0
@@ -103,7 +109,7 @@ priv fn tensor_of(api: u64, value: u64) -> (Vec<f32>, Vec<u64>) needs { Com, Ort
     let at: u64 = 0
     ort_check(api, Ort.tensor_data(entry(api, 51u64), value, mut at), "onnx output")?
     let out: Vec<f32> = Vec.filled<f32>(count, 0.0)
-    Ort.copy_floats(mut out, at, count * 4)
+    Memory.copy_floats(mut out, at, count * 4)
     Ort.release(entry(api, 99u64), info)
     (out, sizes)
 }

@@ -111,8 +111,8 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     defer e.free_canvas(outgoing)?
     let lut = e.cube("$assets/night.cube")?
     defer e.free_cube(lut)?
-    let headline = coldblood.Font.load(coldblood.option(args, "--font", "C:/Windows/Fonts/arialbd.ttf"))?
-    let data = coldblood.Font.load(coldblood.option(args, "--mono", "C:/Windows/Fonts/consola.ttf"))?
+    let headline = coldblood.Font.load(coldblood.font_option(args, "--font", "arialbd.ttf")?)?
+    let data = coldblood.Font.load(coldblood.font_option(args, "--mono", "consola.ttf")?)?
     let cards = Cards {
         title: e.label(headline, "COLD ORBIT", 118, 15)?, subtitle: e.label(data, "A   F I L M   F R O M   O R B I T", 22, 2)?,
         pass: e.label(data, "FLIGHT LOG   /   029", 20, 2)?, live: e.label(data, "ISS    /    16 OCT 2011", 20, 2)?,

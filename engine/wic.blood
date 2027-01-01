@@ -11,7 +11,6 @@ extern service Com {
     @indirect fn copy_pixels(fp: u64, this: u64, rect: u64, stride: u32, size: u32, @ptr mut buffer: [u8]) -> i32
     fn co_initialize(reserved: u64, flags: u32) -> i32 = "CoInitializeEx"
     fn co_create(@ptr clsid: [u8], outer: u64, context: u32, @ptr iid: [u8], mut out: u64) -> i32 = "CoCreateInstance"
-    fn read_word(mut to: u64, from: u64, bytes: u64) = "RtlMoveMemory"
     @indirect fn create_decoder(fp: u64, this: u64, @ptr path: [u16], vendor: u64, access: u32, options: i32, mut out: u64) -> i32
     @indirect fn get_frame(fp: u64, this: u64, index: u32, mut out: u64) -> i32
     @indirect fn query(fp: u64, this: u64, @ptr iid: [u8], mut out: u64) -> i32
@@ -21,11 +20,11 @@ extern service Com {
 }
 
 /// The function at `index` of a COM object's table.
-priv fn method(object: u64, index: u64) -> u64 needs { Com } {
+priv fn method(object: u64, index: u64) -> u64 needs { Memory } {
     let table: u64 = 0
-    Com.read_word(mut table, object, 8u64)
+    Memory.read_word(mut table, object, 8u64)
     let function: u64 = 0
-    Com.read_word(mut function, table + index * 8, 8u64)
+    Memory.read_word(mut function, table + index * 8, 8u64)
     function
 }
 
@@ -36,6 +35,14 @@ priv fn checked(code: i32, what: str) fails { Failure } {
 /// Decodes a colour JPEG at 1/`reduce` of its size (1, 2, 4 or 8). `rect` is x, y, width, height in the reduced
 /// picture; all zeros takes all of it.
 pub fn large_jpeg(path: str, reduce: u32 = 1, rect: [u32; 4] = [0u32; 4]) -> Picture needs { Native } fails { Failure } {
+    if std.os.target() is .Linux {
+        fail Failure { what: "cannot read $path: large_jpeg needs the Windows Imaging Component and has no Linux version yet; shrink the picture and load it through FFmpeg" }
+    } else {
+        wic_jpeg(path, reduce, rect)?
+    }
+}
+
+priv fn wic_jpeg(path: str, reduce: u32, rect: [u32; 4]) -> Picture needs { Native } fails { Failure } {
     // CLSID_WICImagingFactory1, IID_IWICImagingFactory and IID_IWICBitmapSourceTransform.
     let clsid: [u8; 16] = [0x62u8, 0xf2u8, 0xcau8, 0xcau8, 0x70u8, 0x93u8, 0x15u8, 0x46u8, 0xa1u8, 0x3bu8, 0x9fu8, 0x55u8, 0x39u8, 0xdau8, 0x4cu8, 0x0au8]
     let factory_id: [u8; 16] = [0xa9u8, 0xc8u8, 0x5eu8, 0xecu8, 0x95u8, 0xc3u8, 0x14u8, 0x43u8, 0x9cu8, 0x77u8, 0x54u8, 0xd7u8, 0xa9u8, 0x35u8, 0xffu8, 0x70u8]

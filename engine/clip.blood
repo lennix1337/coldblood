@@ -229,7 +229,11 @@ pub fn Engine.alpha_picture(engine: Engine, path: str) -> Picture needs { std.sy
     if read.status != (std.sys.Exit.Code { code: 0u8 }) || read.truncated {
         fail Failure { what: "could not read picture $path" }
     }
-    let data = read.stdout.view_of()
+    pam_picture(read.stdout.view_of(), path)?
+}
+
+/// An RGBA picture from the PAM stream that FFmpeg writes.
+priv fn pam_picture(data: [u8], path: str) -> Picture fails { Failure } {
     let end = std.num.min(data.len(), 256u64)
     let width: u64 = 0
     let height: u64 = 0

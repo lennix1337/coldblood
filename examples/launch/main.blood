@@ -175,8 +175,8 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
     let engine = coldblood.Engine.open(coldblood.Format { width: 1920, height: 1080, fps: 30 }, coldblood.Tools.from_args(args))?
     defer engine.free_compositor()?
     let art = engine.artboard()?
-    let fonts = coldblood.option(args, "--fonts", "C:/Windows/Fonts")
-    let faces = Faces { serif: art.font("$fonts/georgia.ttf")?, bold: art.font("$fonts/seguisb.ttf")?, regular: art.font("$fonts/segoeui.ttf")?, mono: art.font("$fonts/CascadiaMono.ttf")? }
+    let fonts = coldblood.option(args, "--fonts", coldblood.font_folder())
+    let faces = Faces { serif: art.font(coldblood.font_file(fonts, "georgia.ttf")?)?, bold: art.font(coldblood.font_file(fonts, "seguisb.ttf")?)?, regular: art.font(coldblood.font_file(fonts, "segoeui.ttf")?)?, mono: art.font(coldblood.font_file(fonts, "CascadiaMono.ttf")?)? }
     let desk = furnish(coldblood.option(args, "--assets", "assets"))?
     let models = coldblood.Models.cast(mut engine, desk.cast)?
     let stage = Stage { desk, models, faces, pages: read_pages(coldblood.option(args, "--code", "examples"))?,

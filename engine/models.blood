@@ -54,7 +54,7 @@ pub fn Models.open(mut engine: Engine, paths: [str], instances: [u64], hdr: str 
 }
 
 pub fn Models.cast(mut engine: Engine, cast: Cast) -> Models needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
-    let atlas = TextureAtlas { width: engine.width, height: engine.height }
+    let atlas = TextureAtlas { width: engine.width, height: engine.height, ffmpeg: engine.ffmpeg.clone() }
     // White default material; the first texel keeps an untextured atlas non-empty.
     atlas.pixels.push_bytes([255u8; 4])
     let plain = plain_material()
