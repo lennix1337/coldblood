@@ -10,7 +10,8 @@ memory. Coldblood draws the same shot with no Python and no PyTorch, and the [fr
 
 [![Watch the 29-second film: Coldblood against the Python renderer](compare/film.jpg)](https://github.com/lennix1337/coldblood/releases/download/film/coldblood-film.mp4)
 
-Free for noncommercial use. [Commercial use needs a paid license](COMMERCIAL.md).
+Free for noncommercial use. Commercial use needs a paid license:
+[buy one from $199 a year](https://coldblood.pages.dev/?utm_source=github&utm_medium=readme#price).
 
 ## Speed
 
