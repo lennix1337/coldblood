@@ -1,0 +1,9 @@
+Package {
+    name: "app_ad"
+    version: "0.1.0"
+    entry: "app_ad.main"
+    deps: [
+        Dep { name: "coldblood", source: .Path { path: "../../engine" }, allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["@indirect"] }
+}

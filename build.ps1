@@ -33,7 +33,7 @@ $env:PATH = "$clang;$env:PATH"
 $env:BLOOD_TOOLCHAIN = 'local'
 
 $Package = (Resolve-Path $Package).Path
-if (-not $Entry) { $Entry = "$(Split-Path $Package -Leaf).main" }
+if (-not $Entry) { $Entry = "$((Split-Path $Package -Leaf) -replace '-', '_').main" }
 $name = $Entry.Split('.')[0]
 New-Item -ItemType Directory -Force "$Out\kernels" | Out-Null
 $Out = (Resolve-Path $Out).Path
