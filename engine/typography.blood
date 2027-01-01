@@ -1,0 +1,529 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Type as outlines: sharp at any size and zoom. Paragraphs of mixed runs, reveals by letter, word or line,
+/// rolling counters, a typewriter and coloured code. Left to right scripts only.
+namespace coldblood
+
+impl text.font.OutlineSink for Path {
+    // Font units go y up; the art goes y down.
+    fn move_to(mut sink: Path, x: f32, y: f32) { sink.verbs.push(.Move { p: point(x, 0.0 - y) }) }
+    fn line_to(mut sink: Path, x: f32, y: f32) { sink.verbs.push(.Line { p: point(x, 0.0 - y) }) }
+    fn quad_to(mut sink: Path, cx: f32, cy: f32, x: f32, y: f32) {
+        sink.verbs.push(.Quad { c: point(cx, 0.0 - cy), p: point(x, 0.0 - y) })
+    }
+    fn cubic_to(mut sink: Path, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        sink.verbs.push(.Cubic { c1: point(ax, 0.0 - ay), c2: point(bx, 0.0 - by), p: point(x, 0.0 - y) })
+    }
+    fn close(mut sink: Path) { sink.verbs.push(.Close) }
+}
+
+priv struct Glyph { id: text.font.GlyphId, advance: f32, outline: Path }
+
+/// One loaded font with the outlines already asked of it.
+priv struct Typeface { bytes: Vec<u8>, glyphs: std.Map<u32, Glyph>, units: f32, ascent: f32, descent: f32, cap: f32 }
+
+/// A font of a art.
+@derive(Copy)
+pub struct FontFace { priv index: u64 = 0 }
+
+priv fn font_failure(e: text.font.Error) -> Failure { Failure { what: text.font.Error.message(e) } }
+
+/// Loads a TrueType font for this art.
+pub fn Artboard.font(mut art: Artboard, path: str) -> FontFace needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let face = try { text.font.Face.from_bytes(bytes.view_of())? } catch { e => fail font_failure(e) }
+    let metrics = face.metrics()
+    let units = metrics.units_per_em.to_f32()
+    let ascent = metrics.ascent.to_f32() / units
+    let descent = std.f32.abs(metrics.descent.to_f32()) / units
+    art.faces.push(Typeface { bytes, glyphs: std.Map.new<u32, Glyph>(), units, ascent, descent, cap: 0.7 })
+    let made = FontFace { index: art.faces.len() - 1 }
+    art.load_glyph(made, std.text.Char(72u32))?
+    let top: f32 = 0.0
+    if art.faces[made.index].glyphs.get_view('H') is .Some(g) {
+        for verb in g.outline.verbs {
+            match verb {
+                .Move { p } => top = std.f32.max(top, 0.0 - p.y),
+                .Line { p } => top = std.f32.max(top, 0.0 - p.y),
+                _ => {}
+            }
+        }
+    }
+    if top > 0.0 { art.faces[made.index].cap = top / units }
+    made
+}
+
+/// Reads the outline of one character once. A character the font lacks gets its missing-glyph box.
+priv fn Artboard.load_glyph(mut art: Artboard, face: FontFace, c: std.text.Char) fails { Failure } {
+    let key: u32 = c
+    if art.faces[face.index].glyphs.get_view(key) is .Some(_) { return }
+    let outline = Path.new()
+    let parsed = try { text.font.Face.from_bytes(art.faces[face.index].bytes.view_of())? } catch { e => fail font_failure(e) }
+    let id = parsed.glyph_id(c) ?? text.font.GlyphId.NOTDEF
+    let scratch = text.font.Scratch.new()
+    try { parsed.outline_into(id, mut scratch, mut outline)? } catch { e => fail font_failure(e) }
+    let advance = parsed.advance_width(id).to_f32()
+    art.faces[face.index].glyphs.insert(key, Glyph { id, advance, outline })
+}
+
+/// How a run of text looks.
+@derive(Copy)
+pub struct TextStyle {
+    pub face: FontFace = FontFace {},
+    /// Height of the em square, in art pixels.
+    pub size: f32 = 48.0,
+    pub paint: Paint = Paint {},
+    /// Extra space after each character, in ems.
+    pub tracking: f32 = 0.0,
+}
+
+pub fn style(face: FontFace, size: f32, tone: Color, tracking: f32 = 0.0) -> TextStyle {
+    TextStyle { face, size, paint: solid(tone), tracking }
+}
+pub fn TextStyle.sized(s: TextStyle, size: f32) -> TextStyle {
+    let out = s
+    out.size = size
+    out
+}
+pub fn TextStyle.toned(s: TextStyle, tone: Color) -> TextStyle {
+    let out = s
+    out.paint = solid(tone)
+    out
+}
+pub fn TextStyle.painted(s: TextStyle, paint: Paint) -> TextStyle {
+    let out = s
+    out.paint = paint
+    out
+}
+
+/// A run of one style inside a paragraph. With an `icon`, the run is a picture (an emoji, a logo) of the text's height.
+pub struct Run { pub text: str, pub style: TextStyle, pub icon: Option<Image> = .None }
+
+pub fn run(text: str, style: TextStyle) -> Run { Run { text: text.clone(), style } }
+pub fn icon_run(image: Image, style: TextStyle) -> Run { Run { text: "￼", style, icon: .Some(image) } }
+
+@derive(Copy)
+pub enum Align { Left, Center, Right }
+
+@derive(Copy)
+priv struct Placed { x: f32, advance: f32, key: u32, run: u64, word: u64, line: u64, space: bool }
+
+@derive(Copy)
+priv struct LineBox { top: f32, baseline: f32, height: f32, width: f32, left: f32 }
+
+/// Text set in lines, ready to draw at any position.
+pub struct Block {
+    priv glyphs: Vec<Placed>,
+    priv styles: Vec<TextStyle>,
+    priv icons: Vec<Option<Image>>,
+    priv lines: Vec<LineBox>,
+    pub width: f32,
+    pub height: f32,
+    pub words: u64,
+}
+
+pub fn Block.line_count(block: Block) -> u64 { block.lines.len() }
+pub fn Block.letters(block: Block) -> u64 { block.glyphs.len() }
+
+/// Sets `runs` in lines no wider than `wrap` (0 = only at `\n`). `leading` is the line height in ems.
+pub fn Artboard.set(mut art: Artboard, runs: [Run], wrap: f32 = 0.0, align: Align = .Left, leading: f32 = 1.2) -> Block fails { Failure } {
+    let glyphs: Vec<Placed> = []
+    let styles: Vec<TextStyle> = []
+    let icons: Vec<Option<Image>> = []
+    for r in 0u64..runs.len() {
+        styles.push(runs[r].style)
+        icons.push(runs[r].icon)
+        let face = runs[r].style.face
+        for c in runs[r].text.chars() {
+            if c != '\n' && runs[r].icon is .None { art.load_glyph(face, c)? }
+        }
+    }
+    let x: f32 = 0.0
+    let line = 0u64
+    let word = 0u64
+    let word_start = 0u64
+    let in_word = false
+    let previous: Option<text.font.GlyphId> = .None
+    for r in 0u64..runs.len() {
+        let s = styles[r]
+        let typeface = art.faces[s.face.index]
+        let scale = s.size / typeface.units
+        let parsed = try { text.font.Face.from_bytes(typeface.bytes.view_of())? } catch { e => fail font_failure(e) }
+        for c in runs[r].text.chars() {
+            if c == '\n' {
+                if in_word { word += 1; in_word = false }
+                line += 1
+                x = 0.0
+                previous = .None
+                word_start = glyphs.len()
+                continue
+            }
+            let key: u32 = c
+            let space = c == ' '
+            let advance: f32 = 0.0
+            if icons[r] is .Some(image) {
+                advance = s.size * image.width.to_f32() / std.num.max(image.height, 1u64).to_f32()
+                previous = .None
+            } else if typeface.glyphs.get_view(key) is .Some(g) {
+                if previous is .Some(left) { x += parsed.kern_advance(left, g.id).to_f32() * scale }
+                advance = g.advance * scale
+                previous = .Some(g.id)
+            }
+            if space {
+                if in_word { word += 1; in_word = false }
+            } else if !in_word {
+                in_word = true
+                word_start = glyphs.len()
+            }
+            // A word that crosses the margin moves to the next line, whole.
+            if wrap > 0.0 && !space && x + advance > wrap && word_start < glyphs.len() + 1 {
+                let from = if word_start < glyphs.len() { glyphs[word_start].x } else { x }
+                if from > 0.0 {
+                    line += 1
+                    for i in word_start..glyphs.len() {
+                        let g = glyphs[i]
+                        glyphs[i] = Placed { x: g.x - from, advance: g.advance, key: g.key, run: g.run, word: g.word, line, space: g.space }
+                    }
+                    x -= from
+                }
+            }
+            glyphs.push(Placed { x, advance, key, run: r, word, line, space })
+            x += advance + s.tracking * s.size
+        }
+    }
+    let words = if in_word { word + 1 } else { word }
+    let count = line + 1
+    let lines: Vec<LineBox> = []
+    let top: f32 = 0.0
+    let widest: f32 = 0.0
+    for l in 0u64..count {
+        let size: f32 = 0.0
+        let ascent: f32 = 0.0
+        let descent: f32 = 0.0
+        let width: f32 = 0.0
+        for g in glyphs {
+            if g.line != l { continue }
+            let s = styles[g.run]
+            let typeface = art.faces[s.face.index]
+            if s.size >= size {
+                size = s.size
+                ascent = typeface.ascent * s.size
+                descent = typeface.descent * s.size
+            }
+            if !g.space { width = std.f32.max(width, g.x + g.advance) }
+        }
+        if size == 0.0 && styles.len() > 0 {
+            size = styles[0].size
+            ascent = art.faces[styles[0].face.index].ascent * size
+            descent = art.faces[styles[0].face.index].descent * size
+        }
+        let height = size * leading
+        // The glyph box sits in the middle of the line box.
+        lines.push(LineBox { top, baseline: top + (height - ascent - descent) * 0.5 + ascent, height, width, left: 0.0 })
+        top += height
+        widest = std.f32.max(widest, width)
+    }
+    let column = if wrap > 0.0 { wrap } else { widest }
+    for l in 0u64..lines.len() {
+        let box = lines[l]
+        let left = match align { .Left => 0.0, .Center => (column - box.width) * 0.5, .Right => column - box.width }
+        lines[l] = LineBox { top: box.top, baseline: box.baseline, height: box.height, width: box.width, left }
+    }
+    Block { glyphs, styles, icons, lines, width: widest, height: top, words }
+}
+
+// --- drawing ---
+
+priv fn Artboard.outline_of(art: Artboard, block: Block, g: Placed, x: f32, y: f32, mut into: Path) {
+    let s = block.styles[g.run]
+    let line = block.lines[g.line]
+    let typeface = art.faces[s.face.index]
+    let scale = s.size / typeface.units
+    if typeface.glyphs.get_view(g.key) is .Some(glyph) {
+        into.append(glyph.outline, Affine { a: scale, d: scale, e: x + line.left + g.x, f: y + line.baseline })
+    }
+}
+
+priv fn Artboard.picture_of(mut art: Artboard, block: Block, g: Placed, x: f32, y: f32) {
+    let s = block.styles[g.run]
+    let line = block.lines[g.line]
+    if block.icons[g.run] is .Some(image) {
+        let area = rect(x + line.left + g.x, y + line.baseline - s.size * 0.82, g.advance, s.size)
+        let path = Path.new()
+        path.rectangle(area)
+        art.fill(path, Paint.picture(image, area))
+    }
+}
+
+/// Draws a block with its top-left corner at x, y (its lines aligned within the wrap width).
+pub fn Artboard.text(mut art: Artboard, block: Block, x: f32, y: f32) {
+    // Each stretch of one run on one line is one shape.
+    let path = Path.new()
+    let i = 0u64
+    while i < block.glyphs.len() {
+        let g = block.glyphs[i]
+        if block.icons[g.run] is .Some(_) {
+            art.picture_of(block, g, x, y)
+            i += 1
+            continue
+        }
+        path.clear()
+        while i < block.glyphs.len() && block.glyphs[i].run == g.run && block.glyphs[i].line == g.line {
+            art.outline_of(block, block.glyphs[i], x, y, mut path)
+            i += 1
+        }
+        art.fill(path, block.styles[g.run].paint)
+    }
+}
+
+/// One line of text of one style at x (its left, centre or right by `align`) and baseline y.
+pub fn Artboard.label(mut art: Artboard, value: str, x: f32, y: f32, style: TextStyle, align: Align = .Left) -> f32 fails { Failure } {
+    let runs: Vec<Run> = [run(value, style)]
+    let block = art.set(runs.view_of())?
+    let left = match align { .Left => x, .Center => x - block.width * 0.5, .Right => x - block.width }
+    let baseline = if block.lines.len() > 0 { block.lines[0].baseline } else { 0.0 }
+    art.text(block, left, y - baseline)
+    block.width
+}
+
+/// The y of the baseline that centres capitals of this style on `middle`.
+pub fn Artboard.middle(art: Artboard, style: TextStyle, middle: f32) -> f32 {
+    middle + art.faces[style.face.index].cap * style.size * 0.5
+}
+
+pub fn Artboard.measure(mut art: Artboard, value: str, style: TextStyle) -> f32 fails { Failure } {
+    let runs: Vec<Run> = [run(value, style)]
+    art.set(runs.view_of())?.width
+}
+
+/// The largest size at which `value` fits in one line of `width`, up to the style's size.
+pub fn Artboard.fit(mut art: Artboard, value: str, style: TextStyle, width: f32) -> TextStyle fails { Failure } {
+    let wide = art.measure(value, style)?
+    if wide <= width || wide <= 0.0 { style } else { style.sized(style.size * width / wide) }
+}
+
+@derive(Copy)
+pub enum Unit { Letter, Word, Line }
+@derive(Copy)
+pub enum Entrance { Fade, Rise, Mask, Pop, Blur }
+
+/// A staggered entrance: unit `i` starts `stagger * i` seconds after `at` and takes `length` seconds.
+@derive(Copy)
+pub struct Reveal {
+    pub unit: Unit = .Word,
+    pub entrance: Entrance = .Rise,
+    pub at: f32 = 0.0,
+    pub stagger: f32 = 0.06,
+    pub length: f32 = 0.5,
+}
+
+/// Seconds after `at` when the last unit of the block has arrived.
+pub fn Reveal.done(reveal: Reveal, block: Block) -> f32 {
+    let n = match reveal.unit { .Letter => block.glyphs.len(), .Word => block.words, .Line => block.lines.len() }
+    reveal.at + reveal.length + reveal.stagger * std.num.max(n, 1u64).to_f32()
+}
+
+/// Draws a block that arrives piece by piece; `t` is the film time in seconds.
+pub fn Artboard.reveal(mut art: Artboard, block: Block, x: f32, y: f32, reveal: Reveal, t: f32) {
+    let path = Path.new()
+    let i = 0u64
+    let index = 0u64
+    while i < block.glyphs.len() {
+        let g = block.glyphs[i]
+        let first = i
+        i += 1
+        if g.space { continue }
+        while i < block.glyphs.len() {
+            let n = block.glyphs[i]
+            let same = match reveal.unit {
+                .Letter => false,
+                .Word => !n.space && n.word == g.word && n.run == g.run && n.line == g.line,
+                .Line => n.line == g.line && n.run == g.run,
+            }
+            if !same { break }
+            i += 1
+        }
+        let order = match reveal.unit { .Letter => index, .Word => g.word, .Line => g.line }
+        index += 1
+        let u = std.f32.clamp((t - reveal.at - reveal.stagger * order.to_f32()) / std.f32.max(reveal.length, 0.001), 0.0, 1.0)
+        if u <= 0.0 { continue }
+        let s = block.styles[g.run]
+        let line = block.lines[g.line]
+        let last = block.glyphs[i - 1]
+        let cx = x + line.left + (g.x + last.x + last.advance) * 0.5
+        let cy = y + line.baseline - s.size * 0.33
+        let out = Ease.OutQuint.at(u)
+        art.save()
+        let dy: f32 = 0.0
+        let sigma: f32 = 0.0
+        match reveal.entrance {
+            .Fade => art.fade(Ease.InOutSine.at(u)),
+            .Rise => {
+                art.fade(Ease.OutCubic.at(u))
+                dy = (1.0 - out) * s.size * 0.55
+            }
+            .Mask => {
+                let hold = Path.new()
+                hold.rectangle(rect(x + line.left - s.size, y + line.top - line.height * 0.04, line.width + 2.0 * s.size, line.height * 1.08))
+                art.push_clip(hold)
+                dy = (1.0 - out) * line.height * 1.1
+            }
+            .Pop => {
+                art.fade(Ease.OutCubic.at(std.f32.min(u * 2.0, 1.0)))
+                art.around(point(cx, cy), 0.35 + 0.65 * Ease.OutBack.at(u))
+            }
+            .Blur => {
+                art.fade(Ease.OutCubic.at(u))
+                sigma = (1.0 - out) * s.size * 0.22
+                art.around(point(cx, cy), 1.0 + 0.18 * (1.0 - out))
+            }
+        }
+        if block.icons[g.run] is .Some(_) {
+            art.picture_of(block, g, x, y + dy)
+        } else {
+            path.clear()
+            for k in first..i { art.outline_of(block, block.glyphs[k], x, y + dy, mut path) }
+            if sigma > 0.0 { art.soft(path, s.paint, sigma, s.size * 0.1) } else { art.fill(path, s.paint) }
+        }
+        if reveal.entrance is .Mask { art.pop_clip() }
+        art.restore()
+    }
+}
+
+/// Types the block out, `shown` characters so far, with a caret after the last one. `blink` is the film time:
+/// the caret blinks once the text is all there.
+pub fn Artboard.typewriter(mut art: Artboard, block: Block, x: f32, y: f32, shown: u64, blink: f32) {
+    let n = std.num.min(shown, block.glyphs.len())
+    let path = Path.new()
+    for i in 0u64..n {
+        let g = block.glyphs[i]
+        if g.space { continue }
+        if block.icons[g.run] is .Some(_) { art.picture_of(block, g, x, y); continue }
+        path.clear()
+        art.outline_of(block, g, x, y, mut path)
+        art.fill(path, block.styles[g.run].paint)
+    }
+    if block.styles.len() == 0 || block.lines.len() == 0 { return }
+    if n == block.glyphs.len() && std.f32.rem_euclid(blink, 1.0) > 0.55 { return }
+    let (line, cx, size, paint) = if n == 0 {
+        (block.lines[0], x + block.lines[0].left, block.styles[0].size, block.styles[0].paint)
+    } else {
+        let g = block.glyphs[n - 1]
+        (block.lines[g.line], x + block.lines[g.line].left + g.x + g.advance, block.styles[g.run].size, block.styles[g.run].paint)
+    }
+    let caret = Path.new()
+    caret.rounded(rect(cx + size * 0.05, y + line.baseline - size * 0.78, std.f32.max(size * 0.07, 2.0), size * 0.98), size * 0.035)
+    art.fill(caret, paint)
+}
+
+// --- counters ---
+
+/// A number whose digits roll like an odometer. `value` may be between two numbers: animate it and the digits turn.
+pub fn Artboard.counter(mut art: Artboard, value: f64, x: f32, y: f32, style: TextStyle, align: Align = .Left,
+    prefix: str = "", suffix: str = "", decimals: u64 = 0, thousands: str = ",") -> f32 fails { Failure } {
+    let scale: f64 = std.f64.pow(10.0, decimals.to_f64())
+    let whole = std.f64.max(value, 0.0) * scale
+    let digit: f32 = 0.0
+    let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    for n in names { digit = std.f32.max(digit, art.measure(n, style)?) }
+    let columns = decimals + 1
+    let limit = 10.0 * scale
+    while columns < 15 && whole + 0.5 >= limit { limit *= 10.0; columns += 1 }
+    let point_mark = if thousands == "." { "," } else { "." }
+    let comma = art.measure(thousands, style)?
+    let dot = art.measure(point_mark, style)?
+    let groups = if thousands.len > 0 && columns > decimals { (columns - decimals - 1) / 3 } else { 0u64 }
+    let before = art.measure(prefix, style)?
+    let after = art.measure(suffix, style)?
+    let total = before + after + digit * columns.to_f32() + comma * groups.to_f32() + if decimals > 0 { dot } else { 0.0 }
+    let left = match align { .Left => x, .Center => x - total * 0.5, .Right => x - total }
+    let at = left
+    if prefix.len > 0 { at += art.label(prefix, at, y, style)? }
+    let window = Path.new()
+    window.rectangle(rect(left - style.size, y - style.size * 0.86, total + 2.0 * style.size, style.size * 1.08))
+    art.push_clip(window)
+    let line = style.size * 1.08
+    for c in 0u64..columns {
+        let k = columns - 1 - c
+        let unit: f64 = std.f64.pow(10.0, k.to_f64())
+        // The last column turns with the value; each other turns only while the one below passes from 9 to 0.
+        let turn = if k == 0 {
+            std.f64.rem_euclid(whole, 10.0)
+        } else {
+            let below = std.f64.rem_euclid(whole, unit)
+            std.f64.rem_euclid(std.f64.floor(whole / unit), 10.0) + std.f64.clamp(below - (unit - 1.0), 0.0, 1.0)
+        }
+        let low = std.f64.floor(turn)
+        let part = (turn - low).to_f32()
+        let d = low.to_u64() % 10
+        let _ = art.label(names[d], at + digit * 0.5, y - part * line, style, .Center)?
+        if part > 0.0 { let _ = art.label(names[(d + 1) % 10], at + digit * 0.5, y + (1.0 - part) * line, style, .Center)? }
+        at += digit
+        if k == decimals && decimals > 0 { at += art.label(point_mark, at, y, style)? }
+        if thousands.len > 0 && k > decimals && (k - decimals) % 3 == 0 { at += art.label(thousands, at, y, style)? }
+    }
+    art.pop_clip()
+    if suffix.len > 0 { let _ = art.label(suffix, at, y, style)? }
+    total
+}
+
+// --- code ---
+
+/// Colours of highlighted code.
+@derive(Copy)
+pub struct CodeColors {
+    pub plain: Color = Color { r: 0.86, g: 0.88, b: 0.93 },
+    pub keyword: Color = Color { r: 0.78, g: 0.57, b: 0.92 },
+    pub text: Color = Color { r: 0.76, g: 0.91, b: 0.55 },
+    pub number: Color = Color { r: 0.97, g: 0.55, b: 0.42 },
+    pub call: Color = Color { r: 0.51, g: 0.67, b: 1.0 },
+    pub comment: Color = Color { r: 0.42, g: 0.47, b: 0.58 },
+    pub mark: Color = Color { r: 0.54, g: 0.87, b: 1.0 },
+}
+
+priv fn keyword(word: str) -> bool {
+    match word {
+        "fn" | "let" | "if" | "else" | "for" | "while" | "loop" | "return" | "match" | "struct" | "enum" | "pub" | "use" |
+        "const" | "var" | "function" | "class" | "import" | "from" | "export" | "default" | "new" | "async" | "await" | "def" |
+        "in" | "of" | "true" | "false" | "null" | "type" | "interface" | "impl" | "mut" | "self" | "this" | "break" | "continue" => true,
+        _ => false,
+    }
+}
+
+priv fn word_char(c: std.text.Char) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// The runs of one piece of source code, coloured by a small tokenizer for C-like languages and scripts.
+pub fn code_runs(source: str, style: TextStyle, colors: CodeColors = CodeColors {}) -> Vec<Run> {
+    let chars: Vec<std.text.Char> = []
+    for c in source.chars() { chars.push(c) }
+    let out: Vec<Run> = []
+    let n = chars.len()
+    let i = 0u64
+    while i < n {
+        let c = chars[i]
+        let start = i
+        let tone = colors.plain
+        if c == '#' || (c == '/' && i + 1 < n && chars[i + 1] == '/') {
+            while i < n && chars[i] != '\n' { i += 1 }
+            tone = colors.comment
+        } else if c == '"' || c == '\'' || c == '`' {
+            i += 1
+            while i < n && chars[i] != c && chars[i] != '\n' { i += if chars[i] == '\\' { 2u64 } else { 1u64 } }
+            if i < n { i += 1 }
+            tone = colors.text
+        } else if word_char(c) {
+            while i < n && (word_char(chars[i]) || (chars[i] == '.' && c >= '0' && c <= '9')) { i += 1 }
+        } else {
+            i += 1
+            if c != ' ' && c != '\n' { tone = colors.mark }
+        }
+        let word: str = ""
+        for k in start..std.num.min(i, n) { std.text.push_char(mut word, chars[k]) }
+        if word_char(c) {
+            if c >= '0' && c <= '9' { tone = colors.number } else if keyword(word.clone()) { tone = colors.keyword } else if i < n && chars[i] == '(' { tone = colors.call }
+        }
+        out.push(Run { text: word, style: style.toned(tone) })
+    }
+    out
+}
