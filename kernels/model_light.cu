@@ -2,7 +2,7 @@
 // Surfaces and lights of the path tracer: layered GGX, glass, and one sample of each kind of light per hit.
 namespace film {
 struct Surface {
-    v3 shine, base, n, ng, glow, f0, thin, absorb;
+    v3 shine, base, n, ng, glow, f0, thin, absorb, lift;
     float metal, rough, coat, coat_rough, glass, ior, dispersion, emit;
     bool thick, back;
 };
@@ -78,6 +78,17 @@ __device__ __noinline__ Surface surface(const Params& p, const Hit& hit, v3 pos,
     float u, v;
     corner_uv(p,hit.face,hit.u,hit.v,mat,u,v);
     n = dot(n,n)>1e-9f ? unit(turn_back(r,n)) : s.ng;
+    // From the flat triangle up to the round surface its corners describe (Hanika 2021). Rays leave from there, so the
+    // edge of the light runs smoothly over a coarse mesh.
+    v3 e1 = mk(e4.x,e4.y,e4.z), e2 = mk(g4.x,g4.y,g4.z), local = e1*hit.u+e2*hit.v;
+    v3 corner[3] = {load3(a),load3(b),load3(c)}, apart[3] = {local,local-e1,local-e2};
+    float shares[3] = {w,hit.u,hit.v}, turned_over = s.back ? -1.0f : 1.0f;
+    v3 lift = splat3(0);
+    for (int i=0; i<3; ++i) {
+        float size = dot(corner[i],corner[i]);
+        if (size>1e-9f) lift = lift-corner[i]*(shares[i]*fminf(0,dot(apart[i],corner[i])*turned_over)*turned_over/size);
+    }
+    s.lift = turn_back(r,lift)*(1/(r[0]*r[0]+r[1]*r[1]+r[2]*r[2]));
     if (mat[26]>0 && dot(along,along)>1e-9f) {
         float4 t = texture_at(p,mat+24,u,v);
         v3 x = turn_back(r,along);
@@ -121,6 +132,9 @@ __device__ __noinline__ Surface surface(const Params& p, const Hit& hit, v3 pos,
     }
     return s;
 }
+
+// On a mesh that stands for a round surface, the round one decides which side a direction is on.
+__device__ inline bool above(const Surface& s, v3 l) { return dot(s.ng,l)>0 || (dot(s.n,l)>0 && dot(s.lift,s.lift)>0); }
 
 // Directional energy of GGX for a mirror of reflectance f0*x+y, from a table made at start-up.
 __device__ inline float2 energy(const Params& p, float cosine, float rough) {
@@ -178,7 +192,7 @@ const float sharp_rough = 0.3f;
 // Reflectance times cosine, and the density with which scatter() picks `l`.
 __device__ __noinline__ v3 evaluate(const Surface& s, const Layers& k, v3 view, v3 l, float& pdf, bool crossed = false) {
     float nv = fmaxf(dot(s.n,view),0.001f), nl = dot(s.n,l);
-    bool over = dot(s.ng,l)>0;
+    bool over = above(s,l);
     float diffuse_share = 1-k.pick_coat-k.pick_spec;
     pdf = 0;
     if (!over) {
@@ -362,7 +376,9 @@ __device__ inline v3 off(v3 pos, v3 ng) {
     float far = fmaxf(fabsf(pos.x),fmaxf(fabsf(pos.y),fabsf(pos.z)));
     return pos+ng*(1e-5f+4e-7f*far);
 }
-__device__ inline v3 side(const Surface& s, v3 pos, v3 l) { return off(pos,dot(s.ng,l)>0 ? s.ng : s.ng*(-1)); }
+__device__ inline v3 side(const Surface& s, v3 pos, v3 l) {
+    return above(s,l) ? off(pos+s.lift,s.ng) : off(pos,s.ng*(-1));
+}
 
 // What of `f` gets through to the light. Chance never finds light behind solid glass, so there `share` does not count.
 __device__ inline v3 lit(const Params& p, const Surface& s, const Layers& k, v3 f, v3 pos, v3 view, v3 l, float far, float share, float time, u32& seed) {

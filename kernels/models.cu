@@ -397,6 +397,10 @@ extern "C" __global__ void model_motes(const film::Params* params) {
     v3 at = mk(r[0]+(t*(r[3]-0.35f)*0.022f+0.010f*sinf(t*0.7f+r[4]*40))/p.motes[3],r[1]+(-t*(0.004f+0.010f*r[4])+0.008f*sinf(t*0.5f+r[3]*40))/p.motes[4],
         r[2]+(t*(r[5]-0.5f)*0.022f)/p.motes[5]);
     at = load3(p.motes)+mk((at.x-floorf(at.x))*p.motes[3],(at.y-floorf(at.y))*p.motes[4],(at.z-floorf(at.z))*p.motes[5]);
+    // Slow eddies that neighbours share, each flake following them as its weight lets it.
+    float free = 0.4f+0.9f*r[5];
+    at = at+mk(sinf(at.y*7.1f+at.z*4.3f+t*0.53f)+0.5f*sinf(at.z*17-t*0.91f),0.7f*sinf(at.x*6.3f-at.z*5.1f+t*0.47f)+0.4f*sinf(at.x*19+t*1.07f),
+        sinf(at.x*5.7f+at.y*6.9f-t*0.39f)+0.5f*sinf(at.y*15+t*0.83f))*(0.035f*free);
     const Camera& c = p.land.cam;
     v3 to = at-load3(c.eye);
     float z = dot(to,load3(c.forward)), distance = length(to);

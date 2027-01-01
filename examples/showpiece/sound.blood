@@ -100,9 +100,9 @@ fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoEr
         for i in 0u64..count { sent[i] = hall[i] * 0.5 + close[i] * 0.8 }
         let wet = coldblood.convolve(sent, soft)
         for i in 0u64..count { wet[i] = (wet[i] + close[i] * 0.8 + hall[i] * 0.8) * 0.5 }
-        // The two seconds that the close shots skip, joined in the quiet between two ticks.
+        // The time that the close shots skip, joined in the quiet between two ticks.
         let from = (11.2f64 * 48000.0).to_u64()
-        let gap = 2 * RATE
+        let gap = (3.8f64 * 48000.0).to_u64()
         let out = Vec.with_capacity<f32>(count - gap)
         for i in 0u64..(count - gap) {
             let k = coldblood.smoother((i.to_f64() - from.to_f64()) / 1920.0).to_f32()
