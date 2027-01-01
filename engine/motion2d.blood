@@ -135,17 +135,19 @@ pub struct Track { times: Vec<f32>, values: Vec<f32>, eases: Vec<Ease> }
 
 pub fn Track.new(first: f32) -> Track { Track { times: [0.0], values: [first], eases: [.Linear] } }
 
-/// Adds a key. Keys are given in time order.
+/// Adds a key. Keys go in time order: an earlier time counts as the time of the last key.
 pub fn Track.key(mut track: Track, time: f32, value: f32, ease: Ease = .InOutCubic) {
-    track.times.push(time)
+    track.times.push(std.f32.max(time, track.times[track.times.len() - 1]))
     track.values.push(value)
     track.eases.push(ease)
 }
 
-/// Holds the value until `start`, then moves it to `value` over `length` seconds.
+/// Holds the value until `start`, then moves it to `value` over `length` seconds. A move asked for before
+/// the last one ends waits for it, so the value never jumps.
 pub fn Track.move_to(mut track: Track, start: f32, length: f32, value: f32, ease: Ease = .InOutCubic) {
-    track.key(start, track.values[track.values.len() - 1], .Linear)
-    track.key(start + length, value, ease)
+    let from = std.f32.max(start, track.times[track.times.len() - 1])
+    track.key(from, track.values[track.values.len() - 1], .Linear)
+    track.key(from + length, value, ease)
 }
 
 pub fn Track.at(track: Track, t: f32) -> f32 {

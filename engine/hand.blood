@@ -45,7 +45,7 @@ pub fn wobbly(path: Path, seed: u32, amount: f32 = 2.0, step: f32 = 40.0) -> Pat
             let parts = std.num.max(std.f32.ceil(l / piece).to_u64(), 1u64)
             for j in (if started { 1u64 } else { 0u64 })..=parts {
                 let f = j.to_f32() / parts.to_f32()
-                let shift = wave((walked + l * f) / step, s) * amount
+                let shift = wave((walked + l * f) / std.f32.max(step, 0.001), s) * amount
                 let p = a.mix(b, f).add(normal.scale(shift))
                 if started { out.line_to(p.x, p.y) } else { out.move_to(p.x, p.y); started = true }
             }
@@ -57,12 +57,11 @@ pub fn wobbly(path: Path, seed: u32, amount: f32 = 2.0, step: f32 = 40.0) -> Pat
 
 /// A pencil or chalk outline: two passes that do not quite agree, drawn up to `progress`.
 pub fn Artboard.doodle(mut art: Artboard, path: Path, paint: Paint, width: f32, progress: f32 = 1.0, seed: u32 = 1u32) {
-    if progress <= 0.0 { return }
+    if progress <= 0.0 || width <= 0.0 { return }
     art.stroke(wobbly(path, seed, width * 0.45, width * 9.0), paint, Stroke { width, to: progress })
-    let faint = paint
     art.save()
     art.fade(0.55)
-    art.stroke(wobbly(path, seed.wrapping_add(977u32), width * 0.8, width * 13.0), faint, Stroke { width: width * 0.6, to: progress })
+    art.stroke(wobbly(path, seed.wrapping_add(977u32), width * 0.8, width * 13.0), paint, Stroke { width: width * 0.6, to: progress })
     art.restore()
 }
 
@@ -169,7 +168,7 @@ priv fn letter(c: u32) -> (f32, str) {
         55u32 => (16.0, "M2 -22 L14 -22 L6 0"),
         56u32 => (17.0, "M8 -12 C5 -12 3 -14 3 -17 C3 -20 5 -22 8 -22 C11 -22 13 -20 13 -17 C13 -14 11 -12 8 -12 C4 -12 2 -9 2 -6 C2 -2 5 0 8 0 C11 0 14 -2 14 -6 C14 -9 12 -12 8 -12"),
         57u32 => (17.0, "M13 -14 C12 -11 10 -9 7 -9 C4 -9 2 -12 2 -15 C2 -19 5 -22 8 -22 C11 -22 13 -19 13 -14 C13 -7 9 -1 4 0"),
-        32u32 => (10.0, ""),
+        32u32 | 160u32 | 8239u32 => (10.0, ""),
         46u32 => (7.0, "M3 -1 L3 0"),
         44u32 => (7.0, "M4 -1 L2 4"),
         58u32 => (7.0, "M3 -12 L3 -11 M3 -1 L3 0"),
@@ -182,9 +181,38 @@ priv fn letter(c: u32) -> (f32, str) {
         40u32 => (9.0, "M7 -23 C3 -17 2 -12 2 -9 C2 -5 3 0 7 6"),
         41u32 => (10.0, "M2 -23 C6 -17 7 -12 7 -9 C7 -5 6 0 2 6"),
         47u32 => (13.0, "M2 3 L11 -23"),
-        39u32 | 8217u32 => (6.0, "M3 -23 L3 -17"),
+        39u32 | 8216u32 | 8217u32 => (6.0, "M3 -23 L3 -17"),
         34u32 | 8220u32 | 8221u32 => (11.0, "M3 -23 L3 -17 M8 -23 L8 -17"),
-        42u32 => (14.0, "M7 -20 L7 -10 M3 -18 L11 -12 M11 -18 L3 -12"),
+        42u32 | 8727u32 => (14.0, "M7 -20 L7 -10 M3 -18 L11 -12 M11 -18 L3 -12"),
+        91u32 => (9.0, "M7 -23 L3 -23 L3 5 L7 5"),
+        93u32 => (9.0, "M2 -23 L6 -23 L6 5 L2 5"),
+        123u32 => (11.0, "M9 -23 C6 -23 5 -21 5 -18 L5 -13 C5 -11 4 -9 2 -9 C4 -9 5 -7 5 -5 L5 1 C5 4 6 5 9 5"),
+        125u32 => (11.0, "M2 -23 C5 -23 6 -21 6 -18 L6 -13 C6 -11 7 -9 9 -9 C7 -9 6 -7 6 -5 L6 1 C6 4 5 5 2 5"),
+        124u32 | 8739u32 => (7.0, "M3 -23 L3 5"),
+        8214u32 | 8741u32 => (11.0, "M3 -23 L3 5 M8 -23 L8 5"),
+        10216u32 => (10.0, "M7 -23 L2 -9 L7 5"),
+        10217u32 => (10.0, "M2 -23 L7 -9 L2 5"),
+        8242u32 => (7.0, "M5 -23 L3 -16"),
+        8243u32 => (12.0, "M5 -23 L3 -16 M10 -23 L8 -16"),
+        8230u32 => (21.0, "M3 -1 L3 0 M10 -1 L10 0 M17 -1 L17 0"),
+        8943u32 => (21.0, "M3 -10 L3 -9 M10 -10 L10 -9 M17 -10 L17 -9"),
+        8211u32 => (17.0, "M2 -9 L14 -9"),
+        8212u32 => (24.0, "M2 -9 L21 -9"),
+        186u32 => (11.0, "M5 -22 C2 -22 2 -14 5 -14 C8 -14 8 -22 5 -22 M2 -10 L8 -10"),
+        170u32 => (13.0, "M8 -21 C7 -22 5 -22 4 -21 C2 -19 2 -15 5 -15 C6 -15 8 -16 8 -18 M8 -22 L8 -17 C8 -15 9 -15 10 -15 M2 -10 L9 -10"),
+        8218u32 => (7.0, "M4 -1 L2 4"),
+        8222u32 => (12.0, "M4 -1 L2 4 M9 -1 L7 4"),
+        171u32 => (15.0, "M7 -13 L3 -8 L7 -3 M12 -13 L8 -8 L12 -3"),
+        187u32 => (15.0, "M3 -13 L7 -8 L3 -3 M8 -13 L12 -8 L8 -3"),
+        161u32 => (8.0, "M3 -15 L3 -14 M3 -9 L3 6"),
+        191u32 => (14.0, "M7 -15 L7 -14 M7 -10 C7 -5 2 -4 2 1 C2 4 4 6 7 6 C9 6 11 5 12 2"),
+        8364u32 => (19.0, "M16 -19 C14 -21 13 -22 11 -22 C7 -22 4 -17 4 -11 C4 -5 7 0 11 0 C13 0 15 -1 16 -3 M1 -14 L12 -14 M1 -9 L11 -9"),
+        38u32 => (19.0, "M16 0 L6 -14 C3 -18 4 -22 8 -22 C11 -22 12 -19 11 -17 C9 -13 2 -11 2 -6 C2 -2 5 0 8 0 C12 0 14 -4 15 -9"),
+        64u32 => (24.0, "M15 -13 C14 -15 12 -15 11 -15 C8 -15 7 -12 7 -9 C7 -6 9 -5 10 -5 C13 -5 15 -8 15 -12 L15 -15 L15 -8 C15 -5 17 -5 18 -6 C20 -7 21 -10 21 -12 C21 -18 17 -22 12 -22 C6 -22 2 -17 2 -10 C2 -3 6 2 12 2 C15 2 17 1 19 0"),
+        92u32 => (13.0, "M2 -23 L11 3"),
+        94u32 => (14.0, "M2 -16 L7 -23 L12 -16"),
+        96u32 => (8.0, "M2 -23 L5 -19"),
+        126u32 | 8764u32 => (18.0, "M2 -8 C4 -12 7 -11 9 -10 C11 -9 13 -8 15 -12"),
         37u32 => (20.0, "M3 0 L17 -22 M5 -22 C1 -22 1 -14 5 -14 C9 -14 9 -22 5 -22 M15 -8 C11 -8 11 0 15 0 C19 0 19 -8 15 -8"),
         36u32 => (17.0, "M14 -19 C12 -21 11 -22 9 -22 C5 -22 3 -20 3 -17 C3 -13 6 -12 9 -11 C13 -10 15 -8 15 -5 C15 -2 12 0 8 0 C6 0 4 -1 2 -3 M9 -25 L9 3"),
         60u32 => (18.0, "M14 -16 L3 -10 L14 -4"),
@@ -225,11 +253,37 @@ priv fn mark(c: u32) -> str {
         769u32 => "M-2 -18 L2 -22",
         770u32 => "M-4 -18 L0 -22 L4 -18",
         771u32 => "M-5 -18 C-3 -22 -1 -21 0 -20 C2 -19 3 -19 5 -22",
+        772u32 => "M-4 -20 L4 -20",
+        774u32 => "M-4 -22 C-3 -17 3 -17 4 -22",
+        775u32 => "M0 -21 L0 -20",
+        779u32 => "M-4 -18 L-1 -22 M1 -18 L4 -22",
+        780u32 => "M-4 -22 L0 -18 L4 -22",
+        806u32 => "M1 3 L-1 8",
+        808u32 => "M2 0 C0 2 -2 4 0 6 C1 7 3 7 4 6",
         776u32 => "M-3 -20 L-3 -19 M3 -20 L3 -19",
         778u32 => "M0 -23 C-3 -23 -3 -18 0 -18 C3 -18 3 -23 0 -23",
         807u32 => "M1 0 C0 2 0 3 2 3 C4 4 3 7 -1 7",
         _ => "",
     }
+}
+
+/// The letter and the combining mark of `code`. A letter with a mark the alphabet lacks stays whole, so it
+/// is drawn as the box of an unsupported character.
+priv fn split(code: u32) -> (u32, u32) {
+    if code > 127u32 {
+        if std.text.decompose(std.text.Char(code)) is .Some(.Pair(first, second)) {
+            let head: u32 = first
+            let accent: u32 = second
+            if mark(accent).len > 0 { return (head, accent) }
+        }
+    }
+    (code, 0u32)
+}
+
+/// Whether a character reaches the height of a capital.
+priv fn tall(code: u32) -> bool {
+    (code >= 65u32 && code <= 90u32) || (code >= 48u32 && code <= 57u32) || code == 98u32 || code == 100u32 ||
+        code == 102u32 || code == 104u32 || code == 107u32 || code == 108u32 || code == 116u32
 }
 
 /// Strokes ready to be written: in drawing order, with their lengths.
@@ -277,18 +331,9 @@ pub fn Ink.add(mut ink: Ink, path: Path, m: Affine = Affine {}) {
 priv fn Ink.put(mut ink: Ink, c: std.text.Char, x: f32, y: f32, size: f32) -> f32 {
     let scale = size / 32.0
     let code: u32 = c
-    let base = code
-    let accent = 0u32
-    if code > 127u32 {
-        if std.text.decompose(c) is .Some(.Pair(first, second)) {
-            let m: u32 = second
-            if m >= 768u32 && m <= 808u32 {
-                let head: u32 = first
-                base = head
-                accent = m
-            }
-        }
-    }
+    let (base, accent) = split(code)
+    // Marks under the letter (comma, cedilla, ogonek) leave its dot and its height alone.
+    let below = accent >= 806u32
     let (advance, data) = letter(base)
     // A hand never repeats itself: each letter leans and sits a little differently.
     ink.seed = ink.seed.wrapping_mul(1103515245u32).wrapping_add(12345u32)
@@ -298,12 +343,11 @@ priv fn Ink.put(mut ink: Ink, c: std.text.Char, x: f32, y: f32, size: f32) -> f3
     if data.len > 0 {
         let shape = Path.svg(data)
         // An accented i loses its dot.
-        if accent != 0u32 && base == 105u32 { shape = Path.svg("M3 -15 L3 0") }
+        if accent != 0u32 && !below && base == 105u32 { shape = Path.svg("M3 -15 L3 0") }
         ink.add(wobbly(shape, ink.seed, 0.35, 9.0), m)
     }
     if accent != 0u32 {
-        let capital = base >= 65u32 && base <= 90u32
-        let lift: f32 = if capital && accent != 807u32 { -7.0 } else { 0.0 }
+        let lift: f32 = if tall(base) && !below { -7.0 } else { 0.0 }
         let middle = if base == 105u32 { 3.0 } else { advance * 0.5 - 0.5 }
         ink.add(Path.svg(mark(accent)), m.then(Affine.translate(middle, lift)))
     }
@@ -347,13 +391,15 @@ priv fn plain(c: u32) -> u32 {
 }
 
 priv fn metrics_of(c: u32) -> math.tex.GlyphMetrics {
-    let code = plain(c)
+    let (code, accent) = split(plain(c))
     let (advance, _) = letter(code)
-    let tall = (code >= 65u32 && code <= 90u32) || (code >= 48u32 && code <= 57u32) || code == 98u32 || code == 100u32 ||
-        code == 102u32 || code == 104u32 || code == 107u32 || code == 108u32 || code == 40u32 || code == 41u32 || code == 8721u32
-    let deep = code == 103u32 || code == 106u32 || code == 112u32 || code == 113u32 || code == 121u32 || code == 946u32 || code == 956u32
+    // Brackets, braces and bars run from above a capital to below the baseline.
+    let fence = code == 91u32 || code == 93u32 || code == 123u32 || code == 124u32 || code == 125u32 || code == 8739u32 ||
+        code == 8741u32 || code == 10216u32 || code == 10217u32
+    let high = tall(code) || fence || accent != 0u32 || code == 40u32 || code == 41u32 || code == 8721u32 || code == 8242u32
+    let deep = fence || code == 103u32 || code == 106u32 || code == 112u32 || code == 113u32 || code == 121u32 || code == 946u32 || code == 956u32
     math.tex.GlyphMetrics {
-        glyph_id: 0u16, advance: advance / 32.0, ascent: if tall { 0.72 } else { 0.5 }, descent: if deep { 0.25 } else { 0.0 },
+        glyph_id: 0u16, advance: advance / 32.0, ascent: if high { 0.72 } else { 0.5 }, descent: if deep { 0.25 } else { 0.0 },
         italic_correction: 0.0, accent_attachment: advance / 64.0, has_exact_extents: true,
     }
 }
@@ -366,7 +412,8 @@ impl math.tex.MathMetrics for HandMetrics {
         let width: f32 = 0.0
         for c in text.chars() {
             let code: u32 = c
-            let (advance, _) = letter(code)
+            let (base, _) = split(code)
+            let (advance, _) = letter(base)
             width += advance / 32.0
         }
         math.tex.TextMetrics { width, ascent: 0.72, descent: 0.25 }
