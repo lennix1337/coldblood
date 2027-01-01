@@ -230,6 +230,8 @@ pub struct Reveal {
 
 pub struct Exposure {
     pub lens: Lens, pub open: Camera, pub close: Camera, pub samples: i32 = 8,
+    /// Dust on what faces up and dull marks on what shines, 0 to 1.
+    pub dust: f32 = 0.0,
     pub sun_radius: f32 = 0.00465, pub emission: f32 = 1.0, pub ambient: f32 = 1.0, pub ambient_tint: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
     pub bounces: i32 = 8,
     /// Brightest single sample kept where it fell. Light above it is spread around the pixel, not thrown away.
@@ -254,6 +256,7 @@ priv struct ModelParams {
     haze: [f32; 8] = [0.0; 8], reveal: [f32; 8] = [0.0; 8],
     motes: [f32; 10] = [0.0; 10],
     lamps: [f32; 320] = [0.0; 320],
+    dust: f32 = 0.0,
 }
 
 /// Inverse of a matrix without perspective, as three rows of four.
@@ -408,7 +411,7 @@ pub fn Engine.draw_models(mut engine: Engine, cast: Models, actors: [Instance], 
         table: cast.table, sum: cast.layers, excess: cast.layers + layer, albedo: cast.layers + 2 * layer, normal: cast.layers + 3 * layer,
         wire: cast.layers + 4 * layer,
         env_w: cast.env_w, env_h: cast.env_h, root: root.to_i32(), lights: lights.len().to_i32(), emitter_count: glowing.to_i32(),
-        emitter_total: glow, env_total: cast.env_total, env_turn: exposure.turn_sky, env_gain: exposure.ambient,
+        emitter_total: glow, env_total: cast.env_total, env_turn: exposure.turn_sky, env_gain: exposure.ambient, dust: exposure.dust,
         sun_radius: exposure.sun_radius, emission: exposure.emission, env_tint: exposure.ambient_tint.array(),
         haze: [haze.density, haze.forward, haze.drift, haze.uneven, haze.color.x, haze.color.y, haze.color.z, haze.from],
         reveal: [reveal.pivot.x, reveal.pivot.y, reveal.pivot.z, reveal.clay, reveal.wire, reveal.code, reveal.width, 0.0] }

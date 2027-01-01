@@ -19,6 +19,7 @@ struct Params {
     float reveal[8];  // pivot, clay front, wire front, code front, width, opacity of the lines
     float motes[10];  // corner and size of their box, how many, their radius, brightness, shutter time
     float lamps[320];
+    float dust;       // settled on what faces up, 0 to 1
 };
 struct Hit { float t, u, v; int face, instance; };
 const float pi = 3.14159265f;

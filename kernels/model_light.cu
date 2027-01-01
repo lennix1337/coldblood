@@ -23,6 +23,41 @@ __device__ inline v3 linear(float4 c) {
 }
 __device__ inline v3 power3(v3 c, float k) { return mk(powf(c.x,k),powf(c.y,k),powf(c.z,k)); }
 
+// A number from 0 to 1 that belongs to a cell of space.
+__device__ inline float cell_noise(int x, int y, int z) {
+    unsigned h = x*73856093u^y*19349663u^z*83492791u;
+    h = (h^(h>>13))*1274126177u;
+    return ((h^(h>>16))&0xffffffu)/16777216.0f;
+}
+__device__ inline float patches(v3 q) {
+    int x = (int)floorf(q.x), y = (int)floorf(q.y), z = (int)floorf(q.z);
+    float u = q.x-x, v = q.y-y, w = q.z-z;
+    u *= u*(3-2*u); v *= v*(3-2*v); w *= w*(3-2*w);
+    float sum = 0;
+    for (int i=0;i<8;i++) sum += cell_noise(x+(i&1),y+(i>>1&1),z+(i>>2))*((i&1) ? u : 1-u)*((i&2) ? v : 1-v)*((i&4) ? w : 1-w);
+    return sum;
+}
+// Dust in patches with specks in them, and dull marks where hands polished and time undid it.
+__device__ __noinline__ void settle(Surface& s, v3 pos, float amount) {
+    float wide = 0.55f*patches(pos*23)+0.30f*patches(pos*91)+0.15f*patches(pos*390);
+    float dull = amount*0.16f*step(0.15f,0.85f,wide)*(1-step(0.2f,0.8f,s.rough));
+    if (s.glass>0) return;
+    s.rough += dull;
+    s.coat_rough = fminf(s.coat_rough+dull,1);
+    float up = step(0.15f,0.95f,s.n.y), grain = 0;
+    v3 q = pos*900;
+    int x = (int)floorf(q.x), y = (int)floorf(q.y), z = (int)floorf(q.z);
+    if (cell_noise(x,y,z)<0.05f) {
+        v3 off = mk(q.x-x-0.5f,q.y-y-0.5f,q.z-z-0.5f);
+        grain = 0.8f*(1-step(0.18f,0.45f,sqrtf(dot(off,off))));
+    }
+    float cover = clampf(amount*(up*(0.06f+0.16f*step(0.10f,0.90f,wide))+grain*(0.25f+0.75f*up)),0,0.9f);
+    s.base = mix(s.base,mk(0.44f,0.40f,0.35f),cover);
+    s.f0 = mix(s.f0,splat3(0.03f),cover);
+    s.metal *= 1-cover; s.coat *= 1-cover;
+    s.rough += (0.9f-s.rough)*cover;
+}
+
 __device__ __noinline__ Surface surface(const Params& p, const Hit& hit, v3 pos, v3 d, float time) {
     const float* face = p.faces+4*hit.face;
     const float* a = p.vertices+vertex_size*(int)face[0];
@@ -72,6 +107,7 @@ __device__ __noinline__ Surface surface(const Params& p, const Hit& hit, v3 pos,
     s.thin = load3(mat+43)*mat[42];
     s.shine = load3(mat+48);
     s.f0 = mix(load3(mat+48)*(mat[47]*sq((s.ior-1)/(s.ior+1))),s.base,s.metal);
+    if (p.dust>0) settle(s,pos,p.dust);
     if (p.reveal[6]>0) {
         // The sweep angle around a vertical axis decides how much of the picture is still there.
         float angle = atan2f(pos.z-p.reveal[2],pos.x-p.reveal[0]);

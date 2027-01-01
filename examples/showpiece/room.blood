@@ -1,0 +1,289 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The study: what stands in it, and where. Metres; the window wall is at z = -2.2 and the desk in front of it.
+namespace showpiece
+
+const TABLE: f32 = 0.549
+/// Where the projector turns.
+const PROJECTOR: coldblood.Vec3 = coldblood.Vec3 { x: -0.80, y: 0.549, z: -1.14 }
+const SHIP: coldblood.Vec3 = coldblood.Vec3 { x: 0.10, y: 0.634, z: -1.10 }
+
+pub struct Room { cast: coldblood.Cast, still: Vec<coldblood.Instance>, folder: str }
+
+fn Room.file(mut room: Room, name: str) -> u64 {
+    room.cast.files.push("${room.folder}/$name/$name.gltf")
+    room.cast.files.len() - 1
+}
+
+fn Room.put(mut room: Room, one: coldblood.Instance) -> u64 {
+    room.still.push(one)
+    room.still.len() - 1
+}
+
+/// Meshes are numbered after every file, so they are added last.
+fn Room.build(mut room: Room, move mesh: coldblood.Mesh) -> u64 {
+    room.cast.meshes.push(mesh)
+    let model = room.cast.files.len() + room.cast.meshes.len() - 1
+    room.put(coldblood.Instance { model, at: coldblood.v3(0.0, 0.0, 0.0) })
+}
+
+fn surface(folder: str, name: str, tile: f32, rough: f32 = 1.0) -> coldblood.Material {
+    coldblood.Material { picture: "$folder/surfaces/${name}_Diffuse.jpg", surface: "$folder/surfaces/${name}_arm.jpg", normal: "$folder/surfaces/${name}_nor_gl.jpg", tile, rough, metal: 0.0 }
+}
+
+fn brass(rough: f32) -> coldblood.Material { coldblood.Material { color: coldblood.v3(0.80, 0.58, 0.28), metal: 1.0, rough } }
+
+/// A wall in the plane z = `z` seen from +z, with one opening.
+fn window_wall(mut mesh: coldblood.Mesh, z: f32, x0: f32, x1: f32, top: f32, hole: [f32; 4]) {
+    let up = coldblood.v3(0.0, 1.0, 0.0)
+    let right = coldblood.v3(1.0, 0.0, 0.0)
+    mesh.sheet(coldblood.v3(x0, 0.0, z), right.scale(hole[0] - x0), up.scale(top))
+    mesh.sheet(coldblood.v3(hole[2], 0.0, z), right.scale(x1 - hole[2]), up.scale(top))
+    mesh.sheet(coldblood.v3(hole[0], 0.0, z), right.scale(hole[2] - hole[0]), up.scale(hole[1]))
+    mesh.sheet(coldblood.v3(hole[0], hole[3], z), right.scale(hole[2] - hole[0]), up.scale(top - hole[3]))
+    let deep = coldblood.v3(0.0, 0.0, -0.28)
+    mesh.sheet(coldblood.v3(hole[0], hole[1], z), right.scale(hole[2] - hole[0]), deep)
+    mesh.sheet(coldblood.v3(hole[0], hole[3], z - 0.28), right.scale(hole[2] - hole[0]), deep.scale(-1.0))
+    mesh.sheet(coldblood.v3(hole[0], hole[1], z), deep, up.scale(hole[3] - hole[1]))
+    mesh.sheet(coldblood.v3(hole[2], hole[1], z - 0.28), deep.scale(-1.0), up.scale(hole[3] - hole[1]))
+}
+
+/// Cloth hanging in soft folds.
+fn curtain(x0: f32, x1: f32, top: f32, z: f32, seed: f32) -> coldblood.Mesh {
+    let mesh = coldblood.Mesh { material: coldblood.Material { color: coldblood.v3(0.30, 0.26, 0.20), thin: coldblood.v3(0.34, 0.24, 0.14), rough: 0.9 } }
+    let n = 220u64
+    for i in 0u64..(n + 1) {
+        let u = i.to_f32() / n.to_f32()
+        for j in 0u64..13u64 {
+            let v = j.to_f32() / 12.0
+            let fold = std.f32.sin(u * 52.0 + seed + v * 0.9) * 0.032 + std.f32.sin(u * 21.0 + seed * 3.0 - v * 1.3) * 0.022
+            let _ = mesh.vertex(coldblood.v3(x0 + (x1 - x0) * u + 0.012 * std.f32.sin(v * 3.0 + u * 9.0), 0.02 + (top - 0.02) * v, z + fold * (1.25 - 0.5 * v)), coldblood.v3(0.0, 0.0, 0.0), u, v)
+        }
+    }
+    for i in 0u64..n { for j in 0u64..12u64 {
+        let a = (i * 13 + j).to_u32()
+        for k in [a, a + 13u32, a + 14u32, a, a + 14u32, a + 1u32] { mesh.triangles.push(k) }
+    } }
+    // Smooth normals from the folds themselves.
+    for i in 0u64..(n + 1) { for j in 0u64..13u64 {
+        let l = if i == 0 { 0u64 } else { i - 1 }
+        let r = std.num.min(i + 1, n)
+        let d = if j == 0 { 0u64 } else { j - 1 }
+        let e = std.num.min(j + 1, 12u64)
+        let across = mesh.points[r * 13 + j].sub(mesh.points[l * 13 + j])
+        let along = mesh.points[i * 13 + e].sub(mesh.points[i * 13 + d])
+        mesh.normals[i * 13 + j] = across.cross(along).unit()
+    } }
+    mesh
+}
+
+/// A cord through points, as a tube of six sides.
+fn cord(mut mesh: coldblood.Mesh, path: [[f32; 3]], radius: f32) {
+    for i in 1u64..path.len() {
+        let a = coldblood.v3(path[i - 1][0], path[i - 1][1], path[i - 1][2])
+        let b = coldblood.v3(path[i][0], path[i][1], path[i][2])
+        let along = b.sub(a).unit()
+        let side = along.cross(if std.f32.abs(along.y) < 0.9 { coldblood.v3(0.0, 1.0, 0.0) } else { coldblood.v3(1.0, 0.0, 0.0) }).unit()
+        let up = side.cross(along)
+        let base = mesh.points.len().to_u32()
+        for k in 0u64..7u64 {
+            let angle = k.to_f32() * 1.0471976
+            let n = side.scale(std.f32.cos(angle)).add(up.scale(std.f32.sin(angle)))
+            let _ = mesh.vertex(a.add(n.scale(radius)), n, 0.0, 0.0)
+            let _ = mesh.vertex(b.add(n.scale(radius)), n, 0.0, 1.0)
+        }
+        for k in 0u32..6u32 { for j in [0u32, 2, 1, 2, 3, 1] { mesh.triangles.push(base + 2 * k + j) } }
+    }
+}
+
+/// The lateen sail the model carries furled, set under its yard, in the metres of the ship.
+fn lateen(folder: str) -> coldblood.Mesh {
+    let sails = "$folder/dutch_ship_large_01/textures/dutch_ship_large_01_sails"
+    let mesh = coldblood.Mesh { material: coldblood.Material { picture: "${sails}_diff_4k.jpg", surface: "${sails}_arm_4k.jpg", metal: 0.0 } }
+    let peak = coldblood.v3(-12.55, 20.35, 0.42)
+    let tack = coldblood.v3(-5.25, 10.55, 0.42)
+    let clew = coldblood.v3(-11.35, 11.70, 0.62)
+    let n = 32u64
+    // Rows run along the yard and shrink towards the clew; the edges are cut hollow and the middle fills with wind.
+    for j in 0u64..(n + 1) { for i in 0u64..(n + 1) {
+        let u = i.to_f32() / n.to_f32()
+        let v = j.to_f32() / n.to_f32()
+        let p = blend(blend(peak, tack, u), clew, v)
+        let edge = 4.0 * u * (1.0 - u)
+        let full = edge * std.f32.sin(3.14159 * std.f32.min(v, 1.0))
+        let hollow = (1.0 - edge) * 4.0 * v * (1.0 - v)
+        let middle = peak.add(tack).add(clew).scale(1.0 / 3.0)
+        let _ = mesh.vertex(blend(p, middle, 0.07 * hollow).add(coldblood.v3(0.0, 0.0, 0.62 * full + 0.03 * std.f32.sin(u * 38.0) * v)), coldblood.v3(0.0, 0.0, 1.0), 0.42 + 0.53 * (u * (1.0 - v) + 0.2 * v), 0.03 + 0.31 * v)
+    } }
+    let w = n + 1
+    for j in 0u64..n { for i in 0u64..n {
+        let a = (j * w + i).to_u32()
+        let b = a + w.to_u32()
+        for k in [a, b, b + 1u32, a, b + 1u32, a + 1u32] { mesh.triangles.push(k) }
+    } }
+    for j in 0u64..n { for i in 0u64..w {
+        let across = mesh.points[j * w + std.num.min(i + 1, n)].sub(mesh.points[j * w + (if i == 0 { 0u64 } else { i - 1 })])
+        let down = mesh.points[(j + 1) * w + i].sub(mesh.points[(if j == 0 { 0u64 } else { j - 1 }) * w + i])
+        mesh.normals[j * w + i] = down.cross(across).unit()
+    } }
+    mesh
+}
+
+/// The long ropes of the model are thinner than a pixel, so their blocks hang in the air: the same ropes, in real cord.
+fn rigging() -> coldblood.Mesh {
+    let mesh = coldblood.Mesh { material: coldblood.Material { color: coldblood.v3(0.16, 0.11, 0.07), rough: 0.9 } }
+    let thick = 0.034f32
+    cord(mut mesh, [[-10.63f32, 20.76f32, 0.30f32], [-8.35, 21.48, 0.27], [-6.17, 22.26, 0.24], [-4.09, 23.21, 0.20], [-2.12, 24.45, 0.17], [-1.16, 25.20, 0.15]], thick)
+    cord(mut mesh, [[-10.55f32, 20.59f32, 0.30f32], [-8.33, 21.31, 0.27], [-6.15, 22.14, 0.24], [-4.06, 23.15, 0.20], [-2.09, 24.39, 0.17], [-1.16, 25.12, 0.15]], thick)
+    cord(mut mesh, [[-10.66f32, 20.75f32, 0.30f32], [-11.66, 20.57, 0.32], [-12.44, 20.52, 0.34]], thick)
+    cord(mut mesh, [[-10.66f32, 20.75f32, 0.30f32], [-11.48, 20.37, 0.32], [-12.09, 20.14, 0.34]], thick)
+    cord(mut mesh, [[-10.70f32, 20.50f32, 0.31f32], [-11.23, 20.02, 0.32], [-11.81, 19.78, 0.34]], thick)
+    cord(mut mesh, [[-10.70f32, 20.50f32, 0.31f32], [-11.38, 19.69, 0.33], [-11.58, 19.48, 0.34]], thick)
+    cord(mut mesh, [[-8.55f32, 17.78f32, 0.11f32], [-7.09, 15.25, 0.11], [-5.56, 12.86, 0.11], [-3.95, 10.61, 0.11], [-2.28, 8.51, 0.11]], thick)
+    cord(mut mesh, [[-0.74f32, 14.78f32, 0.11f32], [0.41, 13.20, 0.11], [1.68, 11.72, 0.11], [3.12, 10.34, 0.11], [4.70, 9.06, 0.11], [6.31, 7.83, 0.11], [7.91, 6.68, 0.11]], thick)
+    cord(mut mesh, [[9.89f32, 11.44f32, 0.11f32], [11.49, 10.31, 0.11], [13.47, 9.13, 0.11], [15.36, 8.24, 0.11]], thick)
+    cord(mut mesh, [[10.44f32, 20.97f32, 0.11f32], [11.87, 17.44, 0.11], [13.70, 13.57, 0.11], [15.76, 9.82, 0.11]], thick)
+    cord(mut mesh, [[15.72f32, 9.71f32, 0.10f32], [15.93, 8.95, 0.11], [16.31, 7.68, 0.11]], thick)
+    cord(mut mesh, [[15.84f32, 9.82f32, 0.10f32], [16.75, 8.85, 0.11], [18.47, 7.20, 0.11]], thick)
+    cord(mut mesh, [[15.36f32, 8.24f32, 0.11f32], [16.31, 7.68, 0.11], [17.60, 7.30, 0.11], [18.47, 7.20, 0.11]], thick)
+    // The sheet of the lateen sail, down to the stern rail.
+    cord(mut mesh, [[-11.35f32, 11.70f32, 0.62f32], [-12.45, 9.30, 0.45]], thick)
+    mesh
+}
+
+/// Places of the instances the film moves.
+@derive(Copy)
+pub struct Movers { ship: u64, sail: u64, ropes: u64, board: u64, posts: u64, projector: u64, watch: u64, compass: u64 }
+
+fn furnish(folder: str) -> (Room, Movers) {
+    let room = Room { cast: coldblood.Cast { hdr: "$folder/qwantani_sunset_puresky.hdr" }, still: [], folder: folder.clone() }
+    let rng = coldblood.Pcg64.seeded(77u32)
+    let table = room.file("WoodenTable_01")
+    let ship = room.file("dutch_ship_large_01")
+    let projector = room.file("filmstrip_projector_8mm")
+    let camera = room.file("Camera_01")
+    let watch = room.file("vintage_pocket_watch")
+    let compass = room.file("seadogs_compass")
+    let books = room.file("book_encyclopedia_set_01")
+    let shelf = room.file("wooden_bookshelf_worn")
+    let chair = room.file("ArmChair_01")
+    let clock = room.file("vintage_grandfather_clock_01")
+    let glasses = room.file("round_spectacles")
+    let loupe = room.file("magnifying_glass_01")
+    let cabinet = room.file("GothicCabinet_01")
+    let mirror = room.file("ornate_mirror_01")
+    let frame = room.file("hanging_picture_frame_01")
+    let bust = room.file("marble_bust_01")
+    let cases = room.file("vintage_suitcase")
+    let goblets = room.file("brass_goblets")
+    let binocular = room.file("vintage_binocular")
+    // Real lens glass: coated, so the room comes back in it green and violet.
+    room.cast.dresses.push(coldblood.Dress { model: camera, name: "Camera_01_lens", material: coldblood.Material { glass: 1.0, rough: 0.02, ior: 1.6, shine: coldblood.v3(0.50, 0.95, 0.75), tint: coldblood.v3(0.97, 0.99, 1.0) } })
+    for (model, name) in [(watch, "vintage_pocket_watch_glass"), (clock, "vintage_grandfather_clock_01_glass"), (frame, "hanging_picture_frame_01_glass"), (glasses, "round_spectacles_glass"), (loupe, "magnifying_glass_01_lense")] {
+        room.cast.dresses.push(coldblood.Dress { model, name: name.clone(), material: coldblood.Material { glass: 1.0, rough: 0.02, ior: 1.5 } })
+    }
+    let _ = room.put(coldblood.Instance { model: table, at: coldblood.v3(0.0, 0.0, -1.10) })
+    let m = Movers { ship: room.put(coldblood.Instance { model: ship, at: SHIP, scale: 0.018, yaw: 0.62 }),
+        projector: room.put(coldblood.Instance { model: projector, at: PROJECTOR, yaw: 1.5708 }),
+        watch: room.put(coldblood.Instance { model: watch, at: coldblood.v3(0.30, TABLE + 0.0335, -0.835), yaw: -0.15, pitch: -0.30 }),
+        compass: room.put(coldblood.Instance { model: compass, at: coldblood.v3(0.12, TABLE, -0.83), yaw: 0.5 }),
+        sail: 0, ropes: 0, board: 0, posts: 0 }
+    let _ = room.put(coldblood.Instance { model: binocular, at: coldblood.v3(0.78, TABLE + 0.06, -0.86), yaw: 0.8 })
+    let _ = room.put(coldblood.Instance { model: camera, at: coldblood.v3(0.50, TABLE, -0.90), yaw: -0.45 })
+    let _ = room.put(coldblood.Instance { model: glasses, at: coldblood.v3(-0.12, TABLE + 0.024, -0.80), yaw: 2.7 })
+    let _ = room.put(coldblood.Instance { model: loupe, at: coldblood.v3(-0.25, TABLE + 0.014, -0.92), yaw: 0.6, pitch: 1.5708 })
+    // The wall the beam lands on is at x = 3; the shelves stand against the far wall and beside the window.
+    for (x, z, turn) in [(1.55f32, 3.25f32, 3.14159f32), (0.10, 3.25, 3.14159), (-1.35, 3.25, 3.14159)] {
+        let _ = room.put(coldblood.Instance { model: shelf, at: coldblood.v3(x, 0.0, z), yaw: turn })
+        for level in 0u64..6u64 {
+            let y = [0.109f32, 0.389, 0.67, 0.95, 1.27, 1.67][level]
+            for side in 0u64..2u64 {
+                if rng.uniform(0.0, 1.0) < 0.12 { continue }
+                let gap = rng.uniform(0.0, 0.05).to_f32()
+                let _ = room.put(coldblood.Instance { model: books, at: coldblood.v3(x + 0.60 - side.to_f32() * 0.60 - gap, y, z - 0.02), yaw: 3.14159, scale: 0.98 })
+            }
+        }
+    }
+    let _ = room.put(coldblood.Instance { model: cabinet, at: coldblood.v3(2.45, 0.0, 1.50), yaw: -1.5708 })
+    let _ = room.put(coldblood.Instance { model: chair, at: coldblood.v3(1.35, 0.0, 0.55), yaw: -2.5 })
+    let _ = room.put(coldblood.Instance { model: clock, at: coldblood.v3(-2.60, 0.0, 1.6), yaw: 1.5708 })
+    let _ = room.put(coldblood.Instance { model: bust, at: coldblood.v3(2.45, 2.36, 1.50), yaw: -1.5708 })
+    let _ = room.put(coldblood.Instance { model: cases, at: coldblood.v3(2.3, 0.0, 2.95), yaw: -1.3 })
+    let _ = room.put(coldblood.Instance { model: mirror, at: coldblood.v3(-2.97, 1.55, 0.2), yaw: 1.5708, scale: 1.5 })
+    for (x, y, z, turn) in [(-2.97f32, 1.6f32, -1.2f32, 1.5708f32), (-2.97, 1.6, 2.7, 1.5708)] {
+        let _ = room.put(coldblood.Instance { model: frame, at: coldblood.v3(x, y, z), yaw: turn, scale: 0.9 })
+    }
+    let _ = room.put(coldblood.Instance { model: goblets, at: coldblood.v3(0.74, TABLE, -1.30), yaw: 0.3, scale: 0.7 })
+
+    // The room itself.
+    let window: [f32; 4] = [-1.05, 0.52, 1.35, 2.55]
+    let wall = coldblood.Mesh { material: surface(folder, "beige_wall_001", 1.6) }
+    window_wall(mut wall, -2.2, -3.0, 3.0, 2.95, window)
+    wall.sheet(coldblood.v3(3.0, 0.0, -2.2), coldblood.v3(0.0, 0.0, 5.8), coldblood.v3(0.0, 2.95, 0.0))
+    wall.sheet(coldblood.v3(-3.0, 0.0, 3.6), coldblood.v3(0.0, 0.0, -5.8), coldblood.v3(0.0, 2.95, 0.0))
+    wall.sheet(coldblood.v3(3.0, 0.0, 3.6), coldblood.v3(-6.0, 0.0, 0.0), coldblood.v3(0.0, 2.95, 0.0))
+    let _ = room.build(move wall)
+    let floor = coldblood.Mesh { material: surface(folder, "herringbone_parquet", 1.5, 0.75) }
+    floor.sheet(coldblood.v3(-3.0, 0.0, 3.6), coldblood.v3(6.0, 0.0, 0.0), coldblood.v3(0.0, 0.0, -5.8))
+    let _ = room.build(move floor)
+    let plaster = coldblood.Mesh { material: coldblood.Material { color: coldblood.v3(0.72, 0.69, 0.63), rough: 0.9 } }
+    plaster.sheet(coldblood.v3(-3.0, 2.95, -2.2), coldblood.v3(6.0, 0.0, 0.0), coldblood.v3(0.0, 0.0, 5.8))
+    plaster.block(coldblood.v3(2.975, 0.0, -2.2), coldblood.v3(3.0, 0.14, 3.6))
+    plaster.block(coldblood.v3(-3.0, 0.0, -2.2), coldblood.v3(-2.975, 0.14, 3.6))
+    plaster.block(coldblood.v3(-3.0, 0.0, -2.2), coldblood.v3(3.0, 0.14, -2.175))
+    // Window frame: a sill, a border and two thin posts.
+    plaster.block(coldblood.v3(window[0] - 0.08, window[1] - 0.05, -2.26), coldblood.v3(window[2] + 0.08, window[1], -2.10))
+    plaster.block(coldblood.v3(window[0], window[3] - 0.06, -2.36), coldblood.v3(window[2], window[3], -2.30))
+    plaster.block(coldblood.v3(window[0], window[1], -2.36), coldblood.v3(window[2], window[1] + 0.05, -2.30))
+    for x in [window[0], window[0] + 0.20, window[2] - 0.20, window[2] - 0.05] {
+        plaster.block(coldblood.v3(x, window[1], -2.36), coldblood.v3(x + 0.05, window[3], -2.30))
+    }
+    let _ = room.build(move plaster)
+    let rug = coldblood.Mesh { material: surface(folder, "dirty_carpet", 1.4) }
+    rug.material.color = coldblood.v3(0.75, 0.30, 0.22)
+    rug.block(coldblood.v3(-1.5, 0.0, -0.45), coldblood.v3(1.9, 0.012, 2.3))
+    let _ = room.build(move rug)
+    let pane = coldblood.Mesh { material: coldblood.Material { glass: 1.0, rough: 0.02 } }
+    pane.sheet(coldblood.v3(window[0], window[1], -2.33), coldblood.v3(window[2] - window[0], 0.0, 0.0), coldblood.v3(0.0, window[3] - window[1], 0.0))
+    let _ = room.build(move pane)
+    let _ = room.build(curtain(-1.75, -1.00, 2.75, -2.05, 0.3))
+    let _ = room.build(curtain(1.28, 2.05, 2.75, -2.05, 2.1))
+    let rail = coldblood.Mesh { material: brass(0.3) }
+    rail.lathe([[0.0f32, -2.1f32], [0.016, -2.1], [0.016, 2.4], [0.0, 2.4]], 24)
+    for i in 0u64..rail.points.len() {
+        let p = rail.points[i]
+        let n = rail.normals[i]
+        rail.points[i] = coldblood.v3(p.z, 2.75 + p.y, -2.05 - p.x)
+        rail.normals[i] = coldblood.v3(n.z, n.y, -n.x)
+    }
+    let _ = room.build(move rail)
+    // The stand of the ship: a walnut board and two turned brass posts.
+    let board = coldblood.Mesh { material: surface(folder, "brown_leather", 0.4) }
+    board.material.color = coldblood.v3(0.20, 0.10, 0.055)
+    board.material.coat = 0.35
+    board.material.coat_rough = 0.25
+    board.block(coldblood.v3(-0.20, 0.0, -0.055), coldblood.v3(0.26, 0.014, 0.055))
+    m.board = room.build(move board)
+    let posts = coldblood.Mesh { material: brass(0.22) }
+    let posed = [[0.0f32, 0.0f32], [0.016, 0.0], [0.016, 0.004], [0.007, 0.008], [0.0055, 0.018], [0.008, 0.026], [0.006, 0.030], [0.006, 0.060], [0.0, 0.060]]
+    for x in [-0.10f32, 0.15f32] {
+        let from = posts.points.len()
+        posts.lathe(posed, 48)
+        for i in from..posts.points.len() {
+            let p = posts.points[i]
+            let n = posts.normals[i]
+            posts.points[i] = coldblood.v3(x + p.x, 0.014 + p.z, -p.y)
+            posts.normals[i] = coldblood.v3(n.x, n.z, -n.y)
+        }
+    }
+    m.posts = room.build(move posts)
+    m.sail = room.build(lateen(folder))
+    m.ropes = room.build(rigging())
+    // The wire stand the watch leans on.
+    let stand = coldblood.Mesh { material: brass(0.3) }
+    for x in [0.288f32, 0.312f32] {
+        cord(mut stand, [[x, TABLE + 0.001, -0.822], [x, TABLE + 0.001, -0.880], [0.30f32, TABLE + 0.050, -0.853]], 0.0010)
+    }
+    let _ = room.build(move stand)
+    for i in room.still { room.cast.instances.push(i.model) }
+    (room, m)
+}
