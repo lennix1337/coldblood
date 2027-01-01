@@ -48,7 +48,8 @@ microphone, lined up by its sound.
 
 ## Cues
 
-`--cues` says what happens on which word (`word` or `word:2` for its second time):
+`--cues` says what happens on which word (`word` or `word:2` for its second time; the closing word of a
+`show` is the first one said from its opening word on):
 
 | Line | Effect |
 |---|---|

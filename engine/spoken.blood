@@ -47,10 +47,12 @@ priv fn breaks(words: [Word], i: u64, count: u64, letters: u64) -> bool {
 }
 
 /// Lays out the words of a film (on its clock) for the engine's frame. `font` should be a heavy face.
-pub fn Engine.captions(mut engine: Engine, font: Font, words: [Word], style: CaptionStyle) -> Captions needs { Native } fails { Failure } {
+/// `close` is for a face that fills a tall frame: under its mouth there is room for one smaller line only.
+pub fn Engine.captions(mut engine: Engine, font: Font, words: [Word], style: CaptionStyle, close: bool = false)
+    -> Captions needs { Native } fails { Failure } {
     let w = engine.width.to_f32()
     let h = engine.height.to_f32()
-    let size = std.f32.round(std.f32.min(w, h) * (if style == .Clean { 0.064 } else { 0.074 }))
+    let size = std.f32.round(std.f32.min(w, h) * (if style == .Clean { 0.064 } else { 0.074 }) * (if close { 0.86 } else { 1.0 }))
     let space = size * 0.27
     let safe = safe_area(engine.width, engine.height)
     // Short lines in a wide frame, so a page fits beside the head.
@@ -61,7 +63,18 @@ pub fn Engine.captions(mut engine: Engine, font: Font, words: [Word], style: Cap
     let letters = 0u64
     for i in 0u64..words.len() {
         letters += words[i].text.len() + 1
-        if !breaks(words, i, i - from + 1, letters) { continue }
+        let ends = breaks(words, i, i - from + 1, letters)
+        if !ends && close {
+            // One line: the page also ends before a word that would not fit on it.
+            let across = space * (i + 1 - from).to_f32()
+            for k in from..(i + 2) {
+                let mark = engine.label(font, shown(words[k].text, loud), size.to_u64(), 0)?
+                across += mark.width.to_f32() - 24.0
+                engine.free_mark(mark)?
+            }
+            ends = across > widest
+        }
+        if !ends { continue }
         let page = CaptionPage { start: words[from].start, end: words[i].end + 0.35, words: [], lines: 1, width: 0.0 }
         if i + 1 < words.len() && words[i + 1].start - words[i].end < 0.45 { page.end = words[i + 1].start }
         let x: f32 = 0.0
@@ -114,7 +127,7 @@ pub fn Captions.area(captions: Captions, index: u64, spot: CaptionSpot) -> Box2 
 /// Where page `index` should go so that it covers none of `keep_clear` and stays clear of the platform's
 /// own buttons. The first free place in the order of preference wins; a wide frame also has the two sides.
 /// `mouth` is the lowest the mouth of a person filling a tall frame reaches: when no place is free there, the
-/// words go just under it, on the chin and chest.
+/// words go just under it, on the chin and chest, never past the safe area.
 pub fn Captions.place(captions: Captions, index: u64, width: u64, height: u64, keep_clear: [Box2],
     mouth: f32 = 0.0) -> CaptionSpot {
     let safe = safe_area(width, height)
@@ -153,7 +166,11 @@ pub fn Captions.place(captions: Captions, index: u64, width: u64, height: u64, k
         if covered <= 0.0 { return spot }
         if covered < least { least = covered; best = spot }
     }
-    if height > width && mouth > 0.0 { return CaptionSpot { middle: 0.5 * w, top: std.f32.min(mouth, 0.9 * h - size.height()) } }
+    if height > width && mouth > 0.0 {
+        let half = size.width() / 2.0
+        return CaptionSpot { middle: std.f32.clamp(0.5 * w, safe.x0 + half, std.f32.max(safe.x1 - half, safe.x0 + half)),
+            top: std.f32.min(mouth, safe.y1 - size.height()) }
+    }
     best
 }
 

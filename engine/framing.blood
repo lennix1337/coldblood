@@ -13,11 +13,13 @@ pub struct Spot { pub box: Box2, pub radius: f32 = 0.0, pub face: f32 = 0.27, pu
 pub fn Spot.mix(a: Spot, b: Spot, k: f32) -> Spot {
     // A circle that grows into the frame stays round until it is large.
     let size = 1.0 - (1.0 - std.f32.clamp(k, 0.0, 1.0)) * (1.0 - std.f32.clamp(k, 0.0, 1.0))
+    // The limits stay between their two ends when a spring overshoots: past them, the frame flashes a band.
+    let held = std.f32.clamp(k, 0.0, 1.0)
     Spot {
         box: a.box.mix(b.box, k), radius: std.f32.max(a.radius + (b.radius - a.radius) * size, 0.0),
         face: a.face + (b.face - a.face) * k, least: a.least + (b.least - a.least) * k, at: a.at + (b.at - a.at) * k,
         border: std.f32.max(a.border + (b.border - a.border) * k, 0.0), shadow: std.f32.max(a.shadow + (b.shadow - a.shadow) * k, 0.0),
-        fill: a.fill + (b.fill - a.fill) * k, floor: a.floor + (b.floor - a.floor) * k,
+        fill: a.fill + (b.fill - a.fill) * held, floor: a.floor + (b.floor - a.floor) * held,
     }
 }
 

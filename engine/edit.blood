@@ -40,8 +40,8 @@ pub fn Film.segment_at(film: Film, t: f64) -> u64 {
     film.segments.len() - 1
 }
 
-/// The first time `name` is said, or the n-th with `name:n`.
-pub fn Film.said(film: Film, name: str) -> Word fails { Failure } {
+/// The first time `name` is said from `since` on, or the n-th time in the whole film with `name:n`.
+pub fn Film.said(film: Film, name: str, since: f64 = 0.0) -> Word fails { Failure } {
     let wanted = name
     let nth = 1u64
     let parts = name.split(":")
@@ -49,10 +49,11 @@ pub fn Film.said(film: Film, name: str) -> Word fails { Failure } {
         wanted = parts[0]
         nth = std.num.parse_u64(parts[1]) catch { _ => fail Failure { what: "bad word reference: $name" } }
     }
+    let first = if parts.len() == 2 { 0.0 } else { since }
     let plain = word_plain(wanted)
     let seen = 0u64
     for w in film.words {
-        if word_plain(w.text) == plain {
+        if w.start >= first && word_plain(w.text) == plain {
             seen += 1
             if seen == nth { return Word { text: w.text.clone(), start: w.start, end: w.end } }
         }
@@ -132,7 +133,7 @@ pub fn cues_read(path: str, film: Film) -> Cues needs { std.sys.Fs } fails { std
             let stage: Seat = if head[2] == "full" { .Away } else if head[2] == "circle" { .Circle }
                 else if head[2] == "split" { .Split } else { fail Failure { what: "expected full, circle or split: $line" } }
             let from = film.said(head[3])?
-            let to = film.said(head[4])?
+            let to = film.said(head[4], from.start)?
             if !(to.end > from.start) { fail Failure { what: "the cue ends before it starts: $line" } }
             let insert = Insert { path: beside(folder, head[1]), stage, start: from.start, end: to.end }
             for i in 5u64..head.len() {
@@ -153,11 +154,17 @@ pub fn cues_read(path: str, film: Film) -> Cues needs { std.sys.Fs } fails { std
             cues.inserts.push(insert)
         } else if head[0] == "sound" && head.len() >= 3 {
             let gain: f32 = -6.0
-            for i in 3u64..head.len() { if setting(head[i], "db=") is .Some(v) { gain = figure(v, line)?.to_f32() } }
+            for i in 3u64..head.len() {
+                if setting(head[i], "db=") is .Some(v) { gain = figure(v, line)?.to_f32() }
+                else { fail Failure { what: "unknown setting in cue: $line" } }
+            }
             cues.sounds.push(SoundCue { path: beside(folder, head[1]), start: film.said(head[2])?.start, gain_db: gain })
         } else if head[0] == "music" && head.len() >= 2 {
             cues.music = beside(folder, head[1])
-            for i in 2u64..head.len() { if setting(head[i], "db=") is .Some(v) { cues.music_db = figure(v, line)?.to_f32() } }
+            for i in 2u64..head.len() {
+                if setting(head[i], "db=") is .Some(v) { cues.music_db = figure(v, line)?.to_f32() }
+                else { fail Failure { what: "unknown setting in cue: $line" } }
+            }
         } else {
             fail Failure { what: "unknown cue: $line" }
         }

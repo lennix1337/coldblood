@@ -420,7 +420,6 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
 
     let font = coldblood.Font.load(coldblood.option(args, "--font", "C:/Windows/Fonts/seguibl.ttf"))?
     let style = coldblood.CaptionStyle.named(coldblood.option(args, "--captions", "outline"))?
-    let captions = e.captions(font, film.words.view_of(), style)?
 
     let job = coldblood.Job.from_args(args)?
     job.out = "$out/${std.text.replace(shape, ":", "x")}"
@@ -429,6 +428,13 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     let shots: Vec<coldblood.Shot> = [coldblood.Shot { name: "talk", start: 0.0, end: film.duration }]
     let scene = Scene { file, film, cues, tracks, gains, offsets, sync, width: format.width, height: format.height,
         band: coldblood.flag(args, "--band") }
+    // Is a face so close in a tall frame that two lines of words do not fit under its mouth?
+    let lowest: f32 = 0.0
+    for n in 0u64..(scene.film.duration * 2.0).to_u64() {
+        lowest = std.f32.max(lowest, view(scene, 0.5 * n.to_f64()).mouth)
+    }
+    let close = lowest > coldblood.safe_area(format.width, format.height).y1 - 0.11 * format.height.to_f32()
+    let captions = e.captions(font, scene.film.words.view_of(), style, close)?
     let camera = coldblood.Reel.empty()
     defer e.end_reel(move camera)?
     let inserts = coldblood.Reel.empty()
