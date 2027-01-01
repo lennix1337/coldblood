@@ -1,172 +1,175 @@
 // Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
-/// A launch video that shows the code it is made of: every change in the picture is one changed value in takes.blood.
+/// A launch video that shows the code it is made of: every change in the picture is one changed value.
 namespace launch
 
-struct Stage { desk: Desk, models: coldblood.Models, faces: Faces, takes: Vec<Vec<str>>, samples: i32, pace: str, facts: str }
+const LENGTH: f64 = 18.0
+/// The middle of the picture beside the code column, from the middle of the frame.
+const BESIDE: f32 = 360.0
+/// The filmed hand stands left of the middle of its film by this much.
+const HAND: f32 = 260.0
+/// When the blocks leave for the hand.
+const WHIP: f32 = 8.95
 
-/// The common start of two lines and the part that differs, up to the comma.
-fn change(a: str, b: str) -> (str, str, str) {
-    let same = 0u64
-    while same < a.len && same < b.len && a[same..same + 1] == b[same..same + 1] { same += 1 }
-    // Whole values change, never half of one.
-    let from = 0u64
-    for i in 0u64..std.num.min(same + 1, a.len) { if a[i..i + 1] == " " { from = i + 1 } }
-    (a[0u64..from].clone(), a[from..a.len - 1].clone(), b[from..b.len - 1].clone())
+/// The films that play inside the laptop, and the frame that one of them hands to the next.
+struct Films { blocks: coldblood.Clip, phone: coldblood.Clip, ad: coldblood.Clip, accent: coldblood.Clip, last: coldblood.Canvas }
+
+fn close(mut engine: coldblood.Engine, move films: Films) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
+    let Films { blocks, phone, ad, accent, last } = move films
+    defer engine.close_clip(move blocks)?
+    defer engine.close_clip(move phone)?
+    defer engine.close_clip(move ad)?
+    defer engine.close_clip(move accent)?
+    engine.free_canvas(last)?
 }
 
-fn mono(mut art: coldblood.Artboard, text: str, x: f32, y: f32, style: coldblood.TextStyle) fails { coldblood.Failure } {
-    let runs = coldblood.code_runs(text, style)
-    let block = art.set(runs.view_of())?
-    art.text(block, x, y)
+struct Stage { desk: Desk, models: coldblood.Models, faces: Faces, pages: Vec<Page>, samples: i32, pace: str, facts: str }
+
+/// A film with its middle at `x`, and its mirror image where its left side ends, under the blurred glass of the column.
+fn project(mut engine: coldblood.Engine, source: coldblood.LayerSource, x: f32, opacity: f32, mirror: f32 = 1.0) needs { coldblood.Native } fails { coldblood.Failure } {
+    let wide = source.width.to_f32()
+    if x > 0.0 && mirror > 0.0 { engine.layer(source, coldblood.Layer { pose: coldblood.Transform { x: x - wide, sx: -1.0, opacity: opacity * mirror } })? }
+    engine.layer(source, coldblood.Layer { pose: coldblood.Transform { x, opacity } })?
 }
 
-/// Line `i` of the take in force, being typed when it is the one that changes.
-fn code_line(mut art: coldblood.Artboard, stage: Stage, t: f32, i: u64, x: f32, y: f32, left: f32, wide: f32) fails { coldblood.Failure } {
-    let style = coldblood.style(stage.faces.mono, 46.0, coldblood.color(0xFFFFFFu32))
-    let amber = coldblood.color(0xFFC46Bu32)
-    let now = 0u64
-    for k in 1u64..AT.len() { if t >= AT[k] - 0.34 { now = k } }
-    let line = stage.takes[now][i].clone()
-    let before = if now > 0 { stage.takes[now - 1][i].clone() } else { line.clone() }
-    if before == line && (now != 0 || i != 1) { mono(mut art, line, x, y, style)?; return }
-    // The row glows from the change until its effect has settled.
-    let fresh = if now == 0 { 0.4f32 } else { 1.0 - coldblood.anim(t, AT[now] + 0.9, 0.5, .InOutCubic) }
-    art.block(coldblood.rect(left, y - 4.0, wide, 62.0), 12.0, coldblood.solid(amber.alpha(0.05 + 0.20 * fresh)))
-    let (start, _, new) = change(before, line)
-    let typed = new.clone()
-    let u = (t - AT[now] + 0.34) / 0.34
-    if now > 0 && u < 1.0 {
-        let n = std.num.min((u * (new.len + 2).to_f32()).to_u64(), new.len)
-        typed = new[0u64..n].clone()
+/// What plays at `t`, with its middle at `x`.
+fn play(mut engine: coldblood.Engine, mut films: Films, t: f32, x: f32) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
+    let now = t.to_f64()
+    let swap = coldblood.anim(t, 12.1, 0.2, .InOutCubic)
+    if t < WHIP + 0.7 { let clip = engine.clip_frame(mut films.blocks, now)?; project(mut engine, clip, x, 1.0)? }
+    if t > WHIP && swap < 1.0 {
+        // The next film pushes this one out, as fast as a whipped camera; the blur is the mean of its way in this frame.
+        let clip = engine.clip_frame(mut films.phone, now)?
+        let steps = if t < WHIP + 0.7 { 16u64 } else { 1u64 }
+        let far = 1920.0 - x - HAND
+        if steps > 1 { engine.capture(films.last)? }
+        for s in 0u64..steps {
+            let way = far * coldblood.anim(t + s.to_f32() / 16.0 / 60.0, WHIP, 0.4, .InOutCubic)
+            let share = 1.0 / (s + 1).to_f32()
+            if steps > 1 { engine.layer(films.last.layer(), coldblood.Layer { pose: coldblood.Transform { x: -way, opacity: share } })? }
+            project(mut engine, clip, x + HAND + far - way, share, coldblood.anim(t, WHIP + 0.4, 0.3))?
+        }
     }
-    mono(mut art, "$start$typed,", x, y, style)?
-    let caret = x + art.measure("0", style)? * (start.len + typed.len).to_f32()
-    if fresh > 0.0 { art.block(coldblood.rect(caret - 2.0, y + 4.0, 4.0, 48.0), 2.0, coldblood.solid(amber)) }
-}
-
-/// The code beside the scene; inside the product only the line that moves it stays.
-fn editor(mut art: coldblood.Artboard, stage: Stage, t: f32) fails { coldblood.Failure } {
-    let white = coldblood.color(0xFFFFFFu32)
-    let ground = coldblood.solid(coldblood.color(0x0B0D12u32, 0.80))
-    let edge = coldblood.solid(white.alpha(0.10))
-    let small = coldblood.style(stage.faces.regular, 31.0, white.alpha(0.92))
-    let gone = coldblood.anim(t, 5.35, 0.45, .InCubic) - coldblood.anim(t, 11.65, 0.3, .OutCubic) + coldblood.anim(t, 15.6, 0.3, .InCubic)
-    if gone < 1.0 {
-        let area = coldblood.rect(84.0 - 60.0 * gone, 222.0, 640.0, 586.0)
-        art.save()
-        art.fade(1.0 - gone)
-        let shape = coldblood.box_path(area, 22.0)
-        art.backdrop(shape, ground, 40.0)
-        art.stroke(shape, edge, coldblood.Stroke { width: 1.5 })
-        let _ = art.label("takes.blood", area.x + 36.0, area.y + 50.0, coldblood.style(stage.faces.mono, 25.0, white.alpha(0.50)))?
-        for i in 0u64..stage.takes[0].len() { code_line(mut art, stage, t, i, area.x + 36.0, area.y + 82.0 + 66.0 * i.to_f32(), area.x + 14.0, area.w - 28.0)? }
-        let _ = art.label("Not live: each change is a new render.", area.x + 36.0, area.bottom() + 44.0, small)?
-        let _ = art.label(stage.pace, area.x + 36.0, area.bottom() + 86.0, small)?
-        art.restore()
+    if swap > 0.0 {
+        let clip = engine.clip_frame(mut films.ad, now)?
+        project(mut engine, clip, x, swap)?
+        let accent = coldblood.anim(t, 13.2, 0.2, .InOutCubic)
+        if accent > 0.0 { let new = engine.clip_frame(mut films.accent, now)?; project(mut engine, new, x, accent)? }
     }
-    let strip = coldblood.anim(t, 6.5, 0.35, .OutCubic) - coldblood.anim(t, 11.1, 0.3, .InCubic)
-    if strip > 0.0 {
-        let area = coldblood.rect(84.0, 872.0 + 30.0 * (1.0 - strip), 460.0, 92.0)
-        art.save()
-        art.fade(strip)
-        let shape = coldblood.box_path(area, 22.0)
-        art.backdrop(shape, ground, 40.0)
-        art.stroke(shape, edge, coldblood.Stroke { width: 1.5 })
-        code_line(mut art, stage, t, 5, area.x - 50.0, area.y + 19.0, area.x + 14.0, area.w - 28.0)?
-        art.restore()
-    }
-}
-
-fn shot(t: f32, width: u64) -> (coldblood.Lens, coldblood.Camera) {
-    let (_, _, _, distance, _) = take_at(t)
-    let (middle, face) = screen_middle(108.0)
-    let k = std.f32.clamp((1.25 - distance) / (1.25 - 0.30), 0.0, 1.0)
-    // From the chair to square in front of the picture, which then fills the frame.
-    let way = blend(coldblood.v3(-0.10 + 0.012 * std.f32.sin(t * 0.5), 0.34, 1.0).unit(), face, coldblood.smoother(k.to_f64() * 1.15).to_f32()).unit()
-    let eye = middle.add(way.scale(distance))
-    let aim = middle.add(coldblood.v3(-0.135, 0.0, 0.0).scale(1.0 - k))
-    let lens = coldblood.Lens { mm: 35.0, f_stop: coldblood.mix(2.8, 5.6, k), focus: distance * 0.985 }
-    (lens, lens.camera(eye, aim, width))
 }
 
 fn blend(a: coldblood.Vec3, b: coldblood.Vec3, k: f32) -> coldblood.Vec3 { a.scale(1.0 - k).add(b.scale(k)) }
 
-fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage, frame: coldblood.Frame) needs { coldblood.Native } fails { coldblood.Failure } {
+fn shot(t: f32, width: u64) -> (coldblood.Lens, coldblood.Camera) {
+    let (_, _, _, k) = take_at(t)
+    let (middle, face) = screen_middle(108.0)
+    let lens = coldblood.Lens { mm: 35.0, f_stop: coldblood.mix(2.8, 5.6, k), breathing: 0.0 }
+    // At the end of the way the screen is as tall as the picture.
+    let distance = coldblood.mix(1.25, width.to_f32() * 35.0 / 36.0 * SCREEN_TALL / 1080.0, k)
+    // From the chair to square in front of the screen.
+    let way = blend(coldblood.v3(-0.10 + 0.012 * std.f32.sin(t * 0.5), 0.34, 1.0).unit(), face, coldblood.smoother(k.to_f64() * 1.15).to_f32()).unit()
+    lens.focus = distance * 0.985
+    let camera = lens.camera(middle.add(way.scale(distance)), middle, width)
+    // The lens shifts, like one for buildings: the laptop stands beside the column and its lines stay straight.
+    let aside = camera.forward.sub(camera.right.scale(BESIDE / camera.focal))
+    camera.focal = camera.focal * aside.length()
+    camera.forward = aside.unit()
+    (lens, camera)
+}
+
+fn room(mut engine: coldblood.Engine, stage: Stage, frame: coldblood.Frame) needs { coldblood.Native } fails { coldblood.Failure } {
     let t = frame.t.to_f32()
-    let (lamp, lid, sea, _, meeting) = take_at(t)
-    // The lens arrives on the picture and the picture takes over, then gives the room back.
-    let inside = coldblood.anim(t, 6.34, 0.16, .InOutCubic) - coldblood.anim(t, AT[6], 0.25, .InOutCubic)
-    ebb(mut art, stage.faces, t, sea, meeting)?
-    engine.paint(mut art)?
-    if inside < 1.0 {
+    let (lamp, lid, _, _) = take_at(t)
+    let actors = stage.desk.actors.clone()
+    for i in stage.desk.lid..(stage.desk.lid + 3) { actors[i].pitch = -lid * 0.017453293 }
+    // A filament is red before it is white.
+    let warm = coldblood.v3(0.170, 0.100 * (0.55 + 0.45 * lamp), 0.046 * (0.25 + 0.75 * lamp))
+    let at = LAMP.add(coldblood.v3(0.0, 0.295, 0.0))
+    let lights: Vec<coldblood.Light> = [
+        // The moon through a tall window, over the shelves and the edge of the desk.
+        coldblood.Light { at: coldblood.v3(-1.5, 1.9, -2.3), color: coldblood.v3(0.62, 0.95, 1.75), direction: coldblood.v3(1.55, -1.3, 1.2), radius: 0.20 },
+    ]
+    if lamp > 0.0 {
+        lights.push(coldblood.Light { at, color: warm.scale(0.17 * lamp), radius: 0.0 })
+        lights.push(coldblood.Light { at: at.add(coldblood.v3(0.0, -0.06, 0.0)), color: warm.scale(1.5 * lamp), direction: coldblood.v3(0.0, -1.0, 0.0), radius: 0.045 })
+    }
+    let (lens, open) = shot(t, engine.width)
+    let (_, close) = shot(t + 0.5 / engine.fps.to_f32(), engine.width)
+    let exposure = coldblood.Exposure { lens, open, close, samples: stage.samples, ambient: 0.075, ambient_tint: coldblood.v3(0.45, 0.66, 1.0), limit: 90.0, bounces: 5,
+        emission: 1.25 * coldblood.smoother((lid / 14.0).to_f64()).to_f32(), dust: 0.25 }
+    let none = coldblood.v3(0.0, 0.0, 0.0)
+    let look = coldblood.Look { sun: coldblood.v3(0.0, 1.0, 0.0), sun_color: none, zenith: none, horizon: none, fog: none, fog_density: 0.0 }
+    engine.draw_models(stage.models, actors.view_of(), lights.view_of(), exposure, look, t.to_f64())?
+    engine.finish(coldblood.Grade { film: true, exposure: 1.3, bloom: 0.05, vignette: 0.30, grain: 0.022, fringe: 1.5, contrast: 1.10, saturation: 1.08 }, frame.number)?
+}
+
+fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage, mut films: Films, frame: coldblood.Frame)
+    needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
+    let t = frame.t.to_f32()
+    let (_, _, sea, _) = take_at(t)
+    // The lens arrives on the screen and the film takes over, then gives the room back.
+    let full = coldblood.anim(t, AT[4] + 0.98, 0.14, .InOutCubic) - coldblood.anim(t, AT[5] + 0.03, 0.14, .InOutCubic)
+    if full < 1.0 {
+        // On the screen of the laptop the planner slides away from the films.
+        let slide = coldblood.anim(t, AT[4], 0.45, .InOutCubic)
+        if slide > 0.0 { play(mut engine, mut films, t, 0.0)?; engine.finish_composite()? }
+        if slide < 1.0 {
+            let rest = coldblood.Path.new()
+            rest.rectangle(coldblood.rect(0.0, 0.0, 1920.0 * (1.0 - slide), 1080.0))
+            if slide > 0.0 { art.push_clip(rest) }
+            ebb(mut art, stage.faces, t, sea)?
+            if slide > 0.0 { art.pop_clip() }
+            engine.paint(mut art)?
+        }
         engine.show_on(stage.models)?
-        let actors = stage.desk.actors.clone()
-        for i in stage.desk.lid..(stage.desk.lid + 3) { actors[i].pitch = -lid * 0.017453293 }
-        let warm = coldblood.v3(0.170, 0.100, 0.046)
-        let at = LAMP.add(coldblood.v3(0.0, 0.295, 0.0))
-        let lights: Vec<coldblood.Light> = [
-            // The moon through a tall window, over the shelves and the edge of the desk.
-            coldblood.Light { at: coldblood.v3(-1.5, 1.9, -2.3), color: coldblood.v3(0.62, 0.95, 1.75), direction: coldblood.v3(1.55, -1.3, 1.2), radius: 0.20 },
-        ]
-        if lamp > 0.0 {
-            lights.push(coldblood.Light { at, color: warm.scale(0.17 * lamp), radius: 0.0 })
-            lights.push(coldblood.Light { at: at.add(coldblood.v3(0.0, -0.06, 0.0)), color: warm.scale(1.5 * lamp), direction: coldblood.v3(0.0, -1.0, 0.0), radius: 0.045 })
-        }
-        let (lens, open) = shot(t, engine.width)
-        let (_, close) = shot(t + 0.5 / engine.fps.to_f32(), engine.width)
-        let exposure = coldblood.Exposure { lens, open, close, samples: stage.samples, ambient: 0.075, ambient_tint: coldblood.v3(0.45, 0.66, 1.0), limit: 90.0, bounces: 5,
-            emission: 1.25 * coldblood.smoother((lid / 14.0).to_f64()).to_f32(), dust: 0.25 }
-        let none = coldblood.v3(0.0, 0.0, 0.0)
-        let look = coldblood.Look { sun: coldblood.v3(0.0, 1.0, 0.0), sun_color: none, zenith: none, horizon: none, fog: none, fog_density: 0.0 }
-        engine.draw_models(stage.models, actors.view_of(), lights.view_of(), exposure, look, t.to_f64())?
-        engine.finish(coldblood.Grade { film: true, exposure: 1.3, bloom: 0.05, vignette: 0.30, grain: 0.022, fringe: 1.5, contrast: 1.10, saturation: 1.08 }, frame.number)?
-        if inside > 0.0 {
-            art.push_layer(inside)
-            ebb(mut art, stage.faces, t, sea, meeting)?
-            art.pop_layer()
-        }
+        room(mut engine, stage, frame)?
     }
-    editor(mut art, stage, t)?
-    if t > 15.7 {
-        let white = coldblood.color(0xFFFFFFu32)
-        let runs: Vec<coldblood.Run> = [coldblood.run("Coldblood", coldblood.style(stage.faces.serif, 148.0, white, -0.03))]
-        let block = art.set(runs.view_of())?
-        art.reveal(block, 92.0, 330.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.03, length: 0.5 }, t - 15.95)
-        art.save()
-        art.fade(coldblood.anim(t, 16.4, 0.4))
-        let _ = art.label("Launch videos, written in code.", 98.0, 590.0, coldblood.style(stage.faces.regular, 46.0, white.alpha(0.92)))?
-        art.restore()
-        art.save()
-        art.fade(coldblood.anim(t, 16.7, 0.4))
-        let _ = art.label(stage.facts, 98.0, 652.0, coldblood.style(stage.faces.regular, 29.0, white.alpha(0.66)))?
-        art.restore()
+    if full > 0.0 {
+        if full < 1.0 {
+            // Both are drawn: the film over a copy of the room.
+            let seen = engine.finished()
+            play(mut engine, mut films, t, BESIDE)?
+            engine.layer(seen, coldblood.Layer { pose: coldblood.Transform { opacity: 1.0 - full } })?
+        } else { play(mut engine, mut films, t, BESIDE)? }
+        engine.finish_composite()?
     }
+    column(mut art, stage.faces, stage.pages, t, stage.pace, stage.facts)?
     engine.paint(mut art)?
 }
 
 fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
     let wav = coldblood.option(args, "--sound", "")
     if wav.len > 0 {
-        soundtrack(wav.clone(), 18.3)?
+        soundtrack(wav.clone(), LENGTH)?
         coldblood.loudness("ffmpeg", wav, "$wav.wav", -14.0, RATE)?
         return
     }
     let engine = coldblood.Engine.open(coldblood.Format { width: 1920, height: 1080, fps: 30 }, coldblood.Tools.from_args(args))?
+    defer engine.free_compositor()?
     let art = engine.artboard()?
     let fonts = coldblood.option(args, "--fonts", "C:/Windows/Fonts")
     let faces = Faces { serif: art.font("$fonts/georgia.ttf")?, bold: art.font("$fonts/seguisb.ttf")?, regular: art.font("$fonts/segoeui.ttf")?, mono: art.font("$fonts/CascadiaMono.ttf")? }
     let desk = furnish(coldblood.option(args, "--assets", "assets"))?
     let models = coldblood.Models.cast(mut engine, desk.cast)?
-    let stage = Stage { desk, models, faces, takes: read_takes(coldblood.option(args, "--source", "takes.blood"))?,
+    let stage = Stage { desk, models, faces, pages: read_pages(coldblood.option(args, "--code", "examples"))?,
         samples: if coldblood.flag(args, "--rough") { 12i32 } else { 48i32 },
         pace: coldblood.option(args, "--pace", "The waiting is cut out."), facts: coldblood.option(args, "--facts", " ") }
+    // Each film runs on its own clock, set so that its change falls on the beat.
+    let scenes = coldblood.option(args, "--scenes", "scenes")
+    let films = Films {
+        blocks: engine.clip("$scenes/blocks/picture.mp4", coldblood.ClipTime { start: 0.85 })?,
+        phone: engine.clip("$scenes/phone/picture.mp4", coldblood.ClipTime { start: 4.0 })?,
+        ad: engine.clip("$scenes/ad/picture.mp4", coldblood.ClipTime { start: 7.7 })?,
+        accent: engine.clip("$scenes/ad-accent/picture.mp4", coldblood.ClipTime { start: 7.7 })?,
+        last: engine.canvas()?,
+    }
+    defer close(mut engine, move films)?
     let shots: Vec<coldblood.Shot> = [
-        coldblood.Shot { name: "desk", start: 0.0, end: 6.5 },
-        coldblood.Shot { name: "ebb", start: 6.5, end: 12.2 },
-        coldblood.Shot { name: "back", start: 12.2, end: 18.3 },
+        coldblood.Shot { name: "desk", start: 0.0, end: 5.7 },
+        coldblood.Shot { name: "films", start: 5.7, end: 14.5 },
+        coldblood.Shot { name: "back", start: 14.5, end: LENGTH },
     ]
     coldblood.render(mut engine, shots.view_of(), coldblood.Job.from_args(args)?) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
-        try draw(mut e, mut art, stage, frame)
+        try draw(mut e, mut art, stage, mut films, frame)
     }?
 }
 

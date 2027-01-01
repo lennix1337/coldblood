@@ -8,120 +8,117 @@ pub struct Take {
     lamp: f32,
     /// Degrees the laptop stands open.
     lid: f32,
-    /// Colour of the product: its sea, its sky, and the light its screen throws on the desk.
+    /// Colour of the planner: its sea, its sky, and the light its screen throws on the desk.
     sea: u32,
-    /// Metres from the lens to the screen.
-    distance: f32,
-    /// Hour of the meeting in the planner; the pitch gets the hour it leaves.
-    meeting: f32,
+    /// The lens goes into the laptop, which plays the other films.
+    inside: bool,
 }
 
 /// The seconds at which each take replaces the one before it.
-const AT: [f32; 9] = [0.0, 0.55, 1.75, 3.65, 5.2, 9.55, 12.2, 13.8, 15.1]
+const AT: [f32; 8] = [0.0, 0.5, 1.5, 3.0, 4.5, 14.5, 15.2, 15.85]
 
 /// The code in the picture is read from these lines.
-const TAKES: [Take; 9] = [
+const TAKES: [Take; 8] = [
     Take {
         lamp: 0.0,
         lid: 0.0,
         sea: 0x12A6B0,
-        distance: 1.25,
-        meeting: 10.5,
+        inside: false,
     },
     Take {
         lamp: 1.0,
         lid: 0.0,
         sea: 0x12A6B0,
-        distance: 1.25,
-        meeting: 10.5,
+        inside: false,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0x12A6B0,
-        distance: 1.25,
-        meeting: 10.5,
+        inside: false,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0xFF5A3C,
-        distance: 1.25,
-        meeting: 10.5,
+        inside: false,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0xFF5A3C,
-        distance: 0.30,
-        meeting: 10.5,
+        inside: true,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0xFF5A3C,
-        distance: 0.30,
-        meeting: 14.5,
-    },
-    Take {
-        lamp: 1.0,
-        lid: 108.0,
-        sea: 0xFF5A3C,
-        distance: 1.25,
-        meeting: 14.5,
+        inside: false,
     },
     Take {
         lamp: 1.0,
         lid: 0.0,
         sea: 0xFF5A3C,
-        distance: 1.25,
-        meeting: 14.5,
+        inside: false,
     },
     Take {
         lamp: 0.0,
         lid: 0.0,
         sea: 0xFF5A3C,
-        distance: 1.25,
-        meeting: 14.5,
+        inside: false,
     },
 ]
 
-/// Share of the way from take `i - 1` to take `i` at `t`: a lamp is quick, a lid and a camera have weight.
-fn arrival(i: u64, t: f32) -> f32 {
-    let length = [1.0f32, 0.35, 1.3, 0.7, 1.35, 1.15, 1.5, 0.95, 0.45][i]
-    coldblood.smoother(((t - AT[i]) / length).to_f64()).to_f32()
+/// One value changed in the code of another example. Its film is rendered with the new value, and until the change
+/// is due the old value would have drawn the same.
+pub struct Edit {
+    file: str,
+    /// When its code appears beside the picture, and when the value changes.
+    from: f32, at: f32,
+    /// Start of the line, and its value before and after.
+    line: str, old: str, new: str,
 }
 
-/// Every value at `t`, moving to each take in turn.
-pub fn take_at(t: f32) -> (f32, f32, coldblood.Color, f32, f32) {
+fn edits() -> Vec<Edit> {
+    [
+        Edit { file: "blocks", from: 5.62, at: 6.85, line: "const GATHER: f64 = ", old: "9.0", new: "6.0" },
+        Edit { file: "tracked-phone", from: 9.15, at: 10.0, line: "const LIFT: f64 = ", old: "9.0", new: "6.0" },
+        Edit { file: "app-ad", from: 12.1, at: 13.2, line: "const VIOLET: u32 = ", old: "0x6C4CF1", new: "0xFF7A1A" },
+    ]
+}
+
+/// A lid is heavy: it starts slowly, gains speed, and settles a little past where it stops.
+fn opened(u: f32) -> f32 {
+    let k = coldblood.smoother((std.f32.pow(std.f32.clamp(u / 0.80, 0.0, 1.0), 1.35)).to_f64()).to_f32()
+    let rest = std.f32.max(u - 0.72, 0.0)
+    k + 0.10 * std.f32.sin(rest * 11.0) * std.f32.exp(-rest * 7.0) * k
+}
+
+/// It falls shut, and the air under it slows the last of the way.
+fn shut(u: f32) -> f32 {
+    let k = std.f32.clamp(u, 0.0, 1.0)
+    let fall = std.f32.pow(k, 2.6)
+    fall + (1.0 - fall) * 0.22 * k * k
+}
+
+/// Share of the way from take `i - 1` to take `i` at `t`.
+fn arrival(i: u64, t: f32) -> f32 {
+    let u = (t - AT[i]) / [1.0f32, 0.18, 1.35, 0.7, 1.15, 1.10, 0.72, 0.30][i]
+    if i == 2 { opened(std.f32.max(u, 0.0)) } else if i == 6 { shut(u) } else { coldblood.smoother(u.to_f64()).to_f32() }
+}
+
+/// Lamp, lid, colour and how far the lens is inside at `t`, moving to each take in turn.
+pub fn take_at(t: f32) -> (f32, f32, coldblood.Color, f32) {
     let lamp = TAKES[0].lamp
     let lid = TAKES[0].lid
     let sea = coldblood.color(TAKES[0].sea)
-    let distance = TAKES[0].distance
-    let meeting = TAKES[0].meeting
+    let inside = 0.0f32
     for i in 1u64..TAKES.len() {
         let k = arrival(i, t)
         lamp = coldblood.mix(lamp, TAKES[i].lamp, k)
         lid = coldblood.mix(lid, TAKES[i].lid, k)
         sea = sea.mix(coldblood.color(TAKES[i].sea), k)
-        distance = coldblood.mix(distance, TAKES[i].distance, k)
-        meeting = coldblood.mix(meeting, TAKES[i].meeting, k)
+        inside = coldblood.mix(inside, if TAKES[i].inside { 1.0f32 } else { 0.0f32 }, k)
     }
-    (lamp, lid, sea, distance, meeting)
-}
-
-/// The lines of every take, as they stand in this file.
-pub fn read_takes(path: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let takes: Vec<Vec<str>> = []
-    let inside = false
-    for line in std.sys.Fs.read_text(path)?.split("\n") {
-        let text = line.trim_end()
-        if text == "    Take {" { takes.push([]); inside = true }
-        if inside {
-            let last = takes.len() - 1
-            takes[last].push(text[4u64..text.len()].clone())
-        }
-        if text == "    }," { inside = false }
-    }
-    takes
+    (lamp, lid, sea, inside)
 }
