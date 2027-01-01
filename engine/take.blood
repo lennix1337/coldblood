@@ -1,0 +1,480 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// A talking take and its words: which parts stay, and the editable cut file that records it.
+namespace coldblood
+
+/// One spoken word with its times in the take, in seconds.
+pub struct Word { pub text: str, pub start: f64, pub end: f64 }
+
+/// One line of the cut file: a stretch of a take, kept or dropped, with the words in it. `early` is how much
+/// sooner its sound starts than its picture, `late` how long it runs past it.
+pub struct Cut { pub keep: bool, pub a: f64, pub b: f64, pub text: str, pub why: str,
+    pub take: u64 = 0, pub early: f64 = 0.0, pub late: f64 = 0.0 }
+
+/// A recording the film is cut from: the camera file, its timed words and, if the sound was recorded
+/// apart, the microphone file.
+pub struct Take { pub video: str, pub words: str, pub mic: str = "" }
+
+/// The editable cut file: the takes and what happens to each stretch of them.
+pub struct CutFile { pub takes: Vec<Take>, pub cuts: Vec<Cut> }
+
+pub struct CutRules {
+    /// A longer silence between two kept words is cut out.
+    pub max_pause: f64 = 0.45,
+    /// Air left before the first word and after the last word of a piece.
+    pub lead: f64 = 0.08,
+    pub tail: f64 = 0.14,
+}
+
+priv fn word_field(value: std.json.Value, key: str) -> Option<str> {
+    if value.get_view(key) is .Some(v) {
+        if v.as_str() is .Some(text) { return .Some(text) }
+    }
+    .None
+}
+
+priv fn number_field(value: std.json.Value, key: str) -> Option<f64> {
+    if value.get_view(key) is .Some(v) { return v.as_f64() }
+    .None
+}
+
+priv fn words_from(value: std.json.Value, mut out: Vec<Word>) {
+    if value.is_array() {
+        for i in 0u64..value.len() {
+            if value.at_view(i) is .Some(item) { words_from(item, mut out) }
+        }
+        return
+    }
+    // A segment holds its words; a file holds segments.
+    if value.get_view("words") is .Some(list) { words_from(list, mut out); return }
+    if value.get_view("segments") is .Some(list) { words_from(list, mut out); return }
+    let text = if word_field(value, "word") is .Some(t) { t } else { word_field(value, "text") ?? "" }
+    let start = number_field(value, "start")
+    let end = number_field(value, "end")
+    if start is .Some(a) {
+        if end is .Some(b) {
+            let clean = std.text.trim(text)
+            if clean.len() > 0 && a >= 0.0 { out.push(Word { text: clean, start: a, end: std.f64.max(b, a + 0.01) }) }
+        }
+    }
+}
+
+/// The word times of any Whisper-like tool: a list of `{word|text, start, end}`, or the same inside
+/// `words` or `segments[].words`.
+pub fn words_read(path: str) -> Vec<Word> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Failure } {
+    let file = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
+    let out: Vec<Word> = []
+    words_from(file, mut out)
+    if out.len() == 0 { fail Failure { what: "no timed words in $path" } }
+    out.sort_by_key({ w => (w.start * 1000.0).to_u64() })
+    out
+}
+
+/// Lower-case letters and digits of a word; accents stay.
+pub fn word_plain(word: str) -> str {
+    let out = ""
+    for c in std.text.lower(word).chars() {
+        let code: u32 = c
+        let ascii = (code >= 97u32 && code <= 122u32) || (code >= 48u32 && code <= 57u32)
+        // Latin letters with accents; typographic quotes, dashes and the ellipsis are punctuation.
+        let accented = code >= 192u32 && code < 0x2000u32
+        if ascii || accented { out.push_scalar(code) }
+    }
+    out
+}
+
+priv fn ends_sentence(text: str) -> bool {
+    text.ends_with(".") || text.ends_with("?") || text.ends_with("!")
+}
+
+priv fn listed(word: str, list: [str]) -> bool {
+    for item in list {
+        if item == word { return true }
+    }
+    false
+}
+
+/// The same word, allowing one slip of the transcriber in longer words.
+priv fn alike(a: str, b: str) -> bool {
+    if a == b { return a.len() > 0 }
+    if a.len() < 5 || b.len() < 5 { return false }
+    std.text.damerau_levenshtein(a, b, 1u64) is .Some(_)
+}
+
+/// Hesitation sounds of English, Portuguese and Italian: always dropped.
+priv fn hesitation(plain: str) -> bool {
+    listed(plain, ["um", "uh", "uhm", "umm", "uhh", "erm", "er", "hm", "hmm", "mm", "mmm", "mhm", "ah", "ahm", "ahn", "ãh", "hã", "éé", "ééé", "eh", "ehm", "hum"])
+}
+
+/// Discourse words dropped only when they stand alone between pauses or commas.
+priv fn isolated_filler(words: [Word], i: u64) -> u64 {
+    let here = word_plain(words[i].text)
+    let next = if i + 1 < words.len() { word_plain(words[i + 1].text) } else { "" }
+    let pair = "$here $next"
+    let size: u64 = if listed(pair, ["you know", "i mean"]) { 2u64 }
+        else if listed(here, ["like", "tipo", "né", "é", "sabe", "cioè", "diciamo", "insomma", "capito"]) { 1u64 }
+        else { 0u64 }
+    if size == 0 { return 0u64 }
+    let last = i + size - 1
+    let before = i == 0 || words[i].start - words[i - 1].end >= 0.12 || words[i - 1].text.ends_with(",") || ends_sentence(words[i - 1].text)
+    let after = words[last].text.ends_with(",") || ends_sentence(words[last].text) || (last + 1 < words.len() && words[last + 1].start - words[last].end >= 0.12)
+    if before && after { size } else { 0u64 }
+}
+
+/// Words a speaker doubles on purpose.
+priv fn doubled_on_purpose(plain: str) -> bool {
+    listed(plain, ["very", "really", "no", "yes", "bye", "muito", "muita", "não", "sim", "molto", "molta", "tanto", "sì"])
+}
+
+/// How many words `a` (from `at`) and `b` share in order: longest common subsequence.
+priv fn shared(a: [str], b: [str]) -> u64 {
+    let row: Vec<u64> = Vec.filled<u64>(b.len() + 1, 0u64)
+    for i in 0u64..a.len() {
+        let diagonal = 0u64
+        for j in 1u64..(b.len() + 1) {
+            let above = row[j]
+            row[j] = if alike(a[i], b[j - 1]) { diagonal + 1 } else { std.num.max(row[j], row[j - 1]) }
+            diagonal = above
+        }
+    }
+    row[b.len()]
+}
+
+/// Marks why each word is dropped; an empty reason keeps it.
+priv fn clean_words(words: [Word], mut why: Vec<str>) {
+    let n = words.len()
+    let i = 0u64
+    while i < n {
+        if why[i].len() == 0 {
+            let plain = word_plain(words[i].text)
+            if plain.len() == 0 || hesitation(plain) { why[i] = "filler" }
+            else if words[i].text.ends_with("-") { why[i] = "broken word" }
+            // Transcribers write a word cut off midway as a lone dash after it, then the word again.
+            else if i + 2 < n && words[i + 1].text == "-" && word_plain(words[i + 2].text).starts_with(plain) { why[i] = "broken word" }
+            else {
+                let size = isolated_filler(words, i)
+                for k in i..(i + size) { why[k] = "filler" }
+            }
+        }
+        i += 1
+    }
+}
+
+/// Indices of the words still kept.
+priv fn live(why: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..why.len() {
+        if why[i].len() == 0 { out.push(i) }
+    }
+    out
+}
+
+/// A stutter or a restart: the same words said again right after ("we can, we can do it") keep the last try.
+priv fn drop_restarts(words: [Word], mut why: Vec<str>) {
+    let at = live(why.view_of())
+    let plain: Vec<str> = []
+    for i in at { plain.push(word_plain(words[i].text)) }
+    let n = at.len()
+    let i = 0u64
+    while i < n {
+        let cut = 0u64
+        // The same one to four words twice in a row.
+        for back in 0u64..4u64 {
+            let size = 4u64 - back
+            if cut > 0 || i + 2 * size > n { continue }
+            let same = true
+            for k in 0u64..size { if plain[i + k] != plain[i + size + k] { same = false } }
+            if same && !(size == 1 && doubled_on_purpose(plain[i])) { cut = size }
+        }
+        // Three words come back a little later, inside the same sentence: the first attempt was abandoned.
+        if cut == 0 && i + 3 < n {
+            for j in (i + 3)..std.num.min(i + 13, n - 2) {
+                if cut > 0 { break }
+                if plain[j] != plain[i] || plain[j + 1] != plain[i + 1] || plain[j + 2] != plain[i + 2] { continue }
+                let closed = false
+                for k in i..j { if ends_sentence(words[at[k]].text) { closed = true } }
+                if !closed { cut = j - i }
+            }
+        }
+        for k in i..(i + cut) { why[at[k]] = "restart" }
+        i += if cut > 0 { cut } else { 1u64 }
+    }
+}
+
+priv struct Sentence { from: u64, to: u64 }
+
+/// A whole line said twice: the earlier try goes.
+priv fn drop_retakes(words: [Word], mut why: Vec<str>) {
+    let at = live(why.view_of())
+    let sentences: Vec<Sentence> = []
+    let from = 0u64
+    for k in 0u64..at.len() {
+        let last = k + 1 == at.len()
+        if last || ends_sentence(words[at[k]].text) || words[at[k + 1]].start - words[at[k]].end > 0.8 {
+            sentences.push(Sentence { from, to: k + 1 })
+            from = k + 1
+        }
+    }
+    let texts: Vec<Vec<str>> = []
+    for s in sentences {
+        let list: Vec<str> = []
+        for k in s.from..s.to { list.push(word_plain(words[at[k]].text)) }
+        texts.push(list)
+    }
+    for i in 0u64..sentences.len() {
+        let size = texts[i].len()
+        for j in (i + 1)..std.num.min(i + 4, sentences.len()) {
+            let prefix = 0u64
+            while prefix < std.num.min(size, texts[j].len()) && alike(texts[i][prefix], texts[j][prefix]) { prefix += 1 }
+            let open = !ends_sentence(words[at[sentences[i].to - 1]].text)
+            let fragment = open && size >= 2 && size <= 5 && prefix + 1 >= size && prefix >= 2
+            let again = size >= 3 && prefix >= 2 && 10 * shared(texts[i].view_of(), texts[j].view_of()) >= 7 * size && 10 * texts[j].len() >= 8 * size
+            if fragment || again {
+                for k in sentences[i].from..sentences[i].to { why[at[k]] = "earlier take" }
+                break
+            }
+        }
+    }
+}
+
+priv struct Try { from: u64, to: u64, score: f64 }
+
+/// Where `line` is said from word `i` on, and how much of it is there.
+priv fn match_line(plain: [str], line: [str], i: u64) -> Try {
+    let matched = 0u64
+    let misses = 0u64
+    let last = i
+    let k = 0u64
+    let j = i
+    while j < plain.len() && k < line.len() {
+        if alike(plain[j], line[k]) {
+            matched += 1
+            k += 1
+            last = j
+            j += 1
+        } else if k + 1 < line.len() && alike(plain[j], line[k + 1]) {
+            k += 1
+        } else {
+            if !hesitation(plain[j]) { misses += 1 }
+            if misses > 2 + line.len() / 4 { break }
+            j += 1
+        }
+    }
+    Try { from: i, to: last + 1, score: matched.to_f64() / line.len().to_f64() }
+}
+
+/// With a script: the last complete try of each line, in the order of the script.
+priv fn follow_script(words: [Word], script: [str], mut why: Vec<str>) -> Vec<u64> needs { std.sys.Stdio } {
+    let plain: Vec<str> = []
+    for w in words { plain.push(word_plain(w.text)) }
+    let order: Vec<u64> = []
+    let used: Vec<bool> = Vec.filled<bool>(words.len(), false)
+    for raw in script {
+        let line: Vec<str> = []
+        for part in raw.split(" ") {
+            let p = word_plain(part)
+            if p.len() > 0 { line.push(p) }
+        }
+        if line.len() == 0 || raw.starts_with("#") { continue }
+        let tries: Vec<Try> = []
+        let best = 0.0
+        for i in 0u64..words.len() {
+            if !alike(plain[i], line[0]) && !(line.len() > 1 && alike(plain[i], line[1])) { continue }
+            let found = match_line(plain.view_of(), line.view_of(), i)
+            best = std.f64.max(best, found.score)
+            tries.push(found)
+        }
+        if best < 0.5 {
+            std.sys.Stdio.eprintln("not in the take: $raw")
+            continue
+        }
+        let floor = std.f64.max(std.f64.min(best, 0.75), best - 0.15)
+        let pick: Option<Try> = .None
+        for t in tries {
+            if t.score < floor { continue }
+            // A start inside the chosen try is the same try read from its second word: keep the fuller one.
+            let inside = if pick is .Some(p) { t.from < p.to && t.score < p.score } else { false }
+            if !inside { pick = .Some(Try { from: t.from, to: t.to, score: t.score }) }
+        }
+        if pick is .Some(t) {
+            for k in t.from..t.to {
+                if !used[k] { order.push(k); used[k] = true }
+            }
+        }
+    }
+    for i in 0u64..words.len() {
+        if !used[i] && why[i].len() == 0 { why[i] = "not in the script" }
+    }
+    order
+}
+
+/// The quietest point of `level` (one value per 5 ms) in `lo..hi`, preferring times near `want`.
+priv fn quiet_point(level: [f32], lo: f64, hi: f64, want: f64) -> f64 {
+    if hi - lo < 0.01 || level.len() == 0 { return std.f64.max(lo, std.f64.min(want, hi)) }
+    let first = (std.f64.max(lo, 0.0) * 200.0).to_u64()
+    let last = std.num.min((std.f64.max(hi, 0.0) * 200.0).to_u64(), level.len() - 1)
+    let best = want
+    let cost = 1.0e20
+    for i in first..(last + 1) {
+        let t = (i.to_f64() + 0.5) / 200.0
+        let here = level[i].to_f64() + 0.02 * std.f64.abs(t - want)
+        if here < cost { cost = here; best = t }
+    }
+    std.f64.max(lo, std.f64.min(best, hi))
+}
+
+priv fn joined(words: [Word], from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        if i > from { out.push(" ") }
+        out.push(words[i].text)
+    }
+    out
+}
+
+/// Decides the cuts of a take. `script` may be empty. `level` is the loudness of the take in steps of 5 ms,
+/// used to place each cut on the quietest point between two words, never inside one.
+pub fn cuts_decide(words: [Word], script: [str], level: [f32], take: u64 = 0, rules: CutRules = CutRules {}) -> Vec<Cut> needs { std.sys.Stdio } {
+    let why: Vec<str> = Vec.with_capacity<str>(words.len())
+    for _ in 0u64..words.len() { why.push("") }
+    clean_words(words, mut why)
+    let order: Vec<u64> = []
+    let scripted = script.len() > 0
+    if scripted {
+        order = follow_script(words, script, mut why)
+        let kept: Vec<u64> = []
+        for i in order { if why[i].len() == 0 { kept.push(i) } }
+        order = kept
+    } else {
+        drop_restarts(words, mut why)
+        drop_retakes(words, mut why)
+        drop_restarts(words, mut why)
+        order = live(why.view_of())
+    }
+    let n = words.len()
+    let out: Vec<Cut> = []
+    let start = 0u64
+    while start < order.len() {
+        let end = start + 1
+        while end < order.len() && order[end] == order[end - 1] + 1 && words[order[end]].start - words[order[end - 1]].end <= rules.max_pause { end += 1 }
+        let first = order[start]
+        let last = order[end - 1]
+        let before = if first == 0 { 0.0 } else { std.f64.min(words[first - 1].end, words[first].start) }
+        let after = if last + 1 == n { words[last].end + 0.5 } else { std.f64.max(words[last + 1].start, words[last].end) }
+        let a = quiet_point(level, std.f64.max(before, words[first].start - 0.22), words[first].start, std.f64.max(words[first].start - rules.lead, before))
+        let b = quiet_point(level, words[last].end, std.f64.min(after, words[last].end + 0.3), std.f64.min(words[last].end + rules.tail, after))
+        // A scrap between two drops is heard as a glitch, not as a word; so is a lone word that the speaker
+        // leaves to start again.
+        let hanging = first == last && last + 1 < n && why[last + 1] == "broken word" && !ends_sentence(words[last].text)
+        if !scripted && b - a < 0.15 { for k in first..(last + 1) { why[k] = "too short" } }
+        else if !scripted && hanging { why[first] = "left hanging" }
+        else { out.push(Cut { keep: true, a, b, take, text: joined(words, first, last + 1), why: "" }) }
+        start = end
+    }
+    // The dropped words, so that they can be brought back by hand.
+    let i = 0u64
+    while i < n {
+        if why[i].len() == 0 { i += 1; continue }
+        let j = i + 1
+        while j < n && why[j] == why[i] && words[j].start - words[j - 1].end <= rules.max_pause { j += 1 }
+        let line = Cut { keep: false, a: words[i].start, b: words[j - 1].end, take, text: joined(words, i, j), why: why[i].clone() }
+        out.push(line)
+        i = j
+    }
+    // Without a script the file reads in the order of the take.
+    if !scripted { out.sort_by_key({ c => (c.a * 1000.0).to_u64() }) }
+    out
+}
+
+/// Where the last kept line of a film should end: `tail` seconds after its last word, as far as the take
+/// goes (`length`) and short of the next thing said in it. Never before `b`.
+pub fn breath(b: f64, words: [Word], length: f64, tail: f64 = 0.4) -> f64 {
+    let said = 0.0
+    let next = length
+    for w in words {
+        if (w.start + w.end) / 2.0 < b { said = std.f64.max(said, w.end) }
+        else { next = std.f64.min(next, w.start) }
+    }
+    std.f64.max(b, std.f64.min(said + tail, next))
+}
+
+priv fn seconds(t: f64) -> str {
+    let n = std.f64.round(std.f64.max(t, 0.0) * 1000.0).to_u64()
+    let ms = n % 1000
+    let pad = if ms < 10 { "00" } else if ms < 100 { "0" } else { "" }
+    "${n / 1000}.$pad$ms"
+}
+
+/// Writes the cut file. Paths are kept as given, so keep running from the same folder.
+pub fn cuts_write(path: str, file: CutFile) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = "# The film plays the `keep` lines in this order. Edit the times, move lines, or change\n# `drop` to `keep`, then run again. Lines: keep|drop start end [early=s] [late=s] | words | reason\n"
+    for n in 0u64..file.takes.len() {
+        let mic = if file.takes[n].mic.len() > 0 { " mic=${file.takes[n].mic}" } else { "" }
+        out.push("take ${file.takes[n].video} words=${file.takes[n].words}$mic\n")
+        for cut in file.cuts {
+            if cut.take != n { continue }
+            let mark = if cut.keep { "keep" } else { "drop" }
+            let reason = if cut.why.len() > 0 { " | ${cut.why}" } else { "" }
+            let early = if cut.early > 0.0 { " early=${seconds(cut.early)}" } else { "" }
+            let late = if cut.late > 0.0 { " late=${seconds(cut.late)}" } else { "" }
+            out.push("$mark ${seconds(cut.a)} ${seconds(cut.b)}$early$late | ${cut.text}$reason\n")
+        }
+    }
+    std.sys.Fs.write_atomic(path, out)?
+}
+
+priv fn cut_time(text: str, line: str) -> f64 fails { Failure } {
+    let t = std.num.parse_f64(text) catch { _ => fail Failure { what: "bad time in cut line: $line" } }
+    if !(t >= 0.0 && t <= 1000000.0) { fail Failure { what: "bad time in cut line: $line" } }
+    t
+}
+
+/// Splits on spaces; a quoted stretch stays one piece.
+pub fn pieces(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let quoted = false
+    let piece = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 34u32 { quoted = !quoted }
+        else if !quoted && (code == 32u32 || code == 9u32 || code == 13u32) {
+            if piece.len() > 0 { out.push(piece.clone()) }
+            piece = ""
+        } else { piece.push_scalar(code) }
+    }
+    if piece.len() > 0 { out.push(piece) }
+    out
+}
+
+pub fn cuts_read(path: str) -> CutFile needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Failure } {
+    let takes: Vec<Take> = []
+    let cuts: Vec<Cut> = []
+    for raw in std.sys.Fs.read_text(path)?.split("\n") {
+        let line = std.text.trim(raw)
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let parts = line.split("|")
+        let head = pieces(parts[0])
+        if head.len() >= 2 && head[0] == "take" {
+            let take = Take { video: head[1].clone(), words: "" }
+            for i in 2u64..head.len() {
+                if head[i].starts_with("words=") { take.words = std.text.replace(head[i], "words=", "") }
+                if head[i].starts_with("mic=") { take.mic = std.text.replace(head[i], "mic=", "") }
+            }
+            takes.push(take)
+            continue
+        }
+        if head.len() < 3 || (head[0] != "keep" && head[0] != "drop") { fail Failure { what: "bad cut line: $line" } }
+        if takes.len() == 0 { fail Failure { what: "the cut file needs a `take` line before its cuts" } }
+        let cut = Cut {
+            keep: head[0] == "keep", a: cut_time(head[1], line)?, b: cut_time(head[2], line)?, take: takes.len() - 1,
+            text: if parts.len() > 1 { std.text.trim(parts[1]) } else { "" },
+            why: if parts.len() > 2 { std.text.trim(parts[2]) } else { "" },
+        }
+        for i in 3u64..head.len() {
+            if head[i].starts_with("early=") { cut.early = cut_time(std.text.replace(head[i], "early=", ""), line)? }
+            if head[i].starts_with("late=") { cut.late = cut_time(std.text.replace(head[i], "late=", ""), line)? }
+        }
+        if !(cut.b > cut.a) { fail Failure { what: "a cut needs start < end: $line" } }
+        cuts.push(cut)
+    }
+    CutFile { takes, cuts }
+}

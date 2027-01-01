@@ -17,6 +17,7 @@ extern service Ort {
     @indirect fn cpu_memory(fp: u64, allocator_kind: i32, memory_kind: i32, mut out: u64) -> u64
     @indirect fn tensor(fp: u64, memory: u64, @ptr data: [f32], bytes: u64, @ptr shape: [i64], rank: u64, element: i32, mut out: u64) -> u64
     @indirect fn run(fp: u64, session: u64, run_options: u64, @ptr input_names: [u64], @ptr inputs: [u64], input_count: u64, @ptr output_names: [u64], output_count: u64, mut out: u64) -> u64
+    @indirect fn run_all(fp: u64, session: u64, run_options: u64, @ptr input_names: [u64], @ptr inputs: [u64], input_count: u64, @ptr output_names: [u64], output_count: u64, @ptr mut out: [u64]) -> u64
     @indirect fn type_and_shape(fp: u64, value: u64, mut out: u64) -> u64
     @indirect fn dimension_count(fp: u64, info: u64, mut out: u64) -> u64
     @indirect fn dimensions(fp: u64, info: u64, @ptr mut out: [i64], count: u64) -> u64
@@ -86,6 +87,27 @@ pub fn Model.open(runtime: str, path: str) -> Model needs { Native } fails { Fai
     Model { api, session, memory, input, output }
 }
 
+priv fn tensor_of(api: u64, value: u64) -> (Vec<f32>, Vec<u64>) needs { Com, Ort } fails { Failure } {
+    let info: u64 = 0
+    ort_check(api, Ort.type_and_shape(entry(api, 65u64), value, mut info), "onnx output")?
+    let rank: u64 = 0
+    ort_check(api, Ort.dimension_count(entry(api, 61u64), info, mut rank), "onnx output")?
+    let dims: Vec<i64> = Vec.filled<i64>(rank, 0i64)
+    ort_check(api, Ort.dimensions(entry(api, 62u64), info, mut dims, rank), "onnx output")?
+    let sizes: Vec<u64> = []
+    let count = 1u64
+    for d in dims {
+        sizes.push(d.to_u64())
+        count *= d.to_u64()
+    }
+    let at: u64 = 0
+    ort_check(api, Ort.tensor_data(entry(api, 51u64), value, mut at), "onnx output")?
+    let out: Vec<f32> = Vec.filled<f32>(count, 0.0)
+    Ort.copy_floats(mut out, at, count * 4)
+    Ort.release(entry(api, 99u64), info)
+    (out, sizes)
+}
+
 /// Runs the model on `data` of the given shape; returns the output and its shape.
 pub fn Model.run(model: Model, data: Vec<f32>, shape: Vec<i64>) -> (Vec<f32>, Vec<u64>) needs { Native } fails { Failure } {
     let api = model.api
@@ -98,24 +120,38 @@ pub fn Model.run(model: Model, data: Vec<f32>, shape: Vec<i64>) -> (Vec<f32>, Ve
     ort_check(api, Ort.run(entry(api, 9u64), model.session, 0u64, input_names.view_of(), inputs.view_of(), 1u64, output_names.view_of(), 1u64, mut result), "onnx run")?
     // The tensor reads `data` in place.
     keep(data)
-    let info: u64 = 0
-    ort_check(api, Ort.type_and_shape(entry(api, 65u64), result, mut info), "onnx output")?
-    let rank: u64 = 0
-    ort_check(api, Ort.dimension_count(entry(api, 61u64), info, mut rank), "onnx output")?
-    let dims: Vec<i64> = Vec.filled<i64>(rank, 0i64)
-    ort_check(api, Ort.dimensions(entry(api, 62u64), info, mut dims, rank), "onnx output")?
-    let sizes: Vec<u64> = []
-    let count = 1u64
-    for d in dims {
-        sizes.push(d.to_u64())
-        count *= d.to_u64()
-    }
-    let at: u64 = 0
-    ort_check(api, Ort.tensor_data(entry(api, 51u64), result, mut at), "onnx output")?
-    let out: Vec<f32> = Vec.filled<f32>(count, 0.0)
-    Ort.copy_floats(mut out, at, count * 4)
-    Ort.release(entry(api, 99u64), info)
+    let out = tensor_of(api, result)?
     Ort.release(entry(api, 96u64), result)
     Ort.release(entry(api, 96u64), tensor)
-    (out, sizes)
+    out
+}
+
+/// The name handle of output `index`, for `run_all`.
+pub fn Model.output_name(model: Model, index: u64) -> u64 needs { Native } fails { Failure } {
+    let api = model.api
+    let names: u64 = 0
+    ort_check(api, Ort.allocator(entry(api, 78u64), mut names), "onnx allocator")?
+    let name: u64 = 0
+    ort_check(api, Ort.name(entry(api, 37u64), model.session, index, names, mut name), "model output")?
+    name
+}
+
+/// Runs the model once and returns the outputs named in `names`, in that order.
+pub fn Model.run_all(model: Model, data: Vec<f32>, shape: Vec<i64>, names: [u64]) -> Vec<Vec<f32>> needs { Native } fails { Failure } {
+    let api = model.api
+    let tensor: u64 = 0
+    ort_check(api, Ort.tensor(entry(api, 49u64), model.memory, data.view_of(), data.len() * 4, shape.view_of(), shape.len(), 1i32, mut tensor), "onnx tensor")?
+    let input_names: Vec<u64> = [model.input]
+    let inputs: Vec<u64> = [tensor]
+    let results: Vec<u64> = Vec.filled<u64>(names.len(), 0u64)
+    ort_check(api, Ort.run_all(entry(api, 9u64), model.session, 0u64, input_names.view_of(), inputs.view_of(), 1u64, names, names.len(), mut results), "onnx run")?
+    keep(data)
+    let out: Vec<Vec<f32>> = []
+    for value in results {
+        let (values, _) = tensor_of(api, value)?
+        out.push(values)
+        Ort.release(entry(api, 96u64), value)
+    }
+    Ort.release(entry(api, 96u64), tensor)
+    out
 }

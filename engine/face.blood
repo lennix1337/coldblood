@@ -1,0 +1,132 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Where the face is through a take, found with a small ONNX detector (UltraFace RFB-320, MIT).
+namespace coldblood
+
+/// A face in the displayed picture; centre and size are shares of its width and height.
+@derive(Copy)
+pub struct FaceBox { pub t: f64, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// The faces of a take, the mean colour of the pictures looked at, and the displayed size of the take.
+pub struct FaceTrack { pub faces: Vec<FaceBox>, pub mean: Vec3, pub width: u64, pub height: u64 }
+
+pub struct FaceFinder { priv model: Model, priv outputs: Vec<u64> }
+
+priv const FACE_WIDTH: u64 = 320
+priv const FACE_HEIGHT: u64 = 240
+priv const FACE_RATE: u64 = 8
+
+/// `runtime` is the ONNX Runtime library, `model` the detector file (input 320x240, outputs scores and boxes).
+pub fn FaceFinder.open(runtime: str, model: str) -> FaceFinder needs { Native } fails { Failure } {
+    let model = Model.open(runtime, model)?
+    let outputs: Vec<u64> = [model.output_name(0u64)?, model.output_name(1u64)?]
+    FaceFinder { model, outputs }
+}
+
+priv fn overlap(a: FaceBox, b: FaceBox) -> f32 {
+    let w = std.f32.max(std.f32.min(a.x + a.w / 2.0, b.x + b.w / 2.0) - std.f32.max(a.x - a.w / 2.0, b.x - b.w / 2.0), 0.0)
+    let h = std.f32.max(std.f32.min(a.y + a.h / 2.0, b.y + b.h / 2.0) - std.f32.max(a.y - a.h / 2.0, b.y - b.h / 2.0), 0.0)
+    w * h / std.f32.max(a.w * a.h + b.w * b.h - w * h, 0.000001)
+}
+
+/// Looks at `video` eight times a second inside each `(from, to)` range.
+pub fn Engine.face_track(mut engine: Engine, finder: FaceFinder, video: str, ranges: [(f64, f64)])
+    -> FaceTrack needs { Native, std.sys.Process } fails { std.sys.IoError, Failure } {
+    let probe = engine.clip(video)?
+    let width = probe.src.width
+    let height = probe.src.height
+    engine.close_clip(move probe)?
+    let ffmpeg = engine.ffmpeg.clone()
+    let faces: Vec<FaceBox> = []
+    let red: f64 = 0.0
+    let green: f64 = 0.0
+    let blue: f64 = 0.0
+    let seen: f64 = 0.000001
+    // The picture sits in the top-left corner of the detector's input, undistorted.
+    let scale = std.f64.min(FACE_WIDTH.to_f64() / width.to_f64(), FACE_HEIGHT.to_f64() / height.to_f64())
+    let used_w = std.num.max(std.f64.floor(width.to_f64() * scale).to_u64(), 2u64)
+    let used_h = std.num.max(std.f64.floor(height.to_f64() * scale).to_u64(), 2u64)
+    let bytes = FACE_WIDTH * FACE_HEIGHT * 3
+    let shape: Vec<i64> = [1i64, 3i64, FACE_HEIGHT.to_i64(), FACE_WIDTH.to_i64()]
+    let last: Option<FaceBox> = .None
+    for range in ranges {
+        let (from, to) = range
+        let cmd = std.sys.command(ffmpeg)
+        for a in ["-v", "error", "-nostdin", "-ss", "$from", "-t", "${to - from}", "-i", video.clone(), "-an", "-vf",
+            "fps=$FACE_RATE,scale=$used_w:$used_h,pad=$FACE_WIDTH:$FACE_HEIGHT:0:0:black,format=rgb24", "-f", "rawvideo", "pipe:1"] {
+            cmd.args.push(a.clone())
+        }
+        let limit = bytes * (std.f64.ceil((to - from) * FACE_RATE.to_f64()).to_u64() + 4)
+        let read = std.sys.run_bytes(cmd, limit)?
+        if read.status != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "ffmpeg could not read $video" } }
+        let pixels = read.stdout.view_of()
+        for n in 0u64..(pixels.len() / bytes) {
+            let data: Vec<f32> = Vec.filled<f32>(bytes, -127.0 / 128.0)
+            let plane = FACE_WIDTH * FACE_HEIGHT
+            for y in 0u64..used_h {
+                for x in 0u64..used_w {
+                    let at = n * bytes + (y * FACE_WIDTH + x) * 3
+                    let i = y * FACE_WIDTH + x
+                    data[i] = (pixels[at].to_f32() - 127.0) / 128.0
+                    data[plane + i] = (pixels[at + 1].to_f32() - 127.0) / 128.0
+                    data[2 * plane + i] = (pixels[at + 2].to_f32() - 127.0) / 128.0
+                    red += pixels[at].to_f64()
+                    green += pixels[at + 1].to_f64()
+                    blue += pixels[at + 2].to_f64()
+                    seen += 1.0
+                }
+            }
+            let out = finder.model.run_all(data, shape, finder.outputs.view_of())?
+            let best: Option<FaceBox> = .None
+            let score = 0.0
+            for i in 0u64..(out[0].len() / 2) {
+                let sure = out[0][2 * i + 1]
+                if sure < 0.75 { continue }
+                let x0 = out[1][4 * i] * FACE_WIDTH.to_f32() / used_w.to_f32()
+                let y0 = out[1][4 * i + 1] * FACE_HEIGHT.to_f32() / used_h.to_f32()
+                let x1 = out[1][4 * i + 2] * FACE_WIDTH.to_f32() / used_w.to_f32()
+                let y1 = out[1][4 * i + 3] * FACE_HEIGHT.to_f32() / used_h.to_f32()
+                let face = FaceBox { t: from + n.to_f64() / FACE_RATE.to_f64(), x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, w: x1 - x0, h: y1 - y0 }
+                // The largest sure face, and above all the one seen a moment ago.
+                let near = if last is .Some(before) { overlap(face, before) } else { 0.0 }
+                let value = (sure * (std.f32.sqrt(std.f32.max(face.w * face.h, 0.0)) + near)).to_f64()
+                if value > score { score = value; best = .Some(face) }
+            }
+            if best is .Some(face) {
+                faces.push(face)
+                last = .Some(face)
+            }
+        }
+    }
+    FaceTrack { faces, mean: v3((red / seen).to_f32(), (green / seen).to_f32(), (blue / seen).to_f32()), width, height }
+}
+
+/// The face at time `t` of the take, steadied over the stretch `from`..`to` it belongs to. Position
+/// follows the head gently; size barely changes, so the framing never breathes.
+pub fn FaceTrack.at(track: FaceTrack, t: f64, from: f64, to: f64) -> FaceBox {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let moved: f64 = 0.0
+    let w: f64 = 0.0
+    let h: f64 = 0.0
+    let sized: f64 = 0.0
+    let margin: f64 = 0.0
+    // A stretch too short to be sampled borrows what is around it.
+    for pass in 0u64..3u64 {
+        if moved > 0.0 { continue }
+        margin = if pass == 0 { 0.01 } else if pass == 1 { 2.0 } else { 100000.0 }
+        for f in track.faces {
+            if f.t < from - margin || f.t > to + margin { continue }
+            let d = f.t - t
+            let near = std.f64.exp(-d * d / (2.0 * 0.45 * 0.45)) + 0.000000001
+            x += near * f.x.to_f64()
+            y += near * f.y.to_f64()
+            moved += near
+            let far = std.f64.exp(-d * d / (2.0 * 4.0 * 4.0)) + 0.000000001
+            w += far * f.w.to_f64()
+            h += far * f.h.to_f64()
+            sized += far
+        }
+    }
+    if moved <= 0.0 { return FaceBox { t, x: 0.5, y: 0.4, w: 0.0, h: 0.0 } }
+    FaceBox { t, x: (x / moved).to_f32(), y: (y / moved).to_f32(), w: (w / sized).to_f32(), h: (h / sized).to_f32() }
+}
