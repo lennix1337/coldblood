@@ -1,0 +1,51 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The weight of the laptop: how its lid, its base and the strap beside it move. Degrees and seconds.
+namespace launch
+
+const OPEN: f32 = 108.0
+/// From letting go of the lid until it meets the base, for the sound of it.
+const FALL: f64 = 0.68
+const TICK: f32 = 0.00104166667
+
+fn ease(x: f32) -> f32 { coldblood.smoother(x.to_f64()).to_f32() }
+
+/// The lid `s` seconds after a hand begins to lift it, and how far the hand is ahead. The hinge holds until the hand
+/// pulls hard enough, then the lid follows like a weight on a spring: it passes the stop and comes back.
+fn lifted(s: f32) -> (f32, f32) {
+    let lid = 0.0f32
+    let speed = 0.0f32
+    let pull = 0.0f32
+    for i in 0u64..(std.f32.clamp(s, 0.0, 3.0) / TICK).to_u64() {
+        pull = OPEN * ease(i.to_f32() * TICK / 0.80) - lid
+        if lid > 0.0 || pull > 0.09 * OPEN {
+            speed += (210.0 * pull - 10.4 * speed) * TICK
+            lid += speed * TICK
+        }
+    }
+    (lid, pull)
+}
+
+/// The lid `s` seconds after a push on it. Past upright it falls; the air under it slows the last of the way.
+fn dropped(s: f32) -> f32 {
+    let lid = OPEN
+    let speed = 0.0f32
+    for i in 0u64..(std.f32.clamp(s, 0.0, 3.0) / TICK).to_u64() {
+        let push = if lid > 60.0 { 1250.0 * ease(i.to_f32() * TICK / 0.15) } else { 0.0f32 }
+        let air = 2.0 + 30.0 * std.f32.max(1.0 - lid / 22.0, 0.0)
+        speed -= (push + 900.0 * std.f32.cos(lid * 0.017453293) + air * speed) * TICK
+        lid += speed * TICK
+        if lid <= 0.0 { return 0.0 }
+    }
+    lid
+}
+
+/// Share of a shake `s` seconds after a knock.
+fn shake(s: f32) -> f32 { if s <= 0.0 { 0.0 } else { std.f32.sin(s * 75.0) * std.f32.exp(-s * 13.0) } }
+
+/// At `t`: how far the front of the base stands off the desk, and the strap of the camera from where it lies.
+/// The base follows the pull of the hand, and then of the stop. The lid knocks both as it shuts.
+fn knocked(t: f32) -> (f32, f32) {
+    let (_, pull) = lifted(t - AT[2])
+    let knock = shake(t - AT[6] - FALL.to_f32())
+    (0.05 * std.f32.max(pull, 0.0) + 0.12 * std.f32.max(-pull, 0.0) + 0.22 * std.f32.abs(knock), 0.35 * knock)
+}

@@ -108,7 +108,7 @@ fn page(mut art: coldblood.Artboard, faces: Faces, pages: Vec<Page>, t: f32, now
 /// The column at `t`: what this is, the code, and what the film leaves out.
 pub fn column(mut art: coldblood.Artboard, faces: Faces, pages: Vec<Page>, t: f32, pace: str, facts: str) fails { coldblood.Failure } {
     let white = coldblood.color(0xFFFFFFu32)
-    let last = coldblood.anim(t, 16.2, 0.25, .InOutCubic)
+    let last = coldblood.anim(t, 16.3, 0.22, .InOutCubic)
     let area = coldblood.Path.new()
     area.rectangle(coldblood.rect(0.0, 0.0, COLUMN, 1080.0))
     art.backdrop(area, coldblood.solid(coldblood.color(0x0A0C12u32, 0.80)), 44.0)
@@ -133,11 +133,11 @@ pub fn column(mut art: coldblood.Artboard, faces: Faces, pages: Vec<Page>, t: f3
     let _ = art.label("Not live: each change is a new render.", MARGIN, 952.0, small)?
     let _ = art.label(pace, MARGIN, 994.0, small)?
     art.restore()
-    if t > 16.42 {
+    if t > 16.5 {
         let name: Vec<coldblood.Run> = [coldblood.run("Coldblood", coldblood.style(faces.serif, 132.0, coldblood.color(0xFFC46Bu32), -0.035))]
-        art.reveal(art.set(name.view_of())?, MARGIN - 4.0, 420.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.022, length: 0.4 }, t - 16.44)
+        art.reveal(art.set(name.view_of())?, MARGIN - 4.0, 420.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.022, length: 0.4 }, t - 16.52)
         art.save()
-        art.fade(coldblood.anim(t, 16.6, 0.3))
+        art.fade(coldblood.anim(t, 16.68, 0.3))
         let lines: Vec<coldblood.Run> = [coldblood.run(facts.replace("|", "\n"), coldblood.style(faces.regular, 30.0, white.alpha(0.90)))]
         art.text(art.set(lines.view_of(), 610.0, .Left, 1.4)?, MARGIN, 628.0)
         art.restore()

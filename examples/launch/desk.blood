@@ -11,7 +11,7 @@ const SCREEN_WIDE: f32 = 0.302
 const SCREEN_FROM: f32 = 0.019
 const SCREEN_TALL: f32 = 0.169875
 
-pub struct Desk { cast: coldblood.Cast, actors: Vec<coldblood.Instance>, lid: u64, folder: str }
+pub struct Desk { cast: coldblood.Cast, actors: Vec<coldblood.Instance>, lid: u64, camera: u64, folder: str }
 
 fn Desk.file(mut desk: Desk, name: str) -> u64 {
     desk.cast.files.push("${desk.folder}/$name/$name.gltf")
@@ -123,9 +123,14 @@ fn Desk.laptop(mut desk: Desk) {
 
 fn Desk.lamp(mut desk: Desk) fails { coldblood.Failure } {
     let brass = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.80, 0.58, 0.30), metal: 1.0, rough: 0.24 } }
-    brass.lathe([[0.0f32, 0.0f32], [0.062, 0.0], [0.065, 0.003], [0.065, 0.010], [0.061, 0.014], [0.012, 0.018], [0.0055, 0.024], [0.0055, 0.232], [0.014, 0.236], [0.014, 0.262], [0.0, 0.262]], 96)?
+    brass.lathe([[0.0f32, 0.0f32], [0.062, 0.0], [0.065, 0.003], [0.065, 0.010], [0.061, 0.014], [0.012, 0.018], [0.0055, 0.024], [0.0055, 0.233], [0.0, 0.233]], 96)?
     upright(mut brass)
     let _ = desk.build(move brass, LAMP)
+    // The holder of the bulb is dull: polished, it would throw rare sparks of light about the room.
+    let holder = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.10, 0.08, 0.06), rough: 0.9 } }
+    holder.lathe([[0.0f32, 0.232f32], [0.0055, 0.232], [0.014, 0.236], [0.014, 0.262], [0.0, 0.262]], 96)?
+    upright(mut holder)
+    let _ = desk.build(move holder, LAMP)
     let shade = coldblood.Mesh { material: coldblood.ModelMaterial { color: coldblood.v3(0.80, 0.74, 0.62), rough: 0.9, thin: coldblood.v3(0.62, 0.47, 0.30) } }
     shade.lathe([[0.098f32, 0.225f32], [0.066, 0.375]], 128)?
     upright(mut shade)
@@ -138,7 +143,7 @@ fn Desk.lamp(mut desk: Desk) fails { coldblood.Failure } {
 }
 
 fn furnish(folder: str) -> Desk fails { coldblood.Failure } {
-    let desk = Desk { cast: coldblood.Cast { hdr: "$folder/photo_studio_loft_hall.hdr" }, actors: [], lid: 0, folder: folder.clone() }
+    let desk = Desk { cast: coldblood.Cast { hdr: "$folder/photo_studio_loft_hall.hdr" }, actors: [], lid: 0, camera: 0, folder: folder.clone() }
     let table = desk.file("WoodenTable_01")
     let shelf = desk.file("wooden_bookshelf_worn")
     let books = desk.file("book_encyclopedia_set_01")
@@ -159,6 +164,7 @@ fn furnish(folder: str) -> Desk fails { coldblood.Failure } {
         }
     }
     desk.actors.push(coldblood.Instance { model: bust, at: coldblood.v3(0.36, 0.98, -2.48), yaw: -0.4, scale: 0.55 })
+    desk.camera = desk.actors.len()
     desk.actors.push(coldblood.Instance { model: camera, at: coldblood.v3(0.33, TABLE, -1.02), yaw: -0.55, scale: 0.9 })
     desk.actors.push(coldblood.Instance { model: frame, at: coldblood.v3(-2.2, 1.5, -2.85), scale: 0.9 })
     let wall = coldblood.Mesh { material: surface(folder, "beige_wall_001", 1.6) }

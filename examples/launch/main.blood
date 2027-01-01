@@ -80,7 +80,18 @@ fn room(mut engine: coldblood.Engine, stage: Stage, frame: coldblood.Frame) need
     let t = frame.t.to_f32()
     let (lamp, lid, _, _) = take_at(t)
     let actors = stage.desk.actors.clone()
-    for i in stage.desk.lid..(stage.desk.lid + 3) { actors[i].pitch = -lid * 0.017453293 }
+    let soon = t + 0.25 / engine.fps.to_f32()
+    let (_, next, _, _) = take_at(soon)
+    let (base, strap) = knocked(t)
+    let (rising, swaying) = knocked(soon)
+    // Degrees between the two moments, as radians a second: the blur of each turn.
+    let rate = 0.017453293 * 4.0 * engine.fps.to_f32()
+    let turns: Vec<coldblood.Turn> = [coldblood.Turn { actor: stage.desk.camera, node: "Camera_01_strap", axis: coldblood.v3(0.0, 1.0, 0.0), angle: strap * 0.017453293, speed: (swaying - strap) * rate }]
+    // The base is three parts and so is the lid, which stands on it; their nodes have no name.
+    for i in (stage.desk.lid - 3)..(stage.desk.lid + 3) {
+        let (now, then) = if i < stage.desk.lid { (base, rising) } else { (base + lid, rising + next) }
+        turns.push(coldblood.Turn { actor: i, node: "", axis: coldblood.v3(-1.0, 0.0, 0.0), angle: now * 0.017453293, speed: (then - now) * rate })
+    }
     // A filament is red before it is white.
     let warm = coldblood.v3(0.170, 0.100 * (0.55 + 0.45 * lamp), 0.046 * (0.25 + 0.75 * lamp))
     let at = LAMP.add(coldblood.v3(0.0, 0.295, 0.0))
@@ -94,7 +105,7 @@ fn room(mut engine: coldblood.Engine, stage: Stage, frame: coldblood.Frame) need
     }
     let (lens, open) = shot(t, engine.width)
     let (_, close) = shot(t + 0.5 / engine.fps.to_f32(), engine.width)
-    let exposure = coldblood.Exposure { lens, open, close, samples: stage.samples, ambient: 0.075, ambient_tint: coldblood.v3(0.45, 0.66, 1.0), limit: 90.0, bounces: 5,
+    let exposure = coldblood.Exposure { lens, open, close, samples: stage.samples, ambient: 0.075, ambient_tint: coldblood.v3(0.45, 0.66, 1.0), limit: 90.0, bounces: 5, turns,
         emission: 1.25 * coldblood.smoother((lid / 14.0).to_f64()).to_f32(), dust: 0.25 }
     let none = coldblood.v3(0.0, 0.0, 0.0)
     let look = coldblood.Look { sun: coldblood.v3(0.0, 1.0, 0.0), sun_color: none, zenith: none, horizon: none, fog: none, fog_density: 0.0 }

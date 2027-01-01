@@ -68,9 +68,9 @@ fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoEr
         strike(mut close, noise, at + 0.035, 0.30, 320.0, 0.022)
     }
     // The lid comes to its stop, and later meets its base.
-    strike(mut close, noise, AT[2].to_f64() + 1.05, 0.14, 210.0, 0.030)
-    strike(mut close, noise, AT[6].to_f64() + 0.70, 0.60, 105.0, 0.050)
-    strike(mut close, noise, AT[6].to_f64() + 0.71, 0.20, 740.0, 0.018)
+    strike(mut close, noise, AT[2].to_f64() + 0.72, 0.14, 210.0, 0.030)
+    strike(mut close, noise, AT[6].to_f64() + FALL, 0.60, 105.0, 0.050)
+    strike(mut close, noise, AT[6].to_f64() + FALL + 0.01, 0.20, 740.0, 0.018)
 
     // Three notes when the colour turns; then the tune they belong to.
     for (at, note) in [(3.05f64, 66.0f64), (3.55, 69.0), (4.05, 74.0)] { pluck(mut music, at, note, 0.16, 0.9) }
@@ -93,7 +93,7 @@ fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoEr
     }
     for note in [38.0f64, 50.0, 62.0, 66.0, 69.0, 74.0] { pluck(mut music, DOWNBEAT + 6.0 * BAR, note, 0.14, 1.5) }
     // The same three notes, alone in the dark, one of them home.
-    for (at, note) in [(16.44f64, 66.0f64), (16.74, 69.0), (17.04, 74.0), (17.04, 50.0)] { pluck(mut music, at, note, 0.15, 1.2) }
+    for (at, note) in [(16.52f64, 66.0f64), (16.82, 69.0), (17.12, 74.0), (17.12, 50.0)] { pluck(mut music, at, note, 0.15, 1.2) }
 
     for i in 0u64..count {
         let t = i.to_f64() / 48000.0

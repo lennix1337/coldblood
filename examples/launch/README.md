@@ -19,8 +19,8 @@ examples.
 | 9.0 to 12.1 s | `LIFT` 9.0 to 6.0 | The app in the filmed hand of `examples/tracked-phone` comes out of the phone | Long strings |
 | 12.1 to 14.5 s | `VIOLET` 0x6C4CF1 to 0xFF7A1A | The ad of `examples/app-ad` changes its accent | Short bright strings |
 | 14.5 to 15.2 s | `inside: false` | Back to the chair, the ad still on the screen | Air |
-| 15.2 to 15.85 s | `lid: 0.0` | The lid falls shut | It cuts the tune |
-| 15.85 to 18 s | `lamp: 0.0` | The dark desk and the name | The three notes, home |
+| 15.2 to 16.0 s | `lid: 0.0` | The lid falls shut and knocks the desk | It cuts the tune |
+| 16.0 to 18 s | `lamp: 0.0` | The dark desk and the name | The three notes, home |
 
 ```
 ../showpiece/fetch.ps1 -Out assets                          # models, surfaces and light from Poly Haven, all CC0

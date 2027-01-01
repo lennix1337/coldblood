@@ -15,7 +15,7 @@ pub struct Take {
 }
 
 /// The seconds at which each take replaces the one before it.
-const AT: [f32; 8] = [0.0, 0.5, 1.5, 3.0, 4.5, 14.5, 15.2, 15.85]
+const AT: [f32; 8] = [0.0, 0.5, 1.5, 3.0, 4.5, 14.5, 15.2, 16.0]
 
 /// The code in the picture is read from these lines.
 const TAKES: [Take; 8] = [
@@ -87,24 +87,11 @@ fn edits() -> Vec<Edit> {
     ]
 }
 
-/// A lid is heavy: it starts slowly, gains speed, and settles a little past where it stops.
-fn opened(u: f32) -> f32 {
-    let k = coldblood.smoother((std.f32.pow(std.f32.clamp(u / 0.80, 0.0, 1.0), 1.35)).to_f64()).to_f32()
-    let rest = std.f32.max(u - 0.72, 0.0)
-    k + 0.10 * std.f32.sin(rest * 11.0) * std.f32.exp(-rest * 7.0) * k
-}
-
-/// It falls shut, and the air under it slows the last of the way.
-fn shut(u: f32) -> f32 {
-    let k = std.f32.clamp(u, 0.0, 1.0)
-    let fall = std.f32.pow(k, 2.6)
-    fall + (1.0 - fall) * 0.22 * k * k
-}
-
 /// Share of the way from take `i - 1` to take `i` at `t`.
 fn arrival(i: u64, t: f32) -> f32 {
-    let u = (t - AT[i]) / [1.0f32, 0.18, 1.35, 0.7, 1.15, 1.10, 0.72, 0.30][i]
-    if i == 2 { opened(std.f32.max(u, 0.0)) } else if i == 6 { shut(u) } else { coldblood.smoother(u.to_f64()).to_f32() }
+    let s = t - AT[i]
+    if i == 2 { let (lid, _) = lifted(s); lid / OPEN } else if i == 6 { 1.0 - dropped(s) / OPEN }
+    else { ease(s / [1.0f32, 0.18, 1.0, 0.7, 1.15, 1.10, 1.0, 0.30][i]) }
 }
 
 /// Lamp, lid, colour and how far the lens is inside at `t`, moving to each take in turn.
