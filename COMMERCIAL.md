@@ -9,6 +9,22 @@ You need one if you:
 - publish videos made with it that earn money (ads, sponsors, sales) or promote a product;
 - put it, or code from it, in a product or service that you sell.
 
+## Price
+
+One license covers everyone in the company for one year, with every update released in that year.
+
+| Who uses Coldblood | Price per year (USD) |
+|---|---|
+| 1 person, freelancers included | $199 |
+| 2 to 10 people | $990 |
+| 11 to 50 people | $2,900 |
+| 51 people or more | from $6,000 |
+| Coldblood inside a product or service that you sell | from $6,000 |
+
+Videos made while the license is active stay licensed after it ends.
+
+## How to buy
+
 To buy one, [open a license request](https://github.com/lennix1337/coldblood/issues/new?title=Commercial%20license%20request).
 Say what you make, how many people will use Coldblood, and for how long. Requests are public, so leave
-private details out. You get a price and a written license for your use.
+private details out. You get the final price and a written license for your use.

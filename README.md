@@ -177,8 +177,8 @@ ffmpeg -i a.png -i b.png -lavfi ssim -f null -
 Free for noncommercial use, with credit: [PolyForm Noncommercial 1.0.0](LICENSE). Keep the
 `Required Notice` line in every copy.
 
-**Commercial use needs a paid license.** That includes videos that earn money. See
-[COMMERCIAL.md](COMMERCIAL.md).
+**Commercial use needs a paid license.** That includes videos that earn money. It starts at
+$199 a year for one person: see [COMMERCIAL.md](COMMERCIAL.md).
 
 Commits up to `f147b12` were published under MIT and stay under MIT. Files in `examples` that came from
 other authors keep the licenses named there.
