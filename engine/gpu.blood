@@ -4,6 +4,8 @@ namespace coldblood
 
 extern service Windows {
     fn load_library(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn loaded(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    fn module_path(module: u64, @ptr mut path: [u8], size: u32) -> u32 = "GetModuleFileNameA"
     fn get_proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
     fn last_error() -> u32 = "GetLastError"
     fn set_dll_directory(@ptr path: [u16]) -> i32 = "SetDllDirectoryW"

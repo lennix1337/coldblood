@@ -108,12 +108,13 @@ documentary that is not in this repository; they have no example yet.
 
 ## Not there yet
 
-Playing or recording audio. Models with compressed geometry, material
-extensions or extra UV sets. HDR output. Linux, macOS and non-NVIDIA cards are not supported.
+Playing or recording audio. Models with compressed geometry, extra UV sets,
+or the sheen, anisotropy and iridescence extensions. HDR output. Linux, macOS and non-NVIDIA cards are not supported.
 
 ## Build
 
-You need Windows x64 and an NVIDIA GPU with a recent driver (tested: RTX 4070 SUPER, driver 621.24), and:
+You need Windows x64 and an NVIDIA GPU with a recent driver (tested: RTX 4070 SUPER, driver 621.24). The denoiser of the 3D models needs driver 590 or newer;
+without it, set `denoise: false` in `Cast`. You also need:
 
 - Visual Studio 2022 Build Tools with "Desktop development with C++" and "C++ Clang tools";
 - Git (the first build fetches the locked Blood packages);

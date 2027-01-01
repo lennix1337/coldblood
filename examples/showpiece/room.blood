@@ -154,7 +154,7 @@ fn rigging() -> coldblood.Mesh {
 @derive(Copy)
 pub struct Movers { ship: u64, sail: u64, ropes: u64, board: u64, posts: u64, projector: u64, watch: u64, compass: u64 }
 
-fn furnish(folder: str) -> (Room, Movers) {
+fn furnish(folder: str) -> (Room, Movers) fails { coldblood.Failure } {
     let room = Room { cast: coldblood.Cast { hdr: "$folder/qwantani_sunset_puresky.hdr" }, still: [], folder: folder.clone() }
     let rng = coldblood.Pcg64.seeded(77u32)
     let table = room.file("WoodenTable_01")
@@ -248,7 +248,7 @@ fn furnish(folder: str) -> (Room, Movers) {
     let _ = room.build(curtain(-1.75, -1.00, 2.75, -2.05, 0.3))
     let _ = room.build(curtain(1.28, 2.05, 2.75, -2.05, 2.1))
     let rail = coldblood.Mesh { material: brass(0.3) }
-    rail.lathe([[0.0f32, -2.1f32], [0.016, -2.1], [0.016, 2.4], [0.0, 2.4]], 24)
+    rail.lathe([[0.0f32, -2.1f32], [0.016, -2.1], [0.016, 2.4], [0.0, 2.4]], 24)?
     for i in 0u64..rail.points.len() {
         let p = rail.points[i]
         let n = rail.normals[i]
@@ -267,7 +267,7 @@ fn furnish(folder: str) -> (Room, Movers) {
     let posed = [[0.0f32, 0.0f32], [0.016, 0.0], [0.016, 0.004], [0.007, 0.008], [0.0055, 0.018], [0.008, 0.026], [0.006, 0.030], [0.006, 0.060], [0.0, 0.060]]
     for x in [-0.10f32, 0.15f32] {
         let from = posts.points.len()
-        posts.lathe(posed, 48)
+        posts.lathe(posed, 48)?
         for i in from..posts.points.len() {
             let p = posts.points[i]
             let n = posts.normals[i]

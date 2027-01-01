@@ -24,21 +24,20 @@ const OPTIX_SETUP: u64 = 55
 const OPTIX_INVOKE: u64 = 56
 const OPTIX_AVERAGE: u64 = 58
 
-/// The library is beside the driver's own files, not on the search path.
-priv fn optix_library() -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
-    let store = "C:/Windows/System32/DriverStore/FileRepository"
-    for entry in std.sys.Fs.list(store)? {
-        if !entry.name.starts_with("nv") { continue }
-        let path = "$store/${entry.name}/nvoptix.dll"
-        if std.sys.Fs.exists(path)? { return path }
-    }
-    fail Failure { what: "the NVIDIA driver has no nvoptix.dll; set denoise to false" }
+/// The library beside the CUDA driver that this process already runs: the store may keep the files of older drivers too.
+priv fn optix_library() -> str needs { Windows } fails { Failure } {
+    let module = Windows.loaded(wide("nvcuda64.dll").view_of())
+    let buffer = Vec.filled<u8>(1024, 0u8)
+    let length = if module == 0u64 { 0u64 } else { Windows.module_path(module, mut buffer, 1024u32).to_u64() }
+    if length == 0 || length >= 1024 { fail Failure { what: "cannot find the folder of the NVIDIA driver; set denoise to false", code: Windows.last_error().to_i64() } }
+    let cut = std.bytes.rfind_byte(buffer[0..length], 92u8) ?? 0u64
+    "${std.text.from_utf8_lossy(buffer[0..cut])}\\nvoptix.dll"
 }
 
-fn Denoiser.open(mut gpu: Gpu, w: u64, h: u64) -> Denoiser needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
+fn Denoiser.open(mut gpu: Gpu, w: u64, h: u64) -> Denoiser needs { Native } fails { Failure } {
     let driver = library(optix_library()?)?
     let table = Vec.filled<u64>(60, 0u64)
-    check(Optix.query(symbol(driver, "optixQueryFunctionTable")?, OPTIX_ABI, 0u32, 0u64, 0u64, mut table, 480u64), "OptiX interface")?
+    check(Optix.query(symbol(driver, "optixQueryFunctionTable")?, OPTIX_ABI, 0u32, 0u64, 0u64, mut table, 480u64), "the denoiser needs NVIDIA driver 590 or newer (OptiX 9.1); set denoise to false")?
     let context: u64 = 0
     check(Optix.context(table[OPTIX_CONTEXT], 0u64, 0u64, mut context), "OptiX context")?
     let handle: u64 = 0
@@ -47,10 +46,12 @@ fn Denoiser.open(mut gpu: Gpu, w: u64, h: u64) -> Denoiser needs { Native, std.s
     check(Optix.create(table[OPTIX_CREATE], context, 0x2324i32, options, mut handle), "OptiX denoiser")?
     let sizes = Vec.filled<u64>(8, 0u64)
     check(Optix.sizes(table[OPTIX_SIZES], handle, w.to_u32(), h.to_u32(), mut sizes), "OptiX denoiser size")?
-    let memory = gpu.alloc(256 + sizes[0] + sizes[2])?
+    // The same scratch memory serves the average colour and the denoiser.
+    let scratch = std.num.max(sizes[2], sizes[4])
+    let memory = gpu.alloc(256 + sizes[0] + scratch)?
     let state = memory + 256
-    check(Optix.setup(table[OPTIX_SETUP], handle, 0u64, w.to_u32(), h.to_u32(), state, sizes[0], state + sizes[0], sizes[2]), "OptiX denoiser setup")?
-    Denoiser { table, handle, memory, state: sizes[0], scratch: sizes[2], w, h }
+    check(Optix.setup(table[OPTIX_SETUP], handle, 0u64, w.to_u32(), h.to_u32(), state, sizes[0], state + sizes[0], scratch), "OptiX denoiser setup")?
+    Denoiser { table, handle, memory, state: sizes[0], scratch, w, h }
 }
 
 fn Denoiser.bytes(d: Denoiser) -> u64 { 256 + d.state + d.scratch }

@@ -62,8 +62,9 @@ pub fn Mesh.block(mut mesh: Mesh, lo: Vec3, hi: Vec3) {
 
 /// Turns a profile of (radius, place along z) points around the z axis. The outside is on the left of its direction
 /// when z points right and the radius up. `smooth` shades along the profile as well; the turn is always smooth.
-pub fn Mesh.lathe(mut mesh: Mesh, profile: [[f32; 2]], sides: u64 = 128, smooth: bool = false) {
+pub fn Mesh.lathe(mut mesh: Mesh, profile: [[f32; 2]], sides: u64 = 128, smooth: bool = false) fails { Failure } {
     let count = profile.len()
+    if count < 2 || sides < 3 { fail Failure { what: "a lathe needs two points and three sides" } }
     for i in 0u64..(count - 1) {
         let p = profile[i]
         let q = profile[i + 1]

@@ -124,6 +124,11 @@ fn TextureAtlas.materials_for(mut atlas: TextureAtlas, doc: gltf.Document, buffe
             images.push(atlas.add(image))
         }
     }
+    for dress in dresses {
+        let found = dress.model != model
+        for m in doc.materials { if (m.name ?? "") == dress.name { found = true } }
+        if !found { fail Failure { what: "no material named ${dress.name}" } }
+    }
     for m in doc.materials {
         let p = m.pbr
         let spec = plain_material()

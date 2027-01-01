@@ -150,7 +150,7 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
         return
     }
     let engine = coldblood.Engine.open(coldblood.Format { width: 1920, height: 1080, fps: 24 }, coldblood.Tools.from_args(args))?
-    let (room, movers) = furnish(coldblood.option(args, "--assets", "assets"))
+    let (room, movers) = furnish(coldblood.option(args, "--assets", "assets"))?
     let models = coldblood.Models.cast(mut engine, room.cast)?
     let mono = coldblood.Font.load(coldblood.option(args, "--mono", "C:/Windows/Fonts/CascadiaMono.ttf"))?
     let lines: Vec<str> = []

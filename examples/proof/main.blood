@@ -1,14 +1,14 @@
 // Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 namespace proof
 
-fn ball(at: coldblood.Vec3, r: f32, move material: coldblood.ModelMaterial) -> coldblood.Mesh {
+fn ball(at: coldblood.Vec3, r: f32, move material: coldblood.ModelMaterial) -> coldblood.Mesh fails { coldblood.Failure } {
     let profile: Vec<[f32; 2]> = []
     for i in 0u64..65u64 {
         let a = 3.14159265 * i.to_f32() / 64.0
         profile.push([if i == 0 || i == 64 { 0.0 } else { r * std.f32.sin(a) }, -r * std.f32.cos(a)])
     }
     let mesh = coldblood.Mesh { material }
-    mesh.lathe(profile.view_of(), 128, true)
+    mesh.lathe(profile.view_of(), 128, true)?
     for i in 0u64..mesh.points.len() { mesh.points[i] = mesh.points[i].add(at) }
     mesh
 }
@@ -23,7 +23,7 @@ fn furnace(mut engine: coldblood.Engine, assets: str, out: str) needs { coldbloo
         white(0.02, 0.0, 1.0, 0.0, true), white(0.4, 0.0, 1.0, 0.0, true), white(0.6, 0.0, 0.0, 1.0, false), white(0.1, 0.0, 0.0, 0.0, false)]
     let actors: Vec<coldblood.Instance> = []
     for i in 0u64..8u64 {
-        cast.meshes.push(ball(coldblood.v3((i % 4).to_f32() * 1.1 - 1.65, 0.55 - 1.1 * (i / 4).to_f32(), 0.0), 0.5, move kinds[i].clone()))
+        cast.meshes.push(ball(coldblood.v3((i % 4).to_f32() * 1.1 - 1.65, 0.55 - 1.1 * (i / 4).to_f32(), 0.0), 0.5, move kinds[i].clone())?)
         cast.instances.push(i)
         actors.push(coldblood.Instance { model: i, at: coldblood.v3(0.0, 0.0, 0.0) })
     }
