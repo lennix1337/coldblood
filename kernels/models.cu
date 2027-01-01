@@ -11,7 +11,9 @@ __device__ inline float wisps(const Params& p, v3 a) {
     if (p.haze[3]<=0) return 1;
     const float* lattice = (const float*)p.land.lattice;
     float t = p.haze[2];
-    float n = fbm(lattice,a.x*2.1f+a.y*1.3f+t*0.11f,a.z*2.1f-a.y*0.9f+t*0.05f,4)*0.5f+fbm(lattice,a.x*3.7f-a.z*2.2f,a.y*4.1f-t*0.13f,4)*0.5f;
+    // The air folds: one slow field bends the finer one into curls.
+    float q = fbm(lattice,a.x*2.1f+a.y*1.3f+t*0.11f,a.z*2.1f-a.y*0.9f+t*0.05f,4)-0.5f;
+    float n = 0.5f+q*0.45f+(fbm(lattice,a.x*4.9f-a.z*2.9f+q*3.5f,a.y*5.3f-t*0.16f+q*2.5f,4)-0.5f)*0.65f;
     return fmaxf(0,1+p.haze[3]*(n-0.5f)*5);
 }
 // Single scattering along one segment: one point towards a lamp, one towards the sun and the surroundings.
@@ -107,6 +109,8 @@ __device__ inline void drawn_state(const Params& p, const Hit& hit, v3 o, v3 d, 
         float area = length(cross3(e1,e2)), w = 1-hit.u-hit.v;
         float edge = fminf(hit.u*area/length(e2),fminf(hit.v*area/length(e1),w*area/length(e2-e1)));
         line = 1-step(0.35f,1.1f,edge*focal/hit.t);
+        // Faces smaller than a few pixels would fill up white: their lines thin out.
+        line *= clampf(area/fmaxf(length(e1),fmaxf(length(e2),length(e2-e1)))*focal/(hit.t*9),0.18f,1);
     }
     seen.wire = mk(line*wired,wired,step(0,p.reveal[6],p.reveal[5]-angle));
 }

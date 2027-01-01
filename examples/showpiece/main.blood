@@ -57,13 +57,22 @@ fn view(shot: u64, t: f32) -> View {
 }
 
 /// The close shots leave before their light stops moving: what each shot skips of the time the scene runs on.
-const CUT: [f32; 6] = [0.0, 0.0, 0.6, 1.3, 2.0, 2.0]
+const CUT: [f32; 7] = [0.0, 0.0, 0.6, 1.3, 2.0, 2.0, 2.0]
 
 struct Stage { room: Room, movers: Movers, models: coldblood.Models, page: coldblood.Mark, card: Vec<coldblood.Mark>, samples: i32 }
 
 fn draw(mut engine: coldblood.Engine, stage: Stage, frame: coldblood.Frame) needs { coldblood.Native } fails { coldblood.Failure } {
     let shot = frame.shot
     let t = frame.t.to_f32() + CUT[shot]
+    if shot == 6 {
+        engine.finish(coldblood.Grade { exposure: 0.0, bloom: 0.0, grain: 0.012 }, frame.number)?
+        let middle = (engine.width / 2).to_i64()
+        for i in 0u64..stage.card.len() {
+            let appear = ease(t, 30.5 + 0.9 * i.to_f32(), 31.1 + 0.9 * i.to_f32())
+            if appear > 0.0 { engine.stamp(stage.card[i], middle - (stage.card[i].width / 2).to_i64(), [330i64, 500, 562, 720][i], appear)? }
+        }
+        return
+    }
     let m = stage.movers
     let actors = stage.room.still.clone()
     let dusk = shot >= 4
@@ -116,7 +125,7 @@ fn draw(mut engine: coldblood.Engine, stage: Stage, frame: coldblood.Frame) need
         let at = PROJECTOR.add(coldblood.v3(c * front + s * side, 0.0855, s * front - c * side))
         let flicker = 1.0 + 0.05 * std.f32.sin(t * 61.0) * std.f32.sin(t * 23.0)
         lights.push(coldblood.Light { at, color: coldblood.v3(16.0, 12.0, 7.6).scale(bulb * flicker), direction: coldblood.v3(c, mix(0.27, 0.10, ease(t, 21.5, 26.3)), s), radius: 0.003, throw_x: 0.48, throw_y: 0.40, seen: true })
-        haze = coldblood.Haze { density: if shot == 4 { 0.022 } else { mix(0.060, 0.022, ease(t, 22.5, 25.0)) }, forward: 0.6, uneven: 0.85, drift: t, color: coldblood.v3(1.0, 1.0, 1.0) }
+        haze = coldblood.Haze { density: if shot == 4 { 0.022 } else { mix(0.060, 0.022, ease(t, 22.5, 25.0)) }, forward: 0.6, uneven: if shot == 4 { 0.75 } else { 1.15f32 }, drift: t, color: coldblood.v3(1.0, 1.0, 1.0) }
     }
     let v = view(shot, t)
     let w = view(shot, t + 1.0 / 48.0)
@@ -133,15 +142,8 @@ fn draw(mut engine: coldblood.Engine, stage: Stage, frame: coldblood.Frame) need
     let none = coldblood.v3(0.0, 0.0, 0.0)
     let look = coldblood.Look { sun: coldblood.v3(0.07, 0.107, -1.0), sun_color: if dusk { none } else { coldblood.v3(2.6, 1.35, 0.50) }, zenith: none, horizon: none, fog: none, fog_density: 0.0 }
     engine.draw_models(stage.models, actors.view_of(), lights.view_of(), exposure, look, t.to_f64())?
-    let grade = coldblood.Grade { film: true, exposure: if shot == 4 { 0.9 } else if dusk { mix(2.0, 3.0, ease(t, 23.6, 25.2)) * (1.0 - ease(t, 29.4, 30.4)) } else if shot == 0 { mix(0.30, 0.66, ease(t, 3.0, 7.0)) } else { 0.9f32 }, bloom: 0.10, vignette: 0.28, grain: 0.016, contrast: 1.16, saturation: 1.12, lift: 0.0 }
+    let grade = coldblood.Grade { film: true, exposure: if shot == 4 { 0.9 } else if dusk { mix(2.0, 3.0, ease(t, 23.6, 25.2)) * (1.0 - ease(t, 29.4, 30.4)) } else if shot == 0 { mix(0.30, 0.66, ease(t, 3.0, 7.0)) } else { 0.9f32 }, bloom: 0.10, vignette: 0.28, grain: 0.026, fringe: 2.5, contrast: 1.16, saturation: 1.12, lift: 0.0 }
     engine.finish(grade, frame.number)?
-    if shot == 5 {
-        let middle = (engine.width / 2).to_i64()
-        for i in 0u64..stage.card.len() {
-            let appear = ease(t, 30.5 + 0.9 * i.to_f32(), 31.1 + 0.9 * i.to_f32())
-            if appear > 0.0 { engine.stamp(stage.card[i], middle - (stage.card[i].width / 2).to_i64(), [330i64, 500, 562, 720][i], appear)? }
-        }
-    }
 }
 
 fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -174,7 +176,8 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
         coldblood.Shot { name: "watch", start: 10.7, end: 12.3 },
         coldblood.Shot { name: "compass", start: 12.3, end: 14.0 },
         coldblood.Shot { name: "start", start: 14.0, end: 16.6 },
-        coldblood.Shot { name: "beam", start: 16.6, end: 33.5 },
+        coldblood.Shot { name: "beam", start: 16.6, end: 28.45 },
+        coldblood.Shot { name: "card", start: 28.45, end: 33.5 },
     ]
     let job = coldblood.Job.from_args(args)?
     coldblood.render(mut engine, shots.view_of(), job) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>

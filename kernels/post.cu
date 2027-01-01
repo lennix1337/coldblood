@@ -63,7 +63,7 @@ struct Grade {
     int w, h;
     u32 seed;
     float exposure, bloom_amount, saturation, contrast, vignette, grain, lift, fade;
-    float shadow[3], light[3], film;
+    float shadow[3], light[3], film, fringe;
 };
 
 // Film response: channels lean on each other, so strong colours pale towards white as they brighten instead of
@@ -99,11 +99,29 @@ __device__ inline float gauss(u32 seed, int x, int y) {
     return sqrtf(-2.0f * logf(u1)) * cosf(6.28318530718f * u2);
 }
 
+// Light at a place between pixels.
+__device__ inline v3 between(const Grade* G, float x, float y) {
+    x = clampf(x, 0.0f, G->w - 1.001f); y = clampf(y, 0.0f, G->h - 1.001f);
+    int x0 = (int)x, y0 = (int)y;
+    const float* image = (const float*)G->image;
+    u64 i = (u64)y0 * G->w + x0;
+    float fx = x - x0, fy = y - y0;
+    return mix(mix(read3(image, i), read3(image, i + 1), fx), mix(read3(image, i + G->w), read3(image, i + G->w + 1), fx), fy);
+}
+
 extern "C" __global__ void grade(const Grade* G) {
     int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= G->w || y >= G->h) return;
     u64 i = (u64)y * G->w + x;
-    v3 c = read3((const float*)G->image, i) * G->exposure;
+    v3 c = read3((const float*)G->image, i);
+    if (G->fringe != 0.0f) {
+        // A lens draws red a little larger than blue, more so towards the corners.
+        float dx = (x - 0.5f * G->w) / (0.5f * G->w), dy = (y - 0.5f * G->h) / (0.5f * G->w);
+        float far = G->fringe * (dx * dx + dy * dy);
+        c.x = between(G, x - dx * far, y - dy * far).x;
+        c.z = between(G, x + dx * far, y + dy * far).z;
+    }
+    c = c * G->exposure;
     if (G->bloom_amount != 0.0f) c = c * (G->film != 0.0f ? 1.0f - G->bloom_amount : 1.0f) + read3((const float*)G->bloom, i) * G->bloom_amount;
     float v[3] = {c.x, c.y, c.z};
     if (G->film != 0.0f) film_curve(v);

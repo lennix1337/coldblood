@@ -15,6 +15,8 @@ pub struct Grade {
     /// A film response, whose bright colours pale instead of clipping. The bloom is then a share of all light,
     /// spread as glass spreads it, rather than light added over the brightest parts.
     pub film: bool = false,
+    /// How far red and blue part at the left and right edges, in pixels, as in a real lens.
+    pub fringe: f32 = 0.0,
 }
 
 priv fn Engine.wide(mut engine: Engine, radius: f32, exposure: f32, threshold: f32, first: bool) needs { Native } fails { Failure } {
@@ -52,7 +54,7 @@ pub fn Engine.finish(mut engine: Engine, grade: Grade, number: u64, fade: f32 = 
         w: engine.width.to_i32(), h: engine.height.to_i32(), seed: (number * 7919 + 11).to_u32(),
         exposure: grade.exposure, bloom_amount: grade.bloom, saturation: grade.saturation, contrast: grade.contrast,
         vignette: grade.vignette, grain: grade.grain, lift: grade.lift, fade,
-        shadow: grade.shadow.array(), light: grade.light.array(), film: if grade.film { 1.0 } else { 0.0 },
+        shadow: grade.shadow.array(), light: grade.light.array(), film: if grade.film { 1.0 } else { 0.0 }, fringe: grade.fringe,
     }
     engine.gpu.grade(engine.kernels.grade, p, engine.width, engine.height)?
 }

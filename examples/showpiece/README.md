@@ -10,7 +10,8 @@ of a projector then takes the room apart into clay, wire and the source code tha
 | watch | 10.7 to 12.3 s | Engraving catches the light | 90 mm | The same source | Watch |
 | compass | 12.3 to 14 s | The light leaves the worn metal | 80 mm | The same source | Clock slows |
 | start | 14 to 16.6 s | A projector wakes in the dark | 42 mm | Blue dusk, then its own lamp | Motor, film |
-| beam | 16.6 to 33.5 s | The shadow sails on the wall; the room becomes clay, wire, code; the card | 24 mm, turning after the beam | Only the beam | Motor, chord, silence |
+| beam | 16.6 to 28.45 s | The shadow sails on the wall; the room becomes clay, wire, code | 24 mm, turning after the beam | Only the beam | Motor, chord |
+| card | 28.45 to 33.5 s | "None of this was filmed." and the measured numbers | Black | None | Silence, last chord |
 
 Colour: gold, amber, then blue dusk against a warm beam, grey clay, black and white.
 
