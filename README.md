@@ -11,7 +11,7 @@ memory. Coldblood draws the same shot with no Python and no PyTorch, and the [fr
 [![Watch the 29-second film: Coldblood against the Python renderer](compare/film.jpg)](https://github.com/lennix1337/coldblood/releases/download/film/coldblood-film.mp4)
 
 Free for noncommercial use. Commercial use needs a paid license:
-[buy one from $199 a year](https://coldblood.pages.dev/?utm_source=github&utm_medium=readme#price).
+[buy one from $20 a month](https://coldblood.pages.dev/?utm_source=github&utm_medium=readme#price).
 
 ## Speed
 
@@ -207,7 +207,7 @@ Free for noncommercial use, with credit: [PolyForm Noncommercial 1.0.0](LICENSE)
 `Required Notice` line in every copy.
 
 **Commercial use needs a paid license.** That includes videos that earn money. It starts at
-$199 a year for one person: see [COMMERCIAL.md](COMMERCIAL.md).
+$20 a month or $199 a year for one person: see [COMMERCIAL.md](COMMERCIAL.md).
 
 Commits up to `f147b12` were published under MIT and stay under MIT. Files in `examples` that came from
 other authors keep the licenses named there.
