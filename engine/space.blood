@@ -112,7 +112,8 @@ pub fn Engine.free_texture(mut engine: Engine, t: Texture) needs { Native } fail
 
 /// Makes the texture transparent again.
 pub fn Engine.texture_clear(mut engine: Engine, t: Texture) needs { Native } fails { Failure } {
-    engine.panel(t, Panel { x: -2.0, y: -2.0, w: t.width.to_f32() + 4.0, h: t.height.to_f32() + 4.0, alpha: 0.0, replace: true })?
+    let kernel = engine.gpu.kernel("sp_clear")?
+    engine.gpu.image(kernel, ImageParams { dst: t.address, w: t.width.to_i32(), h: t.height.to_i32() }, t.width, t.height)?
 }
 
 /// Copies a layer source (clip frame, picture, canvas, text, colour) into the texture, from the source position
@@ -164,7 +165,6 @@ pub struct Panel {
     pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0, pub radius: f32 = 0.0,
     pub color: Vec3 = Vec3 {}, pub bottom: Option<Vec3> = .None, pub alpha: f32 = 1.0,
     pub soft: f32 = 0.0, pub ring: f32 = 0.0,
-    priv replace: bool = false,
 }
 
 priv fn box_of(x: f32, y: f32, w: f32, h: f32, width: u64, height: u64) -> (i64, i64, u64, u64) {
@@ -177,11 +177,6 @@ priv fn box_of(x: f32, y: f32, w: f32, h: f32, width: u64, height: u64) -> (i64,
 }
 
 pub fn Engine.panel(mut engine: Engine, t: Texture, s: Panel) needs { Native } fails { Failure } {
-    if s.replace {
-        let kernel = engine.gpu.kernel("sp_clear")?
-        engine.gpu.image(kernel, ImageParams { dst: t.address, w: t.width.to_i32(), h: t.height.to_i32() }, t.width, t.height)?
-        return
-    }
     let m = s.soft + 2.0
     let (x0, y0, bw, bh) = box_of(s.x - m, s.y - m, s.w + 2.0 * m, s.h + 2.0 * m, t.width, t.height)
     let p = ImageParams { dst: t.address, w: t.width.to_i32(), h: t.height.to_i32(), i0: x0.to_i32(), i1: y0.to_i32() }

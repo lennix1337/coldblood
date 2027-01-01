@@ -38,10 +38,18 @@ __device__ inline float ob_rand(u32& s) {
     return ((w >> 22) ^ w) * 2.3283064e-10f;
 }
 
-__device__ inline v3 ob_sphere(u32& s) {
-    float z = 2.0f * ob_rand(s) - 1.0f, a = 6.2831853f * ob_rand(s), r = sqrtf(fmaxf(1.0f - z * z, 0.0f));
+__device__ inline v3 ob_ball(float u, float v) {
+    float z = 2.0f * u - 1.0f, a = 6.2831853f * v, r = sqrtf(fmaxf(1.0f - z * z, 0.0f));
     return mk(r * cosf(a), r * sinf(a), z);
 }
+__device__ inline v3 ob_sphere(u32& s) {
+    float u = ob_rand(s);
+    return ob_ball(u, ob_rand(s));
+}
+
+// The two directions that light a point the camera sees: one towards the key light, one into the room. They are
+// spread evenly over the samples of a pixel, so shadows come out smooth with few of them.
+struct ObSpread { v3 sun, room; };
 
 // ---- shapes ------------------------------------------------------------------------------------------------
 
@@ -94,9 +102,18 @@ __device__ float ob_sdf(const ObScene& sc, const ObItem& o, v3 p) {
     float d2 = ob_stencil2d(ref, p.x, p.y, h.x, h.y);
     float inflate = o.f[31];
     if (inflate > 0) {
-        float t = clamp01(-d2 / inflate);
-        float half = h.z * sqrtf(t * (2.0f - t));
-        return fmaxf(d2, fabsf(p.z) - half) * 0.55f;
+        // The height comes from a blurred distance, so that no crease runs along the middle of a stroke.
+        float reach = inflate * 0.45f, soft = d2 * 2.0f;
+        for (int k = 0; k < 6; k++) {
+            float angle = 1.0471976f * k;
+            soft += ob_stencil2d(ref, p.x + reach * cosf(angle), p.y + reach * sinf(angle), h.x, h.y);
+        }
+        float t = clamp01(-(soft * 0.08f + d2 * 0.36f) / inflate);
+        // A rounded rim: a thin edge would catch the light as a dark line.
+        float rim = fminf(h.z * 0.3f, inflate * 0.4f);
+        float half = fmaxf(h.z * sqrtf(t * (2.0f - t)), rim);
+        float a = d2 + rim, b = fabsf(p.z) - half + rim;
+        return (fminf(fmaxf(a, b), 0.0f) + sqrtf(sq(fmaxf(a, 0.0f)) + sq(fmaxf(b, 0.0f))) - rim) * 0.55f;
     }
     float a = d2 + r, b = fabsf(p.z) - h.z + r;
     return fminf(fmaxf(a, b), 0.0f) + sqrtf(sq(fmaxf(a, 0.0f)) + sq(fmaxf(b, 0.0f))) - r;
@@ -218,9 +235,9 @@ __device__ v3 ob_environment(const ObScene& sc, v3 d, float rough) {
     return c;
 }
 
-__device__ float ob_visible(const ObScene& sc, v3 p, u32& rng) {
+__device__ float ob_visible(const ObScene& sc, v3 p, v3 jitter) {
     const float* g = sc.g;
-    v3 l = unit(load3(g + 34) + ob_sphere(rng) * g[40]);
+    v3 l = unit(load3(g + 34) + jitter * g[40]);
     v3 o = p;
     float through = 1.0f;
     for (int i = 0; i < 3; i++) {
@@ -273,7 +290,7 @@ __device__ v3 ob_simple(const ObScene& sc, v3 ro, v3 rd, ObHit h, u32& rng) {
     const ObMat& m = sc.mats[mat];
     v3 sun = load3(sc.g + 34);
     float nl = fmaxf(dot(n, sun), 0.0f);
-    float vis = nl > 0 ? ob_visible(sc, p + n * 0.002f, rng) : 0.0f;
+    float vis = nl > 0 ? ob_visible(sc, p + n * 0.002f, ob_sphere(rng)) : 0.0f;
     v3 ambient = mix(load3(sc.g + 44), load3(sc.g + 41), n.y * 0.5f + 0.5f);
     return albedo * (load3(sc.g + 37) * (nl * vis) + ambient * 0.8f) + albedo * m.f[7];
 }
@@ -340,7 +357,7 @@ __device__ v3 ob_glass(const ObScene& sc, int index, v3 p, v3 d, v3 n, const ObM
     return seen * keep;
 }
 
-__device__ v3 ob_surface(const ObScene& sc, v3 ro, v3 rd, ObHit h, u32& rng, v3 behind, float footprint) {
+__device__ v3 ob_surface(const ObScene& sc, v3 ro, v3 rd, ObHit h, u32& rng, const ObSpread& spread, v3 behind, float footprint) {
     v3 p = ro + rd * h.t, local;
     v3 n = ob_normal(sc, h.item, p, local);
     if (dot(n, rd) > 0) n = n * -1.0f;
@@ -374,8 +391,8 @@ __device__ v3 ob_surface(const ObScene& sc, v3 ro, v3 rd, ObHit h, u32& rng, v3 
     v3 lit = splat3(0);
     if (metal < 1.0f) {
         float nl = fmaxf(dot(n, sun), 0.0f);
-        float vis = nl > 0 ? ob_visible(sc, out_point, rng) : 0.0f;
-        v3 bounce = unit(n + ob_sphere(rng));
+        float vis = nl > 0 ? ob_visible(sc, out_point, spread.sun) : 0.0f;
+        v3 bounce = unit(n + spread.room);
         ObHit next = ob_trace(sc, out_point, bounce, 1e4f);
         v3 around;
         if (sc.g[47] > 0 && bounce.y < 0 && (sc.g[48] - out_point.y) / bounce.y < next.t) {
@@ -449,15 +466,20 @@ extern "C" __global__ void ob_render(const Img* P) {
             }
         }
         v3 behind = footage ? under : ob_backdrop(sc, (x + jx) / P->w, (y + jy) / P->h);
+        // Interleaved gradient noise turns the even pattern differently in each pixel.
+        float turn = fmodf(52.9829189f * fmodf(0.06711056f * x + 0.00583715f * y + 0.071f * P->f[6], 1.0f), 1.0f);
+        ObSpread spread;
+        spread.sun = ob_ball(fmodf(turn + s * 0.4142135624f, 1.0f), fmodf(turn * 7.13f + s * 0.7320508076f, 1.0f));
+        spread.room = ob_ball(fmodf(turn * 3.71f + s * 0.2360679775f, 1.0f), fmodf(turn * 11.9f + s * 0.6457513111f, 1.0f));
         ObHit hit = ob_trace(sc, ro, rd, 1e4f);
         float floor_t = g[47] > 0 && rd.y < -1e-4f ? (g[48] - ro.y) / rd.y : -1.0f;
         if (hit.item >= 0 && !(floor_t > 0 && floor_t < hit.t)) {
-            v3 c = ob_surface(sc, ro, rd, hit, rng, behind, footprint);
+            v3 c = ob_surface(sc, ro, rd, hit, rng, spread, behind, footprint);
             total = total + mk(ob_shoulder(c.x), ob_shoulder(c.y), ob_shoulder(c.z));
         } else if (floor_t > 0) {
             v3 q = ro + rd * floor_t + mk(0, 0.0015f, 0);
-            float vis = ob_visible(sc, q, rng);
-            v3 up = unit(mk(0, 1, 0) + ob_sphere(rng));
+            float vis = ob_visible(sc, q, spread.sun);
+            v3 up = unit(mk(0, 1, 0) + spread.room);
             ObHit near = ob_trace(sc, q, up, 1e4f);
             float open = near.item < 0 ? 1.0f : clamp01(near.t / 2.5f);
             float factor = clamp01(1.0f - g[49] * (1.0f - vis) - g[50] * (1.0f - open));

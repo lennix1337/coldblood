@@ -32,8 +32,7 @@ pub fn Engine.footage(mut engine: Engine, path: str, start: f64 = 0.0, zoom: f64
 }
 
 priv fn Footage.stop(mut f: Footage) needs { std.sys.Process } {
-    let child = std.mem.replace(mut f.process, .None)
-    match move child { .Some(c) => c.abort(), .None => {} }
+    f.set_pipe(.None)
     f.next = 0
     f.carry.clear()
 }
@@ -45,11 +44,17 @@ priv fn Footage.begin(mut f: Footage, ffmpeg: str) needs { std.sys.Process } fai
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Null
     options.stderr = .Inherit
-    f.process = .Some(std.sys.spawn_io(cmd, options)?)
+    let child = std.sys.spawn_io(cmd, options)?
+    f.set_pipe(.Some(move child))
+}
+
+priv fn Footage.set_pipe(mut f: Footage, move next: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    let child = std.mem.replace(mut f.process, move next)
+    match move child { .Some(c) => c.abort(), .None => {} }
 }
 
 /// Reads one more frame; false at the end of the video.
-priv fn Footage.read(mut f: Footage) -> bool needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+priv fn Footage.read(mut f: Footage) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
     let bytes = f.width * f.height * 3
     let child = std.mem.replace(mut f.process, .None)
     match move child {
@@ -71,7 +76,7 @@ priv fn Footage.read(mut f: Footage) -> bool needs { std.sys.Process } fails { F
                 }
             }
             f.carry.push_bytes(f.frame.view_of()[bytes..f.frame.len()])
-            f.process = .Some(move c)
+            f.set_pipe(.Some(move c))
             f.next += 1
             true
         }
@@ -142,7 +147,7 @@ pub fn Track.at(track: Track, frame: u64) -> Quad {
     track.frames[std.num.min(frame, track.frames.len() - 1)]
 }
 
-const TRACK_HEAD: str = "# coldblood track: frame  x0 y0 x1 y1 x2 y2 x3 y3  red green blue  soft noise  [key]\n# Corners are top left, top right, bottom right, bottom left. To correct a frame, move its corners and add the word key."
+const TRACK_HEAD: str = "# coldblood track: frame  x0 y0 x1 y1 x2 y2 x3 y3  red green blue  soft noise  [key]\n# Corners are top left, top right, bottom right, bottom left. To correct a frame, move its corners in a copy and add the word key."
 
 priv fn fixed(v: f32) -> str {
     let scaled = std.f64.round(v.to_f64() * 1000.0) / 1000.0
@@ -150,8 +155,7 @@ priv fn fixed(v: f32) -> str {
 }
 
 pub fn Track.save(track: Track, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let text = TRACK_HEAD.to_owned()
-    text.push("\n")
+    let text = "$TRACK_HEAD\n"
     for i in 0u64..track.frames.len() {
         let q = track.frames[i]
         text.push("$i")
@@ -312,6 +316,13 @@ priv fn green_at(pixels: [u8], w: u64, x: u64, y: u64) -> f32 {
     (g - std.f32.max(r, b)) / std.f32.max(g, 48.0)
 }
 
+/// Green over the other two channels, from 0 to 255 or below, between pixels. Unlike `green_at` it is linear in a
+/// mix: half screen and half black bezel reads half, so a blurred edge is found in its middle.
+priv fn excess_at(pixels: [u8], w: u64, x: u64, y: u64) -> f32 {
+    let i = (y * w + x) * 3
+    pixels[i + 1].to_f32() - std.f32.max(pixels[i].to_f32(), pixels[i + 2].to_f32())
+}
+
 priv fn green_sample(pixels: [u8], w: u64, h: u64, x: f32, y: f32) -> f32 {
     let cx = std.f32.clamp(x - 0.5, 0.0, w.to_f32() - 1.001)
     let cy = std.f32.clamp(y - 0.5, 0.0, h.to_f32() - 1.001)
@@ -319,8 +330,24 @@ priv fn green_sample(pixels: [u8], w: u64, h: u64, x: f32, y: f32) -> f32 {
     let y0 = cy.to_u64()
     let fx = cx - x0.to_f32()
     let fy = cy - y0.to_f32()
-    let a = green_at(pixels, w, x0, y0) * (1.0 - fx) + green_at(pixels, w, x0 + 1, y0) * fx
-    let b = green_at(pixels, w, x0, y0 + 1) * (1.0 - fx) + green_at(pixels, w, x0 + 1, y0 + 1) * fx
+    let a = excess_at(pixels, w, x0, y0) * (1.0 - fx) + excess_at(pixels, w, x0 + 1, y0) * fx
+    let b = excess_at(pixels, w, x0, y0 + 1) * (1.0 - fx) + excess_at(pixels, w, x0 + 1, y0 + 1) * fx
+    a * (1.0 - fy) + b * fy
+}
+
+/// The green channel alone, which follows the light of the picture: a footage's colour is often stored at half its
+/// size, so the width of an edge is read here.
+priv fn green_of(pixels: [u8], w: u64, x: u64, y: u64) -> f32 { pixels[(y * w + x) * 3 + 1].to_f32() }
+
+priv fn luma_sample(pixels: [u8], w: u64, h: u64, x: f32, y: f32) -> f32 {
+    let cx = std.f32.clamp(x - 0.5, 0.0, w.to_f32() - 1.001)
+    let cy = std.f32.clamp(y - 0.5, 0.0, h.to_f32() - 1.001)
+    let x0 = cx.to_u64()
+    let y0 = cy.to_u64()
+    let fx = cx - x0.to_f32()
+    let fy = cy - y0.to_f32()
+    let a = green_of(pixels, w, x0, y0) * (1.0 - fx) + green_of(pixels, w, x0 + 1, y0) * fx
+    let b = green_of(pixels, w, x0, y0 + 1) * (1.0 - fx) + green_of(pixels, w, x0 + 1, y0 + 1) * fx
     a * (1.0 - fy) + b * fy
 }
 
@@ -334,7 +361,8 @@ pub fn find_green(pixels: [u8], width: u64, height: u64) -> Quad fails { Failure
     let mask: Vec<u8> = Vec.filled<u8>(w * h, 0u8)
     for y in 0u64..h {
         for x in 0u64..w {
-            if green_at(pixels, width, x * step, y * step) > 0.4 { mask[y * w + x] = 1u8 }
+            // Bright as well as green: dark leaves are green too.
+            if green_at(pixels, width, x * step, y * step) > 0.4 && pixels[(y * step * width + x * step) * 3 + 1] > 110u8 { mask[y * w + x] = 1u8 }
         }
     }
     let best: Vec<u64> = []
@@ -345,7 +373,7 @@ pub fn find_green(pixels: [u8], width: u64, height: u64) -> Quad fails { Failure
         mask[seed] = 2u8
         stack.push(seed)
         while stack.len() > 0 {
-            let at = stack.pop() catch { _ => break }
+            let at = stack.pop() catch { std.NotFound => break }
             area.push(at)
             let x = at % w
             let y = at / w
@@ -374,36 +402,48 @@ pub fn find_green(pixels: [u8], width: u64, height: u64) -> Quad fails { Failure
             points.push(point((x * step).to_f32(), ((y + 1) * step).to_f32()))
         }
     }
-    points.sort_by(|a, b| if a.x == b.x { a.y.total_cmp(b.y) } else { a.x.total_cmp(b.x) })
+    points.sort_by { a, b => if a.x == b.x { rank(a.y, b.y) } else { rank(a.x, b.x) } }
     let hull: Vec<Point> = []
     for pass in 0u64..2u64 {
         let base = hull.len()
         for i in 0u64..points.len() {
             let p = points[if pass == 0 { i } else { points.len() - 1 - i }]
             while hull.len() >= base + 2 && cross2(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
-                let _ = hull.pop() catch { _ => break }
+                let _ = hull.pop() catch { std.NotFound => break }
             }
             hull.push(p)
         }
-        let _ = hull.pop() catch { _ => Point {} }
-    }
-    // Drop the vertex that adds the least area until four are left.
-    while hull.len() > 4 {
-        let n = hull.len()
-        let least: u64 = 0
-        let area: f32 = 1e30
-        for i in 0u64..n {
-            let a = std.f32.abs(cross2(hull[(i + n - 1) % n], hull[i], hull[(i + 1) % n]))
-            if a < area { area = a; least = i }
-        }
-        let kept: Vec<Point> = Vec.with_capacity<Point>(n - 1)
-        for i in 0u64..n {
-            if i != least { kept.push(hull[i]) }
-        }
-        hull = move kept
+        let _ = hull.pop() catch { std.NotFound => Point {} }
     }
     if hull.len() < 4 { fail Failure { what: "the green area has no four corners" } }
-    Quad { c: ordered(hull.view_of()) }
+    Quad { c: widest(hull.view_of()) }
+}
+
+/// The four points of a convex outline that hold the most area, in the order of the screen.
+priv fn widest(hull: [Point]) -> [Point; 4] {
+    let n = hull.len()
+    let best: [u64; 4] = [0u64, 1, 2, 3]
+    let area: f32 = 0.0
+    // For each diagonal, the farthest point on each side of it.
+    for i in 0u64..n {
+        for k in (i + 2)..n {
+            let one: f32 = 0.0
+            let other: f32 = 0.0
+            let a: u64 = n
+            let b: u64 = n
+            for j in 0u64..n {
+                let side = cross2(hull[i], hull[k], hull[j])
+                if side > one { one = side; a = j }
+                if -side > other { other = -side; b = j }
+            }
+            if a < n && b < n && one + other > area {
+                area = one + other
+                best = [i, a, k, b]
+            }
+        }
+    }
+    let four: Vec<Point> = [hull[best[0]], hull[best[1]], hull[best[2]], hull[best[3]]]
+    ordered(four.view_of())
 }
 
 /// Four corners in the order of the screen: clockwise on the picture, starting at the top left one.
@@ -412,7 +452,7 @@ priv fn ordered(p: [Point]) -> [Point; 4] {
     let cy = (p[0].y + p[1].y + p[2].y + p[3].y) * 0.25
     let around: Vec<(f64, u64)> = []
     for i in 0u64..4u64 { around.push((std.f64.atan2((p[i].y - cy).to_f64(), (p[i].x - cx).to_f64()), i)) }
-    around.sort_by(|a, b| a.0.total_cmp(b.0))
+    around.sort_by { a, b => rank(a.0.to_f32(), b.0.to_f32()) }
     let first: u64 = 0
     let low: f32 = 1e30
     for i in 0u64..4u64 {
@@ -448,6 +488,7 @@ priv fn fit_line(points: [Point], expected: Line, reach: f32, seed: u32) -> (Lin
     if n < 6 { return (expected, 0u64) }
     let best = expected
     let support: u64 = 0
+    let tried: Vec<(Line, u64)> = []
     for trial in 0u64..220u64 {
         let i = (chance(seed, trial * 2) * n.to_f32()).to_u64()
         let j = (chance(seed, trial * 2 + 1) * n.to_f32()).to_u64()
@@ -460,8 +501,26 @@ priv fn fit_line(points: [Point], expected: Line, reach: f32, seed: u32) -> (Lin
         for p in points {
             if std.f32.abs(line.nx * p.x + line.ny * p.y - line.d) < 0.9 { count += 1 }
         }
+        tried.push((line, count))
         if count > support { support = count; best = line }
     }
+    // A screen's edge is the outermost line: what lies inside it (a notch, the side of a finger) loses to a line
+    // farther out that a good share of the points also agree on.
+    let mx: f32 = 0.0
+    let my: f32 = 0.0
+    for p in points {
+        mx += p.x / n.to_f32()
+        my += p.y / n.to_f32()
+    }
+    let inner = best.d - best.nx * mx - best.ny * my
+    let outer: u64 = 0
+    for (line, count) in tried {
+        if count * 5 >= support * 3 && count > outer && line.d - line.nx * mx - line.ny * my > inner + 4.0 {
+            outer = count
+            best = line
+        }
+    }
+    if outer > 0 { support = outer }
     if support < 6 { return (expected, 0u64) }
     for round in 0u64..3u64 {
         let sw: f64 = 0.0
@@ -505,7 +564,7 @@ priv fn fit_line(points: [Point], expected: Line, reach: f32, seed: u32) -> (Lin
 
 priv fn median(mut v: Vec<f32>, fallback: f32) -> f32 {
     if v.len() == 0 { return fallback }
-    v.sort_by(|a, b| a.total_cmp(b))
+    v.sort_by { a, b => rank(a, b) }
     v[v.len() / 2]
 }
 
@@ -530,16 +589,90 @@ priv fn screen_look(pixels: [u8], w: u64, h: u64, mut q: Quad) {
             step.push(std.f32.abs(pixels[at + 1].to_f32() - pixels[at + 4].to_f32()))
         }
     }
-    q.red = median(move red, q.red)
-    q.green = median(move green, q.green)
-    q.blue = median(move blue, q.blue)
+    q.red = median(mut red, q.red)
+    q.green = median(mut green, q.green)
+    q.blue = median(mut blue, q.blue)
     // The difference of neighbours has a median of 0.95 standard deviations.
-    q.noise = std.f32.min(median(move step, 1.0) * 1.05, 8.0)
+    q.noise = std.f32.min(median(mut step, 1.0) * 1.05, 8.0)
+}
+
+/// Places the sides that were not seen from the corners that were: `shape`, the screen the last time all of it was
+/// seen, is moved, turned and scaled onto them. A side outside the picture then travels with the rest, and is where
+/// it should be when it comes back. With a single corner, `guess` moves with that corner.
+priv fn carry(mut lines: [Line; 4], seen: [bool; 4], shape: Quad, guess: Quad) {
+    let corners: Vec<u64> = []
+    let found: Vec<Point> = []
+    for i in 0u64..4u64 {
+        if seen[(i + 3) % 4] && seen[i] {
+            corners.push(i)
+            found.push(meet(lines[(i + 3) % 4], lines[i], guess.c[i]))
+        }
+    }
+    if corners.len() == 0 { return }
+    let from = if corners.len() == 1 { guess } else { shape }
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    let qx: f32 = 0.0
+    let qy: f32 = 0.0
+    let share = 1.0 / corners.len().to_f32()
+    for k in 0u64..corners.len() {
+        px += from.c[corners[k]].x * share
+        py += from.c[corners[k]].y * share
+        qx += found[k].x * share
+        qy += found[k].y * share
+    }
+    let along: f32 = 0.0
+    let across: f32 = 0.0
+    let spread: f32 = 0.0
+    for k in 0u64..corners.len() {
+        let dx = from.c[corners[k]].x - px
+        let dy = from.c[corners[k]].y - py
+        along += dx * (found[k].x - qx) + dy * (found[k].y - qy)
+        across += dx * (found[k].y - qy) - dy * (found[k].x - qx)
+        spread += dx * dx + dy * dy
+    }
+    let cos = if spread > 1.0 { along / spread } else { 1.0 }
+    let sin = if spread > 1.0 { across / spread } else { 0.0 }
+    let moved: [Point; 4] = [Point {}, Point {}, Point {}, Point {}]
+    for i in 0u64..4u64 {
+        let dx = from.c[i].x - px
+        let dy = from.c[i].y - py
+        moved[i] = point(qx + cos * dx - sin * dy, qy + sin * dx + cos * dy)
+    }
+    for side in 0u64..4u64 {
+        if seen[side] { continue }
+        let line = line_through(moved[side], moved[(side + 1) % 4])
+        if line.nx * lines[side].nx + line.ny * lines[side].ny < 0.0 { line = Line { nx: -line.nx, ny: -line.ny, d: -line.d } }
+        lines[side] = line
+    }
+}
+
+/// What one pass of edge finding saw: the quad and how many of its sides were not seen.
+@derive(Copy)
+priv struct Sight { quad: Quad, weak: u64 }
+
+priv fn side_length(q: Quad, i: u64, j: u64) -> f32 {
+    let dx = q.c[j].x - q.c[i].x
+    let dy = q.c[j].y - q.c[i].y
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// The largest change of a side's length against `shape`, as a share of that length.
+priv fn misshapen(q: Quad, shape: Quad) -> f32 {
+    let most: f32 = 0.0
+    for i in 0u64..4u64 {
+        let j = (i + 1) % 4
+        let now = side_length(q, i, j)
+        let known = side_length(shape, i, j)
+        most = std.f32.max(most, std.f32.abs(now - known) / std.f32.max(known, 1.0))
+    }
+    most
 }
 
 /// One pass of edge finding: from each side of `guess`, look across it for where the green ends.
-priv fn refine(pixels: [u8], w: u64, h: u64, guess: Quad, reach: f32, level: f32, seed: u32) -> (Quad, u64) {
+priv fn refine(pixels: [u8], w: u64, h: u64, guess: Quad, shape: Quad, reach: f32, level: f32, seed: u32) -> Sight {
     let lines: [Line; 4] = [Line {}, Line {}, Line {}, Line {}]
+    let seen: [bool; 4] = [true, true, true, true]
     let weak: u64 = 0
     let widths: Vec<f32> = []
     let cx = (guess.c[0].x + guess.c[1].x + guess.c[2].x + guess.c[3].x) * 0.25
@@ -569,33 +702,42 @@ priv fn refine(pixels: [u8], w: u64, h: u64, guess: Quad, reach: f32, level: f32
                 let y = py + ny * o
                 if x < 0.5 || y < 0.5 || x > w.to_f32() - 0.5 || y > h.to_f32() - 0.5 { break }
                 let v = green_sample(pixels, w, h, x, y)
-                if v < level && green_sample(pixels, w, h, x + nx * 2.5, y + ny * 2.5) < level {
+                // Still no green farther out: a strand of hair has screen behind it, a bezel has not.
+                if v < level && green_sample(pixels, w, h, x + nx * 2.5, y + ny * 2.5) < level && green_sample(pixels, w, h, x + nx * 7.0, y + ny * 7.0) < level {
                     let cut = o - 0.75 * (level - v) / std.f32.max(last - v, 1e-6)
                     found.push(point(px + nx * cut, py + ny * cut))
-                    // The width of the edge: from nearly full green to nearly none.
+                    // The ends of a side count twice: a notch or a camera hole sits in the middle of one.
+                    if t < 0.3 || t > 0.7 { found.push(point(px + nx * cut, py + ny * cut)) }
+                    // The width of the edge: from a fifth to four fifths of the way between what is inside and outside.
+                    let within = luma_sample(pixels, w, h, px + nx * (cut - 5.0), py + ny * (cut - 5.0))
+                    let beyond = luma_sample(pixels, w, h, px + nx * (cut + 5.0), py + ny * (cut + 5.0))
+                    let most = beyond + 0.8 * (within - beyond)
+                    let least = beyond + 0.2 * (within - beyond)
                     let hi: f32 = cut
                     let lo: f32 = cut
-                    while hi > cut - 6.0 && green_sample(pixels, w, h, px + nx * hi, py + ny * hi) < level * 1.6 { hi -= 0.25 }
-                    while lo < cut + 6.0 && green_sample(pixels, w, h, px + nx * lo, py + ny * lo) > level * 0.4 { lo += 0.25 }
-                    slopes.push(lo - hi)
+                    while hi > cut - 6.0 && luma_sample(pixels, w, h, px + nx * hi, py + ny * hi) < most { hi -= 0.25 }
+                    while lo < cut + 6.0 && luma_sample(pixels, w, h, px + nx * lo, py + ny * lo) > least { lo += 0.25 }
+                    if within - beyond > 40.0 { slopes.push(lo - hi) }
                     break
                 }
                 last = v
             }
         }
-        let (line, support) = fit_line(found.view_of(), expected, reach, seed.wrapping_add(side.to_u32_wrap()))
-        if support < 30 {
+        let (line, support) = fit_line(found.view_of(), expected, reach, seed.wrapping_add(side.to_u32()))
+        if support < 40 {
             weak += 1
+            seen[side] = false
             lines[side] = expected
         } else {
             lines[side] = line
-            widths.push(median(move slopes, 1.0))
+            widths.push(median(mut slopes, 1.0))
         }
     }
+    if weak > 0 { carry(mut lines, seen, shape, guess) }
     let out = guess
     for i in 0u64..4u64 { out.c[i] = meet(lines[(i + 3) % 4], lines[i], guess.c[i]) }
-    out.soft = std.f32.clamp(median(move widths, guess.soft), 0.5, 8.0)
-    (out, weak)
+    out.soft = std.f32.clamp(median(mut widths, guess.soft), 0.5, 8.0)
+    Sight { quad: out, weak }
 }
 
 /// Follows a green screen through `count` frames of the footage. The guess for the first frame is `first`, or the
@@ -606,6 +748,8 @@ pub fn Engine.track_green(mut engine: Engine, mut f: Footage, count: u64, first:
     let frames: Vec<Quad> = []
     let w = f.width
     let h = f.height
+    // The screen the last time all four of its sides were seen.
+    let shape = Quad.rect(0.0, 0.0, 1.0, 1.0)
     for n in 0u64..count {
         let _ = engine.footage_frame(mut f, n)?
         let pixels = f.pixels.view_of()
@@ -620,16 +764,26 @@ pub fn Engine.track_green(mut engine: Engine, mut f: Footage, count: u64, first:
         }
         screen_look(pixels, w, h, mut guess)
         // Half way between the green of the screen and no green at all.
-        let solid = (guess.green - std.f32.max(guess.red, guess.blue)) / std.f32.max(guess.green, 48.0)
-        let level = std.f32.clamp(solid * 0.5, 0.12, 0.5)
+        let level = std.f32.clamp((guess.green - std.f32.max(guess.red, guess.blue)) * 0.5, 24.0, 110.0)
         let reach: f32 = if n == 0 { 40.0 } else { 26.0 }
-        let seed = n.to_u32_wrap()
-        let (rough, weak) = refine(pixels, w, h, guess, reach, level, seed)
-        if weak >= 3 {
-            rough = find_green(pixels, w, h) catch { _ => guess }
+        let seed = (n & 4294967295u64).to_u32()
+        if n == 0 { shape = guess }
+        let best = refine(pixels, w, h, guess, shape, reach, level, seed)
+        // A side out of sight, or a screen that changed shape: a side was taken for something else, such as a notch.
+        if n > 0 && (best.weak > 0 || misshapen(best.quad, shape) > 0.02) {
+            // A jump the prediction missed. Look again from where the screen was and from the green itself, farther,
+            // and keep what sees more sides, or as many with a shape closer to the screen's.
+            let anywhere = find_green(pixels, w, h) catch { Failure { .. } => guess }
+            for start in [frames[n - 1], anywhere] {
+                let again = refine(pixels, w, h, start, shape, 56.0, level, seed)
+                let off = misshapen(again.quad, shape)
+                if off < 0.1 && (again.weak < best.weak || (again.weak == best.weak && off + 0.01 < misshapen(best.quad, shape))) { best = again }
+            }
         }
-        let (close, _) = refine(pixels, w, h, rough, 10.0, level, seed.wrapping_add(911u32))
-        let (fine, _) = refine(pixels, w, h, close, 6.0, level, seed.wrapping_add(1777u32))
+        let close = refine(pixels, w, h, best.quad, shape, 10.0, level, seed.wrapping_add(911u32))
+        let last = refine(pixels, w, h, close.quad, shape, 6.0, level, seed.wrapping_add(1777u32))
+        let fine = last.quad
+        if last.weak == 0 { shape = fine }
         fine.red = guess.red
         fine.green = guess.green
         fine.blue = guess.blue

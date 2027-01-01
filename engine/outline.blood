@@ -305,7 +305,7 @@ pub fn Outline.svg(d: str) -> Outline fails { Failure } {
 
 // ---- fonts -------------------------------------------------------------------------------------------------
 
-priv impl text.font.OutlineSink for Outline {
+impl text.font.OutlineSink for Outline {
     fn move_to(mut sink: Outline, x: f32, y: f32) { sink.move_to(sink.ox + x * sink.scale, sink.oy - y * sink.scale) }
     fn line_to(mut sink: Outline, x: f32, y: f32) { sink.line_to(sink.ox + x * sink.scale, sink.oy - y * sink.scale) }
     fn quad_to(mut sink: Outline, cx: f32, cy: f32, x: f32, y: f32) {

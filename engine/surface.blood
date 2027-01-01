@@ -62,7 +62,8 @@ pub fn Engine.replace_screen(mut engine: Engine, mut insert: Insert, mut f: Foot
     let y0: f32 = 1e30
     let x1: f32 = -1e30
     let y1: f32 = -1e30
-    let radius = s.radius * picture.width.to_f32()
+    // On a green screen the green itself draws the rounded corners.
+    let radius = if s.reference is .Some(_) { s.radius * picture.width.to_f32() } else { 0.0f32 }
     for k in 0u64..samples {
         let t: f32 = if samples == 1 { 0.0 } else { (k.to_f32() / (samples - 1).to_f32() - 0.5) * s.shutter }
         let q = now
@@ -102,6 +103,19 @@ pub fn Engine.replace_screen(mut engine: Engine, mut insert: Insert, mut f: Foot
     engine.gpu.image(kernel, p, (ex - bx).to_u64(), (ey - by).to_u64())?
 }
 
+/// Gaussian blur of the whole picture, `radius` pixels wide, through a canvas used as scratch space.
+pub fn Engine.defocus(mut engine: Engine, scratch: Canvas, radius: f32) needs { Native } fails { Failure } {
+    if radius < 0.3 { return }
+    let kernel = engine.gpu.kernel("tk_defocus")?
+    let other = scratch.layer().address
+    for pass in 0u64..2u64 {
+        let p = ImageParams { src: if pass == 0 { engine.color } else { other }, dst: if pass == 0 { other } else { engine.color },
+            w: engine.width.to_i32(), h: engine.height.to_i32(), i0: pass.to_i32() }
+        p.f[0] = radius
+        engine.gpu.image(kernel, p, engine.width, engine.height)?
+    }
+}
+
 // ---- a plane in the footage --------------------------------------------------------------------------------
 
 /// A flat surface seen in a frame, `width` x `height` in your own units.
@@ -132,6 +146,26 @@ pub fn Quad.focal(q: Quad, frame_width: u64, frame_height: u64, fallback: f32) -
     if f < frame_width.to_f32() * 0.6 || f > frame_width.to_f32() * 3.0 { fallback } else { f }
 }
 
+/// Where the surface is for a camera at the origin that looks down -z, as `Camera.viewer` gives it: the middle of a
+/// `width` x `height` surface and its axes (right, up, out of the surface). `focal` is in pixels.
+pub fn Quad.pose(q: Quad, width: f32, height: f32, frame_width: u64, frame_height: u64, focal: f32) -> (Vec3, Rotation) {
+    let seen = q.camera(width, height, frame_width, frame_height, focal)
+    // The camera in surface coordinates, turned round: what the camera calls right, up and forward.
+    let centre = into_view(seen, seen.eye.scale(-1.0))
+    (centre, Rotation { x: into_view(seen, v3(1.0, 0.0, 0.0)), y: into_view(seen, v3(0.0, 0.0, -1.0)), z: into_view(seen, v3(0.0, 1.0, 0.0)) })
+}
+
+priv fn into_view(c: Camera, v: Vec3) -> Vec3 { v3(c.right.dot(v), c.up.dot(v), -c.forward.dot(v)) }
+
+/// The camera at the origin that looks down -z with a lens of `focal` pixels.
+pub fn Camera.viewer(focal: f32) -> Camera {
+    Camera { eye: v3(0.0, 0.0, 0.0), forward: v3(0.0, 0.0, -1.0), right: v3(1.0, 0.0, 0.0), up: v3(0.0, 1.0, 0.0), focal }
+}
+
+priv fn through_lens(c: [f64; 3], cx: f64, cy: f64, f: f64) -> Vec3 {
+    v3(((c[0] - cx * c[2]) / f).to_f32(), ((c[1] - cy * c[2]) / f).to_f32(), c[2].to_f32())
+}
+
 /// The camera that saw the surface, with the surface as the floor: its x is the world's x, its y (down the
 /// picture) the world's z, and the world's y comes out of it. The origin is the middle of the surface. Objects drawn
 /// through it over the footage stand on the surface. `focal` is in pixels; zero takes a 50 degree lens.
@@ -146,10 +180,9 @@ pub fn Quad.camera(q: Quad, width: f32, height: f32, frame_width: u64, frame_hei
     let col1 = [m[0] / w, m[3] / w, m[6] / w]
     let col2 = [m[1] / h, m[4] / h, m[7] / h]
     let col3 = [(m[0] + m[1]) * 0.5 + m[2], (m[3] + m[4]) * 0.5 + m[5], (m[6] + m[7]) * 0.5 + m[8]]
-    let open = |c: [f64; 3]| v3(((c[0] - cx * c[2]) / f).to_f32(), ((c[1] - cy * c[2]) / f).to_f32(), c[2].to_f32())
-    let a = open(col1)
-    let b = open(col2)
-    let t = open(col3)
+    let a = through_lens(col1, cx, cy, f)
+    let b = through_lens(col2, cx, cy, f)
+    let t = through_lens(col3, cx, cy, f)
     let k = 2.0 / std.f32.max(a.length() + b.length(), 1e-12)
     if t.z * k < 0.0 { k = -k }
     let r1 = a.scale(k)
@@ -162,10 +195,9 @@ pub fn Quad.camera(q: Quad, width: f32, height: f32, frame_width: u64, frame_hei
     let z = x.cross(y)
     let shift = t.scale(k)
     // Rows of the rotation are the camera's axes in surface coordinates; the world swaps them to (x, -z, y).
-    let world = |px: f32, py: f32, pz: f32| v3(px, -pz, py)
-    let right = world(x.x, y.x, z.x)
-    let down = world(x.y, y.y, z.y)
-    let forward = world(x.z, y.z, z.z)
-    let eye = world(-x.dot(shift), -y.dot(shift), -z.dot(shift))
+    let right = v3(x.x, -z.x, y.x)
+    let down = v3(x.y, -z.y, y.y)
+    let forward = v3(x.z, -z.z, y.z)
+    let eye = v3(-x.dot(shift), z.dot(shift), -y.dot(shift))
     Camera { eye, forward, right, up: down.scale(-1.0), focal: f.to_f32() }
 }

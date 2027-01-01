@@ -80,7 +80,7 @@ priv fn gather(image: [f32], w: u64, h: u64, map: Homography, scale: f32) -> Vec
             }
         }
     }
-    all.sort_by(|a, b| b.0.total_cmp(a.0))
+    all.sort_by { a, b => rank(b.0, a.0) }
     let out: Vec<Sample> = []
     for i in 0u64..std.num.min(all.len(), TEMPLATE_POINTS) { out.push(all[i].1) }
     out
@@ -177,8 +177,9 @@ priv fn align(image: [f32], w: u64, h: u64, points: [Sample], mut fit: Fit, scal
         if !solve_ten(mut a, mut b) { return }
         // Apply the step and return to pixels.
         for k in 0u64..8u64 { n[k] += b[k] }
-        fit.gain += b[8]
-        fit.offset += b[9]
+        // Bounded, or a flat thing over the surface could be explained as the surface with its contrast gone.
+        fit.gain = std.f64.clamp(fit.gain + b[8], 0.6, 1.6)
+        fit.offset = std.f64.clamp(fit.offset + b[9], -60.0, 60.0)
         let out: [f64; 9] = [0.0; 9]
         for c in 0u64..3u64 {
             out[c] = (n[c] * size + cx * n[6 + c]) / s

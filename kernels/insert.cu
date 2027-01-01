@@ -80,8 +80,11 @@ extern "C" __global__ void tk_insert(const Img* P) {
         alpha = clamp01((part - 0.07f) / 0.86f) * near;
         v3 rest = seen - key * alpha;
         rest = mk(fmaxf(rest.x, 0.0f), fmaxf(rest.y, 0.0f), fmaxf(rest.z, 0.0f));
+        // Where the screen is all but bare, what is left is light on the glass: its tint is the colour loss of the
+        // footage's compression, which would show as a pink rim.
+        rest = mix(rest, splat3(dot(rest, mk(0.3f, 0.59f, 0.11f))), step(0.65f, 0.9f, alpha));
         // Green light spilt on what is around the screen and in front of it.
-        float spill = clamp01((14.0f - reach) / 10.0f);
+        float spill = clamp01((5.0f - reach) / 4.0f);
         float limit = fmaxf(rest.x, rest.z) * 1.05f + 0.01f;
         float removed = fmaxf(rest.y - limit, 0.0f) * fmaxf(spill, alpha);
         rest.y -= removed;
@@ -129,4 +132,33 @@ extern "C" __global__ void tk_insert(const Img* P) {
     }
     out = mk(clamp01(out.x), clamp01(out.y), clamp01(out.z));
     write3((float*)P->dst, i, comp_decode(out, false));
+}
+
+// A separable Gaussian: radius f0 is two standard deviations; i0 is the direction.
+extern "C" __global__ void tk_defocus(const Img* P) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= P->w || y >= P->h) return;
+    const float* src = (const float*)P->src;
+    float sigma = fmaxf(P->f[0] * 0.5f, 0.15f);
+    // Wide blurs skip pixels, each step read between two of them.
+    float stride = fmaxf(sigma / 12.0f, 1.0f);
+    int reach = (int)ceilf(2.8f * sigma / stride);
+    v3 sum = splat3(0);
+    float total = 0.0f;
+    for (int k = -reach; k <= reach; k++) {
+        float at = k * stride;
+        float w = expf(-0.5f * at * at / (sigma * sigma));
+        float p = (P->i0 == 0 ? x : y) + at;
+        int top = (P->i0 == 0 ? P->w : P->h) - 1;
+        p = clampf(p, 0.0f, (float)top);
+        int a = (int)p, b = a < top ? a + 1 : a;
+        float t = p - a;
+        u64 ia = P->i0 == 0 ? (u64)y * P->w + a : (u64)a * P->w + x;
+        u64 ib = P->i0 == 0 ? (u64)y * P->w + b : (u64)b * P->w + x;
+        v3 va = mk(src[3 * ia], src[3 * ia + 1], src[3 * ia + 2]);
+        v3 vb = mk(src[3 * ib], src[3 * ib + 1], src[3 * ib + 2]);
+        sum = sum + mix(va, vb, t) * w;
+        total += w;
+    }
+    write3((float*)P->dst, (u64)y * P->w + x, sum * (1.0f / total));
 }

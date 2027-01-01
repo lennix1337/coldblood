@@ -22,9 +22,10 @@ pub fn Rotation.about(axis: Vec3, degrees: f32) -> Rotation {
     let a = degrees.to_f64() * DEGREES
     let c = std.f64.cos(a).to_f32()
     let s = std.f64.sin(a).to_f32()
-    let turn = |v: Vec3| v.scale(c).add(k.cross(v).scale(s)).add(k.scale(k.dot(v) * (1.0 - c)))
-    Rotation { x: turn(v3(1.0, 0.0, 0.0)), y: turn(v3(0.0, 1.0, 0.0)), z: turn(v3(0.0, 0.0, 1.0)) }
+    Rotation { x: turned(v3(1.0, 0.0, 0.0), k, c, s), y: turned(v3(0.0, 1.0, 0.0), k, c, s), z: turned(v3(0.0, 0.0, 1.0), k, c, s) }
 }
+
+priv fn turned(v: Vec3, k: Vec3, c: f32, s: f32) -> Vec3 { v.scale(c).add(k.cross(v).scale(s)).add(k.scale(k.dot(v) * (1.0 - c))) }
 
 /// Roll about +z first, then pitch about +x, then yaw about +y, all in degrees.
 pub fn Rotation.euler(yaw: f32, pitch: f32 = 0.0, roll: f32 = 0.0) -> Rotation {
@@ -36,7 +37,7 @@ pub fn Rotation.euler(yaw: f32, pitch: f32 = 0.0, roll: f32 = 0.0) -> Rotation {
 /// A number in [0, 1) that depends only on the seed and the index.
 @overflow(wrap)
 pub fn chance(seed: u32, index: u64) -> f32 {
-    let h = index.to_u32_wrap() * 0x9E3779B1u32 + seed * 0x85EBCA6Bu32 + 0x27D4EB2Fu32
+    let h = (index & 4294967295u64).to_u32() * 0x9E3779B1u32 + seed * 0x85EBCA6Bu32 + 0x27D4EB2Fu32
     h = (h ^ (h >> 15u32)) * 0x2C1B3C6Du32
     h = (h ^ (h >> 12u32)) * 0x297A2D39u32
     h = h ^ (h >> 15u32)
@@ -65,7 +66,7 @@ pub fn bounce(t: f64, height: f64, gravity: f64 = 9.81, restitution: f64 = 0.45)
     if t < fall { return height - 0.5 * gravity * t * t }
     let left = t - fall
     let speed = gravity * fall * restitution
-    loop (hop = 0) {
+    loop (hop = 0u32) {
         let length = 2.0 * speed / gravity
         if hop > 12 || speed < 0.05 { return 0.0 }
         if left < length { return speed * left - 0.5 * gravity * left * left }

@@ -67,7 +67,7 @@ pub fn Item.art(stencil: Stencil, at: Vec3, height: f32, depth: f32, material: u
 }
 /// Flat art swollen into a soft balloon `depth` thick at its widest.
 pub fn Item.balloon(stencil: Stencil, at: Vec3, height: f32, depth: f32, material: u64) -> Item {
-    let item = Item.art(stencil, at, height, depth, material, bevel: 0.0)
+    let item = Item.art(stencil, at, height, depth, material, 0.0)
     item.inflate = std.f32.min(depth * 0.55, height * 0.12)
     item
 }
@@ -118,6 +118,8 @@ pub fn Engine.free_workshop(mut engine: Engine, move w: Workshop) needs { Native
     engine.gpu.free(w.sum, engine.width * engine.height * 12)?
 }
 
+priv fn rank(a: f32, b: f32) -> Ordering { if a < b { .Less } else if b < a { .Greater } else { .Equal } }
+
 // ---- tree --------------------------------------------------------------------------------------------------
 
 priv struct Bound { lo: [f32; 3], hi: [f32; 3] }
@@ -164,7 +166,7 @@ priv fn build_tree(bounds: [Bound], mut order: Vec<u32>, mut nodes: Vec<f32>, fi
     }
     let part: Vec<(f32, u32)> = Vec.with_capacity<(f32, u32)>(count)
     for i in first..first + count { part.push((centre(bounds[order[i].to_u64()], axis), order[i])) }
-    part.sort_by(|a, b| a.0.total_cmp(b.0))
+    part.sort_by { a, b => rank(a.0, b.0) }
     for i in 0u64..count { order[first + i] = part[i].1 }
     let half = count / 2
     let left = build_tree(bounds, mut order, mut nodes, first, half)

@@ -1,0 +1,561 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Tessel, an invented brand: a floating voxel island builds itself block by block, then its blocks gather into the
+/// mark, which turns solid, and the name drops in as soft letters. Every position is a function of the time alone.
+namespace blocks
+
+const CELL: f32 = 0.8
+/// Radius of the island in blocks.
+const RADIUS: f32 = 12.6
+const FLOOR: f32 = -8.4
+/// When the island starts to turn into the mark, and when the mark turns solid.
+const GATHER: f64 = 6.0
+const SOLID: f64 = 7.3
+const END: f64 = 10.0
+/// Half the height of the mark, and the blocks along the side of one of its three faces.
+const MARK: f32 = 2.75
+const SIDE: u64 = 9
+
+// Materials.
+const GRASS: u64 = 0
+const MEADOW: u64 = 1
+const SOIL: u64 = 2
+const CLAY: u64 = 3
+const STONE: u64 = 4
+const SAND: u64 = 5
+const WATER: u64 = 6
+const COBBLE: u64 = 7
+const WOOD: u64 = 8
+const LEAF: u64 = 9
+const LIME: u64 = 10
+const BLOSSOM: u64 = 11
+const WALL: u64 = 12
+const ROOF: u64 = 13
+const GLOW: u64 = 14
+const CLOUD: u64 = 15
+const GOLD: u64 = 16
+const CORAL: u64 = 17
+const DEEP: u64 = 18
+const INK: u64 = 19
+const SUNNY: u64 = 20
+const POOL: u64 = 21
+
+priv fn matte(r: f32, g: f32, b: f32) -> coldblood.Material { coldblood.Material { color: coldblood.rgb(r, g, b), roughness: 0.78 } }
+
+priv fn materials() -> Vec<coldblood.Material> {
+    let all: Vec<coldblood.Material> = [
+        matte(128.0, 182.0, 84.0), matte(160.0, 200.0, 92.0), matte(164.0, 108.0, 76.0), matte(190.0, 130.0, 86.0),
+        matte(140.0, 136.0, 150.0), matte(242.0, 214.0, 152.0),
+        coldblood.Material { color: coldblood.rgb(120.0, 214.0, 240.0), roughness: 0.04, glass: 0.92, ior: 1.33 },
+        matte(214.0, 200.0, 184.0), matte(128.0, 84.0, 60.0), matte(62.0, 138.0, 96.0), matte(104.0, 170.0, 86.0),
+        matte(242.0, 138.0, 150.0),
+        matte(248.0, 240.0, 224.0), coldblood.Material.plastic(coldblood.rgb(226.0, 88.0, 70.0), 0.34),
+        coldblood.Material { color: coldblood.rgb(255.0, 206.0, 120.0), roughness: 0.3, emission: 1.1 },
+        matte(252.0, 250.0, 248.0), coldblood.Material.metal(coldblood.rgb(250.0, 196.0, 96.0), 0.22),
+        coldblood.Material.plastic(coldblood.rgb(236.0, 96.0, 74.0), 0.34), coldblood.Material.plastic(coldblood.rgb(44.0, 104.0, 158.0), 0.34),
+        coldblood.Material.plastic(coldblood.rgb(36.0, 46.0, 76.0), 0.16), coldblood.Material.plastic(coldblood.rgb(250.0, 184.0, 62.0), 0.2),
+        matte(84.0, 190.0, 208.0),
+    ]
+    all
+}
+
+@derive(Copy)
+priv enum Arrive { Drop, Sprout, Drift }
+
+/// One piece of the island at rest.
+@derive(Copy)
+priv struct Part {
+    home: coldblood.Vec3, half: coldblood.Vec3, material: u64, born: f64, arrive: Arrive = .Drop,
+    form: coldblood.Form = .Block, bevel: f32 = 0.045,
+}
+
+// ---- the island --------------------------------------------------------------------------------------------
+
+priv fn lattice(seed: u32, i: f32, j: f32) -> f32 { coldblood.chance(seed, (i + 512.0).to_u64() * 1024 + (j + 512.0).to_u64()) }
+
+/// Smooth noise from 0 to 1 on the ground plane.
+priv fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let x0 = std.f32.floor(x)
+    let z0 = std.f32.floor(z)
+    let fx = x - x0
+    let fz = z - z0
+        let sx = fx * fx * (3.0 - 2.0 * fx)
+    let sz = fz * fz * (3.0 - 2.0 * fz)
+    let a = lattice(seed, x0, z0) + (lattice(seed, x0 + 1.0, z0) - lattice(seed, x0, z0)) * sx
+    let b = lattice(seed, x0, z0 + 1.0) + (lattice(seed, x0 + 1.0, z0 + 1.0) - lattice(seed, x0, z0 + 1.0)) * sx
+    a + (b - a) * sz
+}
+
+priv fn away(x: f32, z: f32, cx: f32, cz: f32) -> f32 { std.f32.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)) }
+
+priv fn in_pond(x: f32, z: f32) -> bool { away(x, z, 5.0, 3.0) + (noise(x * 0.5, z * 0.5, 9u32) - 0.5) * 2.0 < 3.9 }
+
+/// Blocks of ground above level zero.
+priv fn hill(x: f32, z: f32) -> i64 {
+    if in_pond(x, z) { return 0 }
+    let back = 5.2 - away(x, z, -5.5, -6.0) * 0.72
+    let side = 2.6 - away(x, z, 7.5, -6.0) * 0.6
+    let h = std.f32.max(std.f32.max(back, side) + (noise(x * 0.35, z * 0.35, 3u32) - 0.5) * 1.6, 0.0)
+    std.f32.floor(h + 0.35).to_i64()
+}
+
+/// The middle of the block at grid place (i, j) and level `level`.
+priv fn block_at(i: f32, level: f32, j: f32) -> coldblood.Vec3 { coldblood.v3(i * CELL, level * CELL, j * CELL) }
+
+priv fn cube(mut parts: Vec<Part>, i: f32, level: f32, j: f32, material: u64, born: f64, arrive: Arrive = .Drop) {
+    let h = CELL * 0.5
+    parts.push(Part { home: block_at(i, level, j), half: coldblood.v3(h, h, h), material, born, arrive })
+}
+
+priv fn ground(mut parts: Vec<Part>) {
+    let reach = RADIUS.to_i64() + 1
+    for a in -reach..=reach {
+        for b in -reach..=reach {
+            let i = a.to_f32()
+            let j = b.to_f32()
+            let d = away(i, j, 0.0, 0.0)
+            let edge = RADIUS + (noise(i * 0.28, j * 0.28, 1u32) - 0.5) * 3.2
+            if d > edge { continue }
+            let seed = ((a + 64) * 131 + (b + 64)).to_u64()
+            let top = hill(i, j)
+            let pond = in_pond(i, j)
+            // Deeper towards the middle, so that the underside tapers.
+            let depth = std.f32.floor(1.6 + (edge - d) * 0.5 + coldblood.chance(5u32, seed) * 1.4).to_i64()
+            let low = -std.num.min(depth, 7i64)
+            let floor_level: i64 = if pond { -1 } else { top }
+            for y in low..=floor_level {
+                let material: u64 = if pond && y == floor_level { POOL }
+                else if y == top && !pond {
+                    if in_pond(i - 1.2, j) || in_pond(i + 1.2, j) || in_pond(i, j - 1.2) || in_pond(i, j + 1.2) { SAND }
+                    else if noise(i * 0.4, j * 0.4, 4u32) > 0.58 { MEADOW } else { GRASS }
+                }
+                else if y < -3 || (y < -1 && coldblood.chance(6u32, seed + (y + 32).to_u64()) > 0.7) { STONE }
+                else if y % 2 == 0 { SOIL } else { CLAY }
+                // The island grows outwards from its middle and upwards.
+                let born = 0.12 + d.to_f64() * 0.17 + (y - low).to_f64() * 0.07 + coldblood.chance(8u32, seed + (y + 40).to_u64() * 977).to_f64() * 0.28
+                cube(mut parts, i, y.to_f32(), j, material, born)
+            }
+            if pond {
+                // One thin sheet of glass over the sand.
+                let born = 3.1 + away(i, j, 5.0, 3.0).to_f64() * 0.16 + coldblood.chance(8u32, seed).to_f64() * 0.15
+                parts.push(Part { home: block_at(i, -0.12, j), half: coldblood.v3(CELL * 0.5, 0.07, CELL * 0.5), material: WATER, born, bevel: 0.01 })
+            }
+        }
+    }
+}
+
+priv fn house(mut parts: Vec<Part>) {
+    // Walls, block by block.
+    let born: f64 = 3.6
+    for level in 1..=3 {
+        for a in 0u64..5u64 {
+            for b in 0u64..4u64 {
+                if a != 0 && a != 4 && b != 0 && b != 3 { continue }
+                let i = -3.0 + a.to_f32()
+                let j = 2.0 + b.to_f32()
+                let door = level < 3 && b == 3 && a == 2
+                let window = level == 2 && ((b == 3 && (a == 1 || a == 3)) || (a == 4 && (b == 1 || b == 2)))
+                cube(mut parts, i, level.to_f32(), j, if door { WOOD } else if window { GLOW } else { WALL }, born)
+                born += 0.022
+            }
+        }
+    }
+    // A stepped roof.
+    for step in 0u64..3u64 {
+        for a in 0u64..(7 - step * 2) {
+            for b in 0u64..6u64 {
+                if step > 0 && (b == 0 || b == 5) { continue }
+                let i = -4.0 + step.to_f32() + a.to_f32()
+                let j = 1.0 + b.to_f32()
+                cube(mut parts, i, 4.0 + step.to_f32(), j, ROOF, born)
+                born += 0.008
+            }
+        }
+    }
+    cube(mut parts, -2.0, 6.0, 2.0, STONE, born + 0.1)
+    // The path to the water.
+    let path: [(f32, f32); 8] = [(-1.0, 6.0), (-1.0, 7.0), (0.0, 7.0), (1.0, 7.0), (1.0, 8.0), (2.0, 8.0), (3.0, 8.0), (3.0, 7.0)]
+    for n in 0u64..8u64 {
+        let place = path[n]
+        parts.push(Part { home: block_at(place.0, 0.52, place.1), half: coldblood.v3(CELL * 0.42, 0.06, CELL * 0.42),
+            material: COBBLE, born: 4.5 + n.to_f64() * 0.06, bevel: 0.04 })
+    }
+}
+
+/// A round tree: a trunk and a crown of small blocks.
+priv fn tree(mut parts: Vec<Part>, i: f32, j: f32, crown: u64, tall: u64, born: f64) {
+    let base = hill(i, j).to_f32()
+    for y in 1..=tall { cube(mut parts, i, base + y.to_f32(), j, WOOD, born + y.to_f64() * 0.07, .Sprout) }
+    let top = base + tall.to_f32() + 1.0
+    let n: u64 = 0
+    for a in -2i64..=2i64 {
+        for b in -2i64..=2i64 {
+            for y in -1i64..=2i64 {
+                let reach = (a * a + b * b).to_f32() * 0.8 + (y.to_f32() - 0.3) * (y.to_f32() - 0.3) * 1.5
+                if reach > 3.7 || (reach > 2.4 && coldblood.chance(31u32, n * 7 + tall) > 0.62) { n += 1; continue }
+                let h = CELL * 0.4
+                let home = block_at(i, top, j).add(coldblood.v3(a.to_f32() * h * 1.5, y.to_f32() * h * 1.5, b.to_f32() * h * 1.5))
+                parts.push(Part { home, half: coldblood.v3(h, h, h), material: crown, born: born + 0.25 + (y + 1).to_f64() * 0.08 + (n % 5).to_f64() * 0.02,
+                    arrive: .Sprout, bevel: 0.07 })
+                n += 1
+            }
+        }
+    }
+}
+
+/// A conifer out of low-poly pyramids.
+priv fn pine(mut parts: Vec<Part>, i: f32, j: f32, size: f32, born: f64) {
+    let base = (hill(i, j).to_f32() + 0.5) * CELL
+    parts.push(Part { home: coldblood.v3(i * CELL, base + 0.22 * size, j * CELL), half: coldblood.v3(0.14 * size, 0.22 * size, 0.14 * size),
+        material: WOOD, born, arrive: .Sprout, form: .Cylinder, bevel: 0.02 })
+    for tier in 0u64..3u64 {
+        let k = tier.to_f32()
+        let wide = (0.78 - k * 0.17) * size
+        parts.push(Part { home: coldblood.v3(i * CELL, base + (0.75 + k * 0.5) * size, j * CELL), half: coldblood.v3(wide, 0.45 * size, wide),
+            material: LEAF, born: born + 0.12 + k.to_f64() * 0.1, arrive: .Sprout, form: .Pyramid, bevel: 0.0 })
+    }
+}
+
+priv fn lighthouse(mut parts: Vec<Part>) {
+    let i: f32 = 7.0
+    let j: f32 = -6.0
+    let base = (hill(i, j).to_f32() + 0.5) * CELL
+    let born: f64 = 4.2
+    for k in 0u64..7u64 {
+        let radius = 0.92 - k.to_f32() * 0.055
+        parts.push(Part { home: coldblood.v3(i * CELL, base + 0.3 + k.to_f32() * 0.6, j * CELL), half: coldblood.v3(radius, 0.3, radius),
+            material: if k % 2 == 0 { WALL } else { ROOF }, born: born + k.to_f64() * 0.11, form: .Cylinder, bevel: 0.05 })
+    }
+    let top = base + 4.2
+    parts.push(Part { home: coldblood.v3(i * CELL, top + 0.08, j * CELL), half: coldblood.v3(0.74, 0.08, 0.74), material: INK, born: born + 0.85,
+        form: .Cylinder, bevel: 0.04 })
+    parts.push(Part { home: coldblood.v3(i * CELL, top + 0.5, j * CELL), half: coldblood.v3(0.36, 0.36, 0.36), material: GLOW, born: born + 0.98,
+        form: .Cylinder, bevel: 0.06 })
+    parts.push(Part { home: coldblood.v3(i * CELL, top + 1.22, j * CELL), half: coldblood.v3(0.6, 0.36, 0.6), material: GOLD, born: born + 1.12,
+        form: .Cone, bevel: 0.0 })
+}
+
+priv fn extras(mut parts: Vec<Part>) {
+    // A small boat on the pond.
+    let hull = coldblood.v3(5.4 * CELL, 0.34, 3.2 * CELL)
+    parts.push(Part { home: hull, half: coldblood.v3(0.7, 0.18, 0.36), material: ROOF, born: 4.9, arrive: .Sprout, bevel: 0.16 })
+    parts.push(Part { home: hull.add(coldblood.v3(0.0, 0.72, 0.0)), half: coldblood.v3(0.04, 0.56, 0.04), material: WOOD, born: 5.05,
+        arrive: .Sprout, form: .Cylinder, bevel: 0.01 })
+    parts.push(Part { home: hull.add(coldblood.v3(0.26, 0.74, 0.0)), half: coldblood.v3(0.24, 0.42, 0.03), material: WALL, born: 5.15,
+        arrive: .Sprout, form: .Pyramid, bevel: 0.0 })
+    // Stones and flowers.
+    for n in 0u64..46u64 {
+        let i = std.f32.floor(coldblood.chance(41u32, n) * 22.0) - 11.0
+        let j = std.f32.floor(coldblood.chance(42u32, n) * 22.0) - 11.0
+        if in_pond(i, j) || away(i, j, 0.0, 0.0) > 11.0 || (i > -5.0 && i < 3.0 && j > 0.0 && j < 8.0) { continue }
+        let x = (i + coldblood.chance(43u32, n) * 0.5 - 0.25) * CELL
+        let z = (j + coldblood.chance(44u32, n) * 0.5 - 0.25) * CELL
+        let y = (hill(i, j).to_f32() + 0.5) * CELL
+        let born = 4.4 + coldblood.chance(45u32, n).to_f64() * 1.2
+        if n % 3 == 0 {
+            parts.push(Part { home: coldblood.v3(x, y + 0.08, z), half: coldblood.v3(0.2, 0.13, 0.17), material: STONE, born, arrive: .Sprout, bevel: 0.1 })
+        } else {
+            parts.push(Part { home: coldblood.v3(x, y + 0.14, z), half: coldblood.v3(0.03, 0.14, 0.03), material: LEAF, born, arrive: .Sprout, bevel: 0.0 })
+            parts.push(Part { home: coldblood.v3(x, y + 0.33, z), half: coldblood.v3(0.11, 0.11, 0.11), material: if n % 2 == 0 { BLOSSOM } else { SUNNY },
+                born: born + 0.12, arrive: .Sprout, form: .Ball, bevel: 0.0 })
+        }
+    }
+    // Clouds.
+    let clouds: [(f32, f32, f32); 3] = [(-12.5, 6.5, 2.0), (9.0, 9.0, -6.0), (11.5, 3.6, 8.0)]
+    for c in 0u64..3u64 {
+        let cloud = clouds[c]
+        for n in 0u64..9u64 {
+            let k = n.to_f32()
+            let across = (k % 5.0) * 0.7 - 1.4
+            let row = std.f32.floor(k / 5.0)
+            let size = 0.34 + coldblood.chance(51u32, c * 16 + n) * 0.22 + (if n == 2 || n == 6 { 0.22 } else { 0.0 })
+            parts.push(Part { home: coldblood.v3(cloud.0 + across + row * 0.35, cloud.1 + row * 0.55, cloud.2 - across * 0.6),
+                half: coldblood.v3(size, size * 0.8, size), material: CLOUD, born: 1.6 + c.to_f64() * 0.7 + n.to_f64() * 0.05, arrive: .Drift, bevel: 0.2 })
+        }
+    }
+}
+
+priv fn island() -> Vec<Part> {
+    let parts: Vec<Part> = []
+    ground(mut parts)
+    house(mut parts)
+    lighthouse(mut parts)
+    tree(mut parts, -8.0, -2.0, LIME, 2, 4.1)
+    tree(mut parts, -6.0, -7.0, BLOSSOM, 3, 4.45)
+    tree(mut parts, 1.0, -8.0, LEAF, 2, 4.7)
+    tree(mut parts, -9.0, 4.0, BLOSSOM, 2, 5.0)
+    tree(mut parts, 9.0, 8.0, LIME, 1, 5.25)
+    pine(mut parts, -3.0, -9.0, 1.25, 4.3)
+    pine(mut parts, -1.0, -5.0, 1.0, 4.55)
+    pine(mut parts, -9.0, -6.0, 1.1, 4.8)
+    pine(mut parts, 3.0, -7.0, 0.85, 5.1)
+    pine(mut parts, -6.0, 7.0, 0.9, 4.9)
+    pine(mut parts, 10.0, -2.0, 1.0, 5.3)
+    extras(mut parts)
+    parts
+}
+
+// ---- the mark ----------------------------------------------------------------------------------------------
+
+/// The three faces of the mark, a cube seen from a corner: two edges from `from`, and its material.
+@derive(Copy)
+priv struct Face { from: (f32, f32), u: (f32, f32), v: (f32, f32), material: u64 }
+
+priv fn faces() -> [Face; 3] {
+    let s: f32 = 0.8660254
+    [Face { from: (0.0, 0.0), u: (s, 0.5), v: (-s, 0.5), material: SUNNY },
+     Face { from: (0.0, 0.0), u: (-s, 0.5), v: (0.0, -1.0), material: CORAL },
+     Face { from: (0.0, 0.0), u: (s, 0.5), v: (0.0, -1.0), material: DEEP }]
+}
+
+/// Where block number `n` of the voxel mark goes.
+priv fn cell(n: u64) -> (coldblood.Vec3, u64) {
+    let face = faces()[n / (SIDE * SIDE)]
+    let a = ((n % SIDE).to_f32() + 0.5) / SIDE.to_f32()
+    let b = (((n / SIDE) % SIDE).to_f32() + 0.5) / SIDE.to_f32()
+    let x = (face.from.0 + face.u.0 * a + face.v.0 * b) * MARK
+    let y = (face.from.1 + face.u.1 * a + face.v.1 * b) * MARK
+    (coldblood.v3(x, y, 0.0), face.material)
+}
+
+// ---- motion ------------------------------------------------------------------------------------------------
+
+priv fn posed(p: Part, n: u64, t: f64, share: u64) -> Option<coldblood.Item> {
+    // The first blocks are already on their way when the film opens.
+    let age = t - p.born + 0.35
+    if age < 0.0 { return .None }
+    let at = p.home
+    let half = p.half
+    let scale: f32 = 1.0
+    let turn = coldblood.Rotation {}
+    let material = p.material
+    let form = p.form
+    let bevel = p.bevel
+    match p.arrive {
+        .Drop => {
+            at.y += coldblood.bounce(age, 5.5, 34.0, 0.24).to_f32()
+            scale = coldblood.smooth(age / 0.12).to_f32()
+        }
+        .Sprout => {
+            scale = coldblood.overshoot(age / 0.45, 2.4).to_f32()
+            // Grows from its foot.
+            at.y -= half.y * (1.0 - scale)
+        }
+        .Drift => {
+            scale = coldblood.overshoot(age / 0.5).to_f32()
+            at.x += (t * 0.22).to_f32()
+        }
+    }
+    let cells = 3 * SIDE * SIDE
+    let flies = n % share == 0 && n / share < cells
+    // Blocks leave from the middle of the screen outwards: higher ones first.
+    let leave = GATHER + coldblood.chance(61u32, n).to_f64() * 0.35
+    if flies && t > leave {
+        let (home, paint) = cell(n / share)
+        let k = (t - leave) / 0.75
+        let piece = coldblood.assemble(at, home, k, 2.5, 270.0, coldblood.v3(0.3, 1.0, 0.2).unit())
+        at = piece.at
+        turn = piece.turn
+        let size = MARK / SIDE.to_f32() * 0.44
+        let m = coldblood.smoother(k).to_f32()
+        half = half.add(coldblood.v3(size, size, size).sub(half).scale(m))
+        if k > 0.45 { material = paint }
+        form = .Block
+        bevel = 0.06
+        scale = scale * (1.0 - coldblood.smooth((t - SOLID - 0.05) / 0.18).to_f32())
+    } else if !flies && t > leave {
+        let k = coldblood.clamp01((t - leave) / 0.6).to_f32()
+        scale = scale * (1.0 - k * k)
+        at.y -= k * k * 5.0
+    }
+    if scale <= 0.02 { return .None }
+    let item = coldblood.Item.block(at, half.scale(2.0 * scale), material, bevel * std.f32.min(scale, 1.0))
+    item.form = form
+    item.turn = turn
+    .Some(item)
+}
+
+@derive(Copy)
+priv struct Letter { stencil: coldblood.Stencil, x: f32, y: f32, height: f32 }
+
+priv struct Logo { faces: Vec<coldblood.Stencil>, letters: Vec<Letter> }
+
+/// The solid mark, the name in soft letters and a few blocks left floating round them.
+priv fn brand(mut items: Vec<coldblood.Item>, logo: Logo, t: f64, now: f64) {
+    if t < SOLID { return }
+    let grow = coldblood.overshoot((now - SOLID) / 0.45, 2.2).to_f32()
+    let size = 0.55 + 0.45 * grow
+    let places = [(0.0f32, 0.5f32, 1.0f32), (-0.4330127, -0.25, 1.5), (0.4330127, -0.25, 1.5)]
+    let sides = faces()
+    for i in 0u64..3u64 {
+        let face = sides[i]
+        let place = places[i]
+        let at = coldblood.v3(place.0 * MARK * size, place.1 * MARK * size, 0.0)
+        items.push(coldblood.Item.art(logo.faces[i], at, place.2 * MARK * 0.93 * size, 1.1 * size, face.material, 0.1))
+    }
+    for i in 0u64..logo.letters.len() {
+        let born = SOLID + 0.15 + i.to_f64() * 0.09
+        if t < born { continue }
+        let age = now - born
+        let at = coldblood.v3(logo.letters[i].x, logo.letters[i].y + coldblood.bounce(age, 1.2, 20.0, 0.34).to_f32(), 0.0)
+        let k = coldblood.smooth(age / 0.14).to_f32()
+        let item = coldblood.Item.balloon(logo.letters[i].stencil, at, logo.letters[i].height * k, 0.95 * k, INK)
+        let tilt = (if i % 2 == 0 { 14.0f32 } else { -14.0 }) * (1.0 - coldblood.smooth(age / 0.7).to_f32())
+        item.turn = coldblood.Rotation.about(coldblood.v3(0.0, 0.0, 1.0), tilt)
+        items.push(item)
+    }
+    let colours = [SUNNY, CORAL, DEEP, LIME, BLOSSOM]
+    for n in 0u64..14u64 {
+        let born = SOLID + 0.1 + coldblood.chance(71u32, n).to_f64() * 0.5
+        if t < born { continue }
+        let side: f32 = if n % 2 == 0 { -1.0 } else { 1.0 }
+        let x = side * (4.6 + coldblood.chance(72u32, n) * 4.4)
+        let y = -4.5 + coldblood.chance(73u32, n) * 8.5 + std.f64.sin(now * 1.4 + n.to_f64()).to_f32() * 0.16
+        let z = coldblood.chance(74u32, n) * 5.0 - 3.5
+        let h = (0.16 + coldblood.chance(75u32, n) * 0.24) * coldblood.overshoot((now - born) / 0.5).to_f32()
+        let axis = coldblood.v3(coldblood.chance(76u32, n) - 0.5, 1.0, coldblood.chance(77u32, n) - 0.5).unit()
+        let item = coldblood.Item.block(coldblood.v3(x, y, z), coldblood.v3(h, h, h).scale(2.0), colours[n % 5], h * 0.28)
+        item.turn = coldblood.Rotation.about(axis, (now * 40.0 + n.to_f64() * 53.0).to_f32())
+        items.push(item)
+    }
+}
+
+priv fn scene(parts: Vec<Part>, logo: Logo, t: f64, now: f64) -> Vec<coldblood.Item> {
+    // `t` decides which pieces exist, so that both ends of the shutter list the same ones; `now` places them.
+    let items: Vec<coldblood.Item> = Vec.with_capacity<coldblood.Item>(parts.len() + 64)
+    let share = std.num.max(parts.len() / (3 * SIDE * SIDE), 1u64)
+    for n in 0u64..parts.len() {
+        if posed(parts[n], n, t, share) is .Some(at_open) {
+            let item = if now == t { at_open } else { posed(parts[n], n, now, share) ?? at_open }
+            items.push(item)
+        }
+    }
+    brand(mut items, logo, t, now)
+    items
+}
+
+// ---- camera ------------------------------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct View { eye: coldblood.Vec3, aim: coldblood.Vec3, ortho: f32 }
+
+/// What the picture has to hold: units across and units from top to bottom.
+priv fn frame_for(width: u64, height: u64, across: f32, up: f32) -> f32 {
+    std.f32.max(up, across * height.to_f32() / width.to_f32())
+}
+
+priv fn view(width: u64, height: u64, t: f64) -> View {
+    let k = coldblood.smoother((t - GATHER - 0.15) / 1.45)
+    // The mark keeps turning a little, so that its depth shows.
+    let turn = coldblood.lerp(34.0 + 20.0 * coldblood.smooth(t / 6.8), -24.0 + 16.0 * coldblood.smooth((t - SOLID) / 2.7), k)
+    let tilt = coldblood.lerp(32.0, 11.0, k)
+    let yaw = turn * 3.141592653589793 / 180.0
+    let pitch = tilt * 3.141592653589793 / 180.0
+    let aim = coldblood.v3(0.0, coldblood.lerp(1.2, -2.2, k).to_f32(), 0.0)
+    let back = coldblood.v3((std.f64.sin(yaw) * std.f64.cos(pitch)).to_f32(), std.f64.sin(pitch).to_f32(), (std.f64.cos(yaw) * std.f64.cos(pitch)).to_f32())
+    // It opens close on the first blocks and pulls back as the island grows.
+    let close = 1.0 - 0.42 * (1.0 - coldblood.smoother(t / 3.6).to_f32())
+    let wide = frame_for(width, height, 27.0, 20.5) * close
+    let logo = frame_for(width, height, 15.0, 13.2) * (1.0 - 0.06 * coldblood.smooth((t - 8.0) / 2.0).to_f32())
+    let ortho = wide + (logo - wide) * k.to_f32()
+    View { eye: aim.add(back.scale(60.0)), aim, ortho }
+}
+
+// ---- film --------------------------------------------------------------------------------------------------
+
+priv fn face_art(face: Face) -> coldblood.Outline {
+    // The rhombus, a little smaller than its place so that a seam shows between the faces. Down is positive.
+    let corners = [(0.0f32, 0.0f32), face.u, (face.u.0 + face.v.0, face.u.1 + face.v.1), face.v]
+    let cx = (face.u.0 + face.v.0) * 0.5
+    let cy = (face.u.1 + face.v.1) * 0.5
+    let points: Vec<coldblood.Point> = []
+    for c in corners { points.push(coldblood.point((cx + (c.0 - cx) * 0.93) * 100.0, -(cy + (c.1 - cy) * 0.93) * 100.0)) }
+    let o = coldblood.Outline.empty()
+    o.polygon(points.view_of())
+    o
+}
+
+/// The name in letters of their own, `height` tall in all, centred on (0, y).
+priv fn letters(mut e: coldblood.Engine, font: coldblood.Font, height: f32, y: f32) -> Vec<Letter> needs { coldblood.Native } fails { coldblood.Failure } {
+    let name = ["t", "e", "s", "s", "e", "l"]
+    let (left, top, width, tall) = coldblood.Outline.text(font, "tessel", 40.0)?.bounds()
+    let unit = height / tall
+    let out: Vec<Letter> = []
+    let so_far = ""
+    for i in 0u64..name.len() {
+        so_far.push(name[i])
+        let (px, _, pw, _) = coldblood.Outline.text(font, so_far, 40.0)?.bounds()
+        let one = coldblood.Outline.text(font, name[i])?
+        let (_, ly, lw, lh) = one.bounds()
+        let centre = px + pw - lw * 0.5
+        out.push(Letter { stencil: e.stencil(one, 384)?, x: (centre - left - width * 0.5) * unit,
+            y: y - (ly + lh * 0.5 - top - tall * 0.5) * unit, height: lh * unit })
+    }
+    out
+}
+
+priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let shape = coldblood.option(args, "--format", "wide")
+    let (width, height): (u64, u64) = if shape == "tall" { (1080u64, 1920u64) } else if shape == "square" { (1080u64, 1080u64) } else { (1920u64, 1080u64) }
+    let e = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
+    defer e.free_compositor()?
+    let job = coldblood.Job.from_args(args)?
+    let bold = coldblood.Font.load(coldblood.option(args, "--bold", "C:/Windows/Fonts/segoeuib.ttf"))?
+    let plain = coldblood.Font.load(coldblood.option(args, "--plain", "C:/Windows/Fonts/segoeui.ttf"))?
+    let samples = coldblood.option(args, "--samples", "40").parse_u64() ?? 40
+    let short = std.num.min(width, height)
+    let line = e.label(plain, "Build something small.", short * 42 / 1000)?
+
+    let stencils: Vec<coldblood.Stencil> = []
+    for face in faces() { stencils.push(e.stencil(face_art(face), 512)?) }
+    let logo = Logo { faces: stencils, letters: letters(mut e, bold, 2.5, -4.9)? }
+    let parts = island()
+    let paints = materials()
+    let workshop = e.workshop(8192)?
+    defer e.free_workshop(move workshop)?
+    std.sys.Stdio.eprintln("blocks: ${parts.len()} pieces")
+
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "01_grow", start: 0.0, end: GATHER },
+        coldblood.Shot { name: "02_mark", start: GATHER, end: END },
+    ]
+    coldblood.render(mut e, shots.view_of(), job) { (mut gpu: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try {
+            let t = frame.t
+            // Half a frame of shutter.
+            let later = t + 0.5 / 30.0
+            let open = scene(parts, logo, t, t)
+            let shut = scene(parts, logo, t, later)
+            let a = view(width, height, t)
+            let b = view(width, height, later)
+            let camera = coldblood.Camera.look(a.eye, a.aim, 30.0, width)
+            let last = coldblood.Camera.look(b.eye, b.aim, 30.0, width)
+            let studio = coldblood.Backdrop {
+                top: coldblood.rgb(252.0, 226.0, 204.0), bottom: coldblood.rgb(232.0, 158.0, 150.0), glow: 0.2,
+                sun: coldblood.v3(0.2, 0.74, 0.64), sun_color: coldblood.v3(0.98, 0.86, 0.7), softness: 0.2,
+                sky: coldblood.v3(0.46, 0.52, 0.72), ground: coldblood.v3(0.34, 0.24, 0.2),
+                floor: .Some(FLOOR), shadow: 0.34, contact: 0.24,
+            }
+            gpu.draw_objects(mut workshop, open.view_of(), paints.view_of(), camera, studio,
+                coldblood.Shoot { samples, ortho: a.ortho, seed: frame.number }, shut.view_of(), .Some(last))?
+            let k = coldblood.smoother((t - 8.45) / 0.6).to_f32()
+            if k > 0.0 {
+                // Under the name, found with the camera's own axes.
+                let below = coldblood.v3(0.0, -7.0, 0.0).sub(camera.eye).dot(camera.up)
+                let y = -below * height.to_f32() / a.ortho + (1.0 - k) * 22.0
+                gpu.layer(coldblood.LayerSource.text(line, coldblood.rgb(74.0, 46.0, 62.0)), coldblood.Layer { pose: coldblood.Transform { y, opacity: k } })?
+            }
+            gpu.finish_composite(coldblood.ColourGrade {})?
+        }
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try { run(std.os.args().view_of())?; 0u8 } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("blocks: $what ($code)"); 1u8 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 },
+        }
+    }
+}

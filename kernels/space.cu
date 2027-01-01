@@ -64,21 +64,27 @@ __device__ inline float4 sp_bicubic(const SpTex& t, float x, float y) {
     return sp4(fmaxf(sum.x, 0), fmaxf(sum.y, 0), fmaxf(sum.z, 0), clamp01(sum.w));
 }
 
-// Filtered lookup for a pixel that covers the parallelogram (ax, ay), (bx, by) in texels: anisotropic along the
-// longer side, trilinear across the shorter, sharp cubic when the picture is enlarged.
+// Filtered lookup for a pixel that covers the parallelogram (ax, ay), (bx, by) in texels: sharp cubic when the
+// picture is enlarged; else trilinear lookups half a pixel apart across the shorter side and as many as it takes
+// along the longer one (anisotropic). One lookup a pixel would be soft and would crawl as the picture moves.
 __device__ float4 sp_filter(const SpTex& t, float x, float y, float ax, float ay, float bx, float by, float bias) {
     float la = sqrtf(ax * ax + ay * ay), lb = sqrtf(bx * bx + by * by);
     float major = fmaxf(la, lb), minor = fmaxf(fminf(la, lb), major / 16.0f);
     if (major <= 1.15f && bias <= 0.0f) return sp_bicubic(t, x, y);
     float mx = la > lb ? ax : bx, my = la > lb ? ay : by;
-    int n = (int)clampf(ceilf(major / fmaxf(minor, 1.0f)), 1.0f, 16.0f);
-    float lod = log2f(fmaxf(minor, 1.0f)) + bias;
+    float nx = la > lb ? bx : ax, ny = la > lb ? by : ay;
+    float reach = fmaxf(minor * 0.5f, 1.0f);
+    int n = (int)clampf(ceilf(major / reach), 1.0f, 32.0f);
+    float lod = log2f(fmaxf(fmaxf(major / n, minor * 0.5f), 1.0f)) + bias;
     float4 sum = sp4(0, 0, 0, 0);
-    for (int i = 0; i < n; i++) {
-        float k = (i + 0.5f) / n - 0.5f;
-        sum = sp_add(sum, sp_trilinear(t, lod, x + mx * k, y + my * k));
+    for (int j = 0; j < 2; j++) {
+        float s = j == 0 ? -0.25f : 0.25f;
+        for (int i = 0; i < n; i++) {
+            float k = (i + 0.5f) / n - 0.5f;
+            sum = sp_add(sum, sp_trilinear(t, lod, x + mx * k + nx * s, y + my * k + ny * s));
+        }
     }
-    return sp_mul(sum, 1.0f / n);
+    return sp_mul(sum, 0.5f / n);
 }
 
 // Signed distance to a rectangle of size w x h with corner radius r, at (x, y).
@@ -87,6 +93,13 @@ __device__ inline float sp_round_box(float x, float y, float w, float h, float r
     float qx = fabsf(x - 0.5f * w) - (0.5f * w - r), qy = fabsf(y - 0.5f * h) - (0.5f * h - r);
     float ox = fmaxf(qx, 0.0f), oy = fmaxf(qy, 0.0f);
     return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f) - r;
+}
+
+// The part of a pixel's footprint, `foot` texels wide and centred on x, that lies on [0, size]. A side seen
+// almost edge-on is thinner than the pixel and covers only that much of it.
+__device__ inline float sp_span(float x, float size, float foot) {
+    foot = fmaxf(foot, 1e-6f);
+    return clamp01((fminf(x + 0.5f * foot, size) - fmaxf(x - 0.5f * foot, 0.0f)) / foot);
 }
 
 // ---- textures ----------------------------------------------------------------------------------------------
@@ -203,7 +216,8 @@ extern "C" __global__ void sp_quad(const Img* P) {
     float e = 0.25f;
     float gx = sp_round_box(tx + e, ty, t.w, t.h, P->f[10]) - d, gy = sp_round_box(tx, ty + e, t.w, t.h, P->f[10]) - d;
     float dx = (gx * ax + gy * ay) / e, dy = (gx * bx + gy * by) / e;
-    float a = clamp01(0.5f - d / fmaxf(sqrtf(dx * dx + dy * dy), 1e-6f)) * P->f[9];
+    float a = clamp01(0.5f - d / fmaxf(sqrtf(dx * dx + dy * dy), 1e-6f));
+    a = fminf(a, sp_span(tx, t.w, sqrtf(ax * ax + bx * bx)) * sp_span(ty, t.h, sqrtf(ay * ay + by * by))) * P->f[9];
     u64 i = (u64)y * P->w + x;
     if (P->a) a *= ((const float*)P->a)[i];
     if (a <= 0) return;
@@ -268,7 +282,9 @@ extern "C" __global__ void sp_cards(const Img* P) {
             v3 w = mix(load3(card.f + 6), load3(card.f + 15), time);
             v3 normal = sp_cross(w, u);
             float facing = dot(ray, normal);
-            if (fabsf(facing) < 1e-9f) continue;
+            // A ray that runs along the card sees nothing of it, and the numbers below would overflow.
+            float slant = length(ray) * length(normal);
+            if (fabsf(facing) <= 1e-5f * slant) continue;
             v3 to = c - view.eye;
             float reach = dot(to, normal) / facing;
             if (reach <= 0) continue;
@@ -279,25 +295,26 @@ extern "C" __global__ void sp_cards(const Img* P) {
             float a = dot(at, u) / uu, b = dot(at, w) / ww;
             const SpRef& ref = refs[(int)card.f[18]];
             SpTex t = {(const float4*)ref.data, ref.w, ref.h, ref.levels};
-            // Where the rays of the next pixel across and down land, in texels.
+            // How far the hit moves, in texels, for one pixel across and one down. This is the slope at the hit:
+            // the ray of the next pixel may already miss the plane altogether.
             float dab[4];
             for (int n = 0; n < 2; n++) {
-                v3 next = ray + (n == 0 ? view.right : view.up * -1.0f);
-                float r = dot(to, normal) / dot(next, normal);
-                v3 there = next * r - to;
-                dab[2 * n] = (dot(there, u) / uu - a) * 0.5f * t.w;
-                dab[2 * n + 1] = (dot(there, w) / ww - b) * 0.5f * t.h;
+                v3 step_by = n == 0 ? view.right : view.up * -1.0f;
+                v3 moved = (step_by - ray * (dot(step_by, normal) / facing)) * reach;
+                dab[2 * n] = dot(moved, u) / uu * 0.5f * t.w;
+                dab[2 * n + 1] = dot(moved, w) / ww * 0.5f * t.h;
             }
             float tx = (a + 1.0f) * 0.5f * t.w, ty = (b + 1.0f) * 0.5f * t.h;
             float texel = sqrtf(0.5f * (dab[0] * dab[0] + dab[1] * dab[1] + dab[2] * dab[2] + dab[3] * dab[3]));
             // The circle of confusion of a thin lens, in pixels of the picture, then in texels of this card.
             float blur = P->f[0] > 0 ? P->f[0] * view.focal * fabsf(1.0f / P->f[1] - 1.0f / z) : 0.0f;
-            float spread = blur * texel;
-            float edge = fmaxf(spread, texel);
+            float spread = fminf(blur * texel, 2.0f * fmaxf((float)t.w, (float)t.h));
+            float wide = fmaxf(blur, 1.0f);
+            float cover = sp_span(tx, t.w, wide * sqrtf(dab[0] * dab[0] + dab[2] * dab[2])) *
+                          sp_span(ty, t.h, wide * sqrtf(dab[1] * dab[1] + dab[3] * dab[3]));
+            if (cover <= 0.002f) continue;
             float d = sp_round_box(tx, ty, t.w, t.h, card.f[19]);
-            if (d > edge * 0.5f + texel) continue;
-            float cover = blur > 1.0f ? 1.0f - step(-0.5f * spread, 0.5f * spread, d) : clamp01(0.5f - d / fmaxf(texel, 1e-6f));
-            cover *= card.f[20];
+            cover = fminf(cover, clamp01(0.5f - d / fmaxf(wide * texel, 1e-6f))) * card.f[20];
             if (cover <= 0.002f) continue;
             float4 value;
             if (blur <= 1.5f) value = sp_filter(t, tx, ty, dab[0], dab[1], dab[2], dab[3], 0.0f);
@@ -311,8 +328,8 @@ extern "C" __global__ void sp_cards(const Img* P) {
                 value = sp_mul(value, 1.0f / 13.0f);
             }
             // The two faces are lit differently; a little falloff with the angle shows the turn.
-            float turn = fabsf(facing) / fmaxf(length(ray) * length(normal), 1e-9f);
-            float lit = (facing < 0 ? card.f[22] : card.f[21]) * (0.72f + 0.28f * turn);
+            float turn = fabsf(facing) / slant;
+            float lit = (facing < 0 ? card.f[21] : card.f[22]) * (0.72f + 0.28f * turn);
             value = sp4(value.x * lit * cover + card.f[23] * value.x * cover, value.y * lit * cover + card.f[23] * value.y * cover,
                         value.z * lit * cover + card.f[23] * value.z * cover, value.w * cover);
             // Keep the nearest ten, front to back.
