@@ -168,6 +168,12 @@ pub fn Artboard.begin_phone(mut art: Artboard, theme: Theme, centre: Point, heig
     screen
 }
 
+/// Where a point of the phone's screen lands on the board: what a camera aims at.
+pub fn phone_point(p: Point, centre: Point, height: f32, tilt: f32 = 0.0) -> Point {
+    let k = height / 868.0
+    Affine.translate(centre.x, centre.y).then(Affine.rotate(tilt)).then(Affine.scale(k, k)).then(Affine.translate(-195.0, -422.0)).apply(p)
+}
+
 /// Draws the notch and the home bar over the screen, then leaves the phone.
 pub fn Artboard.end_phone(mut art: Artboard, theme: Theme) {
     art.block(rect(134.0, 11.0, 122.0, 36.0), 18.0, solid(color(0x000000u32)))

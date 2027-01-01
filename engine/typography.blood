@@ -453,7 +453,8 @@ pub fn Artboard.counter(mut art: Artboard, value: f64, x: f32, y: f32, style: Te
             std.f64.rem_euclid(std.f64.floor(whole / unit), 10.0) + std.f64.clamp(below - (unit - 1.0), 0.0, 1.0)
         }
         let low = std.f64.floor(turn)
-        let part = (turn - low).to_f32()
+        // Each wheel dwells on its digits, so a passing value can still be read.
+        let part = std.f32.clamp(((turn - low).to_f32() - 0.25) * 2.0, 0.0, 1.0)
         let d = low.to_u64() % 10
         let _ = art.label(names[d], at + digit * 0.5, y - part * line, style, .Center)?
         if part > 0.0 { let _ = art.label(names[(d + 1) % 10], at + digit * 0.5, y + (1.0 - part) * line, style, .Center)? }
@@ -526,4 +527,11 @@ pub fn code_runs(source: str, style: TextStyle, colors: CodeColors = CodeColors 
         out.push(Run { text: word, style: style.toned(tone) })
     }
     out
+}
+
+/// The width of the longest line.
+pub fn Block.widest(block: Block) -> f32 {
+    let width: f32 = 0.0
+    for line in block.lines { width = std.f32.max(width, line.width) }
+    width
 }

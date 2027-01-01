@@ -1,0 +1,454 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// A 20 second launch ad for Loopday, an invented habit app: kinetic type, a phone with the app in use,
+/// camera moves and an end card. `--shape wide|square|tall` picks 16:9, 1:1 or 9:16.
+namespace app_ad
+
+/// Where things stand in the chosen shape. `u` is 1 on a side of 1080.
+@derive(Copy)
+struct Stage {
+    w: f32,
+    h: f32,
+    u: f32,
+    phone: coldblood.Point,
+    tall_phone: f32,
+    text_x: f32,
+    text_y: f32,
+    text_w: f32,
+    size: f32,
+    align: coldblood.Align,
+    wide: bool,
+}
+
+fn stage(width: u64, height: u64) -> Stage {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let u = std.f32.min(w, h) / 1080.0
+    if w > h * 1.3 {
+        Stage {
+            w, h, u, phone: coldblood.point(w * 0.70, h * 0.52), tall_phone: h * 0.90,
+            text_x: w * 0.075, text_y: h * 0.30, text_w: w * 0.45, size: 118.0 * u, align: .Left, wide: true,
+        }
+    } else if h > w * 1.3 {
+        Stage {
+            w, h, u, phone: coldblood.point(w * 0.5, h * 0.615), tall_phone: h * 0.665,
+            text_x: w * 0.06, text_y: h * 0.072, text_w: w * 0.88, size: 112.0 * u, align: .Center, wide: false,
+        }
+    } else {
+        Stage {
+            w, h, u, phone: coldblood.point(w * 0.5, h * 0.633), tall_phone: h * 0.722,
+            text_x: w * 0.05, text_y: h * 0.052, text_w: w * 0.9, size: 82.0 * u, align: .Center, wide: false,
+        }
+    }
+}
+
+const NIGHT: u32 = 0x0D0B1F
+const CREAM: u32 = 0xF4F1FF
+const VIOLET: u32 = 0x6C4CF1
+const PINK: u32 = 0xF0579C
+const SUN: u32 = 0xFFB020
+const MINT: u32 = 0x14C98B
+const SKY: u32 = 0x2F9BFF
+
+fn hex(value: u32) -> coldblood.Color { coldblood.color(value) }
+fn white() -> coldblood.Color { coldblood.color(0xFFFFFFu32) }
+
+/// A soft colour cloud of the background.
+fn cloud(mut art: coldblood.Artboard, x: f32, y: f32, radius: f32, tone: coldblood.Color) {
+    art.fill(coldblood.disc(x, y, radius), coldblood.Paint.radial(coldblood.point(x, y), radius, tone, tone.alpha(0.0)))
+}
+
+/// The two lines of a section's headline: the first in the ink, the second in the accent.
+fn headline(mut art: coldblood.Artboard, theme: coldblood.Theme, st: Stage, first: str, second: str, ink: coldblood.Color,
+    accent: coldblood.Color, from: f32, to: f32, t: f32) fails { coldblood.Failure } {
+    if t < from || t > to { return }
+    let heavy = coldblood.style(theme.heavy, st.size, ink, -0.025)
+    let runs: Vec<coldblood.Run> = [coldblood.run("$first\n", heavy), coldblood.run(second, heavy.toned(accent))]
+    let block = art.set(runs.view_of(), st.text_w, st.align, 1.06)?
+    let out = coldblood.anim(t, to - 0.28, 0.28, .InCubic)
+    art.save()
+    art.translate(0.0, 0.0 - out * 50.0 * st.u)
+    art.fade(1.0 - out)
+    art.reveal(block, st.text_x, st.text_y, coldblood.Reveal { unit: .Word, entrance: .Rise, at: from, stagger: 0.09, length: 0.55 }, t)
+    art.restore()
+}
+
+// --- 0 to 2.7 s: the hook ---
+
+fn hook(mut art: coldblood.Artboard, theme: coldblood.Theme, st: Stage, t: f32) fails { coldblood.Failure } {
+    let u = st.u
+    let cx = st.w * 0.5
+    let cy = st.h * 0.5
+    art.background(coldblood.solid(hex(NIGHT)))
+    cloud(mut art, cx - st.w * 0.28 + t * 40.0 * u, cy - st.h * 0.2, 720.0 * u, hex(VIOLET).alpha(0.55))
+    cloud(mut art, cx + st.w * 0.3 - t * 30.0 * u, cy + st.h * 0.24, 660.0 * u, hex(PINK).alpha(0.38))
+    let big = coldblood.style(theme.heavy, std.f32.min(st.w * 0.19, 230.0 * u), white(), -0.035)
+    // A slow push in keeps the frame alive.
+    art.save()
+    art.around(coldblood.point(cx, cy), 1.0 + 0.05 * t)
+    let leave = coldblood.anim(t, 1.45, 0.3, .InCubic)
+    if leave < 1.0 {
+        art.save()
+        art.translate(0.0, 0.0 - leave * 160.0 * u)
+        art.fade(1.0 - leave)
+        let head: Vec<coldblood.Run> = [coldblood.run("You quit", big)]
+        let top = art.set(head.view_of())?
+        art.reveal(top, cx - top.width * 0.5, cy - top.height * 1.02, coldblood.Reveal { unit: .Word, entrance: .Pop, at: -0.12, stagger: 0.12, length: 0.42 }, t)
+        let tail: Vec<coldblood.Run> = [coldblood.run("by day 3.", big.painted(coldblood.Paint.linear(
+            coldblood.point(cx - st.w * 0.3, cy), coldblood.point(cx + st.w * 0.3, cy + 200.0 * u), hex(SUN), hex(PINK))))]
+        let low = art.set(tail.view_of())?
+        art.reveal(low, cx - low.width * 0.5, cy + 10.0 * u, coldblood.Reveal { unit: .Word, entrance: .Pop, at: 0.3, stagger: 0.14, length: 0.42 }, t)
+        let under = coldblood.Path.new()
+        let base = cy + 10.0 * u + low.height * 1.0
+        under.move_to(cx - low.width * 0.5, base + 6.0 * u)
+        under.quad_to(cx, base - 24.0 * u, cx + low.width * 0.48, base + 2.0 * u)
+        art.doodle(under, coldblood.solid(hex(SUN)), 14.0 * u, coldblood.anim(t, 0.8, 0.4, .InOutCubic), 11u32)
+        art.restore()
+    }
+    if t > 1.5 {
+        let words: Vec<coldblood.Run> = [coldblood.run("Not this ", big), coldblood.run("time.", big.toned(hex(MINT)))]
+        let block = art.set(words.view_of(), st.w * 0.9, .Center, 1.06)?
+        art.reveal(block, st.w * 0.05, cy - block.height * 0.5, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 1.6, stagger: 0.022, length: 0.4 }, t)
+        let ring = coldblood.Path.new()
+        ring.ellipse(cx, cy + 8.0 * u, block.widest() * 0.56, block.height * 0.72)
+        art.doodle(ring, coldblood.solid(hex(MINT)), 9.0 * u, coldblood.anim(t, 1.98, 0.5, .InOutCubic), 4u32)
+    }
+    art.restore()
+}
+
+// --- the screens of the app ---
+
+/// Moments when the three habits are ticked.
+fn ticked(i: u64) -> f32 { 4.0 + i.to_f32() * 0.75 }
+
+fn done_at(t: f32) -> f32 {
+    let total: f32 = 0.0
+    for i in 0u64..3u64 { total += coldblood.anim(t, ticked(i), 0.45, .OutCubic) }
+    total
+}
+
+const ROW_TOP: f32 = 380.0
+const ROW_GAP: f32 = 88.0
+
+fn today(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    art.status_bar(theme, "9:41", theme.ink)?
+    let _ = art.label("Tuesday, May 12", 24.0, 88.0, theme.soft(15.0), .Left)?
+    let _ = art.label("Morning, Ana", 24.0, 122.0, theme.title(32.0), .Left)?
+    art.avatar(theme, coldblood.point(346.0, 100.0), 22.0, "Ana", hex(SUN), hex(PINK))?
+    let hero = coldblood.rect(20.0, 148.0, 350.0, 170.0)
+    let shape = coldblood.box_path(hero, 28.0)
+    art.shadow(shape, theme.accent.alpha(0.42), 36.0, 0.0, 16.0)
+    art.fill(shape, theme.glow(hero))
+    let done = done_at(t)
+    let ring = coldblood.point(hero.right() - 88.0, hero.cy())
+    art.stroke(coldblood.disc(ring.x, ring.y, 54.0), coldblood.solid(white().alpha(0.22)), coldblood.Stroke { width: 15.0 })
+    let sweep = coldblood.Path.new()
+    sweep.arc(ring.x, ring.y, 54.0, -90.0, -90.0 + 359.9 * done / 3.0)
+    if done > 0.01 { art.stroke(sweep, coldblood.solid(white()), coldblood.Stroke { width: 15.0 }) }
+    let whole = std.f32.floor(done + 0.5)
+    let number = coldblood.style(theme.heavy, 34.0, white())
+    let _ = art.label("${whole.to_u64()}/3", ring.x, art.middle(number, ring.y), number, .Center)?
+    let _ = art.label("Today's loop", hero.x + 24.0, hero.y + 48.0, coldblood.style(theme.bold, 16.0, white().alpha(0.8)), .Left)?
+    let big = coldblood.style(theme.heavy, 30.0, white(), -0.01)
+    let words = if done > 2.9 { "Loop\nclosed!" } else if done > 0.9 { "Keep it\ngoing" } else { "Start\nsmall" }
+    let runs: Vec<coldblood.Run> = [coldblood.run(words, big)]
+    let block = art.set(runs.view_of(), 0.0, .Left, 1.08)?
+    art.text(block, hero.x + 24.0, hero.y + 64.0)
+    let _ = art.label("Habits", 24.0, 358.0, theme.strong(19.0), .Left)?
+    let names = ["Drink water", "Walk 20 minutes", "Read 10 pages"]
+    let notes = ["8 glasses", "Around the block", "Before bed"]
+    let icons: [coldblood.Icon; 3] = [.Drop, .Leaf, .Bookmark]
+    let tones = [SKY, MINT, SUN]
+    for i in 0u64..3u64 {
+        let on = coldblood.anim(t, ticked(i), 0.4, .Linear)
+        let press = coldblood.tap(t, ticked(i))
+        let r = coldblood.rect(20.0, ROW_TOP + ROW_GAP * i.to_f32(), 350.0, 76.0)
+        let enter = coldblood.sprung(t, 2.9 + 0.1 * i.to_f32(), coldblood.Spring.smooth())
+        art.save()
+        art.translate((1.0 - enter) * 80.0, 0.0)
+        art.fade(enter * 1.5)
+        art.around(r.center(), 1.0 - 0.03 * press)
+        art.row(theme, r, icons[i], hex(tones[i]), names[i], notes[i])?
+        art.check_mark(theme, coldblood.point(r.right() - 36.0, r.cy()), 16.0, on)
+        art.restore()
+        art.ripple(coldblood.point(r.right() - 36.0, r.cy()), 44.0, theme.good, t - ticked(i))
+    }
+    let week = coldblood.rect(20.0, 654.0, 350.0, 148.0)
+    art.card(theme, week)
+    let _ = art.label("This week", week.x + 18.0, week.y + 30.0, theme.strong(15.0), .Left)?
+    let days = ["M", "T", "W", "T", "F", "S", "S"]
+    for i in 0u64..7u64 {
+        let x = week.x + 35.0 + i.to_f32() * 46.5
+        let y = week.y + 76.0
+        if i < 1 {
+            art.dot(x, y, 17.0, coldblood.solid(theme.good))
+            art.icon(.Check, coldblood.point(x, y), 20.0, coldblood.solid(white()), 3.2)
+        } else if i == 1 {
+            art.stroke(coldblood.disc(x, y, 17.0), coldblood.solid(theme.sunken), coldblood.Stroke { width: 4.0 })
+            if done > 0.01 {
+                let arc = coldblood.Path.new()
+                arc.arc(x, y, 17.0, -90.0, -90.0 + 359.9 * done / 3.0)
+                art.stroke(arc, coldblood.solid(theme.good), coldblood.Stroke { width: 4.0 })
+            }
+        } else {
+            art.dot(x, y, 17.0, coldblood.solid(theme.sunken))
+        }
+        let _ = art.label(days[i], x, week.y + 122.0, theme.soft(13.0), .Center)?
+    }
+    // The fingertip goes from row to row.
+    if t > 3.25 && t < 6.2 {
+        let first = coldblood.point(334.0, ROW_TOP + 38.0)
+        let second = coldblood.point(334.0, ROW_TOP + ROW_GAP + 38.0)
+        let third = coldblood.point(334.0, ROW_TOP + ROW_GAP * 2.0 + 38.0)
+        let tip = if t < ticked(0u64) + 0.15 {
+            coldblood.travel(coldblood.point(352.0, 780.0), first, 3.25, 0.65, t)
+        } else if t < ticked(1u64) + 0.15 {
+            coldblood.travel(first, second, ticked(0u64) + 0.15, 0.48, t, -0.35)
+        } else {
+            coldblood.travel(second, third, ticked(1u64) + 0.15, 0.48, t, -0.35)
+        }
+        let press = coldblood.tap(t, ticked(0u64)) + coldblood.tap(t, ticked(1u64)) + coldblood.tap(t, ticked(2u64))
+        art.save()
+        art.fade(1.0 - coldblood.anim(t, 5.85, 0.3, .Linear))
+        art.fingertip(tip, 24.0, press)
+        art.restore()
+    }
+}
+
+fn streak(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    art.status_bar(theme, "9:41", theme.ink)?
+    art.icon(.Back, coldblood.point(34.0, 88.0), 26.0, coldblood.solid(theme.ink), 2.4)
+    let _ = art.label("Your streak", 195.0, 95.0, theme.strong(18.0), .Center)?
+    let count = coldblood.anim(t, 8.5, 2.3, .InOutCubic)
+    let day = 1.0 + 29.0 * count
+    let flare = 1.0 + 0.06 * std.f32.sin(t * 7.0)
+    art.soft(coldblood.disc(195.0, 206.0, 62.0), coldblood.solid(hex(SUN).alpha(0.4)), 34.0)
+    art.icon(.Flame, coldblood.point(195.0, 200.0), 150.0 * flare, coldblood.Paint.linear(coldblood.point(150.0, 130.0), coldblood.point(240.0, 280.0), hex(SUN), hex(PINK)))
+    art.icon(.Flame, coldblood.point(196.0, 228.0), 74.0 * flare, coldblood.solid(hex(0xFFE08Au32)))
+    let huge = coldblood.style(theme.heavy, 96.0, theme.ink, -0.03)
+    let _ = art.label("${std.f32.floor(day + 0.001).to_u64()}", 195.0, 372.0, huge, .Center)?
+    let _ = art.label("days in a row", 195.0, 402.0, theme.soft(17.0), .Center)?
+    let month = coldblood.rect(20.0, 430.0, 350.0, 262.0)
+    art.card(theme, month)
+    let _ = art.label("May", month.x + 20.0, month.y + 34.0, theme.strong(16.0), .Left)?
+    for i in 0u64..35u64 {
+        let x = month.x + 36.0 + (i % 7).to_f32() * 46.3
+        let y = month.y + 68.0 + (i / 7).to_f32() * 40.0
+        let on = i < 30 && i.to_f32() < day - 0.5
+        if on {
+            let age = day - 0.5 - i.to_f32()
+            let k = 1.0 + 0.35 * std.f32.max(1.0 - age, 0.0)
+            art.dot(x, y, 14.0 * k, coldblood.Paint.linear(coldblood.point(x - 14.0, y - 14.0), coldblood.point(x + 14.0, y + 14.0), hex(SUN), hex(PINK)))
+            art.icon(.Check, coldblood.point(x, y), 16.0, coldblood.solid(white()), 3.4)
+        } else {
+            art.dot(x, y, 14.0, coldblood.solid(theme.sunken))
+        }
+    }
+    let r = coldblood.rect(20.0, 710.0, 350.0, 88.0)
+    art.row(theme, r, .Star, hex(VIOLET), "Personal best", "Your longest run so far")?
+    art.confetti(coldblood.point(195.0, 250.0), 260.0, 70u64, t - 10.85, [hex(VIOLET), hex(PINK), hex(SUN), hex(MINT), hex(SKY)])
+}
+
+fn stats(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    art.status_bar(theme, "9:41", theme.ink)?
+    let _ = art.label("Progress", 24.0, 106.0, theme.title(32.0), .Left)?
+    let chip = coldblood.rect(270.0, 82.0, 100.0, 32.0)
+    art.fill(coldblood.pill(chip), coldblood.solid(theme.sunken))
+    let _ = art.label("30 days", chip.cx(), chip.cy() + 5.0, theme.strong(13.5), .Center)?
+    let score = coldblood.rect(20.0, 134.0, 350.0, 250.0)
+    art.card(theme, score)
+    let _ = art.label("Consistency", score.x + 20.0, score.y + 32.0, theme.soft(15.0), .Left)?
+    let grow = coldblood.anim(t, 12.5, 1.6, .InOutCubic)
+    let _ = art.counter((87.0 * grow).to_f64(), score.x + 20.0, score.y + 78.0, theme.title(42.0), .Left, "", "%", 0, ".")?
+    let up = coldblood.sprung(t, 13.9, coldblood.Spring.bouncy())
+    if art.pop(coldblood.point(score.x + 158.0, score.y + 63.0), up) {
+        art.fill(coldblood.pill(coldblood.rect(score.x + 122.0, score.y + 49.0, 76.0, 28.0)), coldblood.solid(theme.good.alpha(0.18)))
+        let _ = art.label("+38%", score.x + 160.0, score.y + 69.0, coldblood.style(theme.bold, 15.0, theme.good), .Center)?
+        art.restore()
+    }
+    art.line_chart(theme, coldblood.rect(score.x + 20.0, score.y + 104.0, score.w - 40.0, 124.0), [22.0, 31.0, 27.0, 44.0, 40.0, 58.0, 55.0, 71.0, 68.0, 87.0], grow)
+    let week = coldblood.rect(20.0, 402.0, 350.0, 220.0)
+    art.card(theme, week)
+    let _ = art.label("Habits done", week.x + 20.0, week.y + 32.0, theme.soft(15.0), .Left)?
+    art.bar_chart(theme, coldblood.rect(week.x + 12.0, week.y + 48.0, week.w - 24.0, 160.0), [2.0, 1.5, 2.4, 2.1, 2.8, 2.6, 3.0],
+        ["M", "T", "W", "T", "F", "S", "S"], coldblood.anim(t, 13.0, 1.4, .Linear), 6u64)?
+    let split = coldblood.rect(20.0, 640.0, 350.0, 162.0)
+    art.card(theme, split)
+    let shown = coldblood.anim(t, 13.4, 1.2, .InOutCubic)
+    art.donut(coldblood.point(split.x + 84.0, split.cy()), 56.0, 18.0, [42.0, 33.0, 25.0], [hex(SKY), hex(MINT), hex(SUN)], shown)
+    let names = ["Water", "Walking", "Reading"]
+    let values = ["42%", "33%", "25%"]
+    let tones = [SKY, MINT, SUN]
+    for i in 0u64..3u64 {
+        let y = split.y + 48.0 + i.to_f32() * 34.0
+        art.dot(split.x + 172.0, y - 5.0, 6.0, coldblood.solid(hex(tones[i])))
+        let _ = art.label(names[i], split.x + 188.0, y, theme.body(15.0), .Left)?
+        let _ = art.label(values[i], split.right() - 20.0, y, theme.strong(15.0), .Right)?
+    }
+}
+
+// --- 2.5 to 16 s: the phone ---
+
+/// How far the phone's screen has slid to the next page.
+fn page(t: f32) -> f32 { coldblood.anim(t, 7.85, 0.55, .InOutQuart) + coldblood.anim(t, 11.75, 0.55, .InOutQuart) }
+
+fn product(mut art: coldblood.Artboard, theme: coldblood.Theme, st: Stage, t: f32) fails { coldblood.Failure } {
+    let u = st.u
+    let warm = coldblood.anim(t, 7.8, 0.55, .InOutCubic)
+    let dusk = coldblood.anim(t, 11.7, 0.6, .InOutCubic)
+    let top = hex(CREAM).mix(hex(0xFF8A3Du32), warm).mix(hex(NIGHT), dusk)
+    let bottom = hex(0xE3DCFFu32).mix(hex(0xE93D82u32), warm).mix(hex(0x1D1546u32), dusk)
+    art.background(coldblood.Paint.linear(coldblood.point(0.0, 0.0), coldblood.point(st.w * 0.35, st.h), top, bottom))
+    cloud(mut art, st.w * 0.12 + 40.0 * u * std.f32.sin(t * 0.6), st.h * 0.85, 600.0 * u, hex(PINK).alpha(0.22 * (1.0 - warm) + 0.2 * dusk))
+    cloud(mut art, st.w * 0.9, st.h * 0.12 + 40.0 * u * std.f32.cos(t * 0.5), 640.0 * u, hex(VIOLET).alpha(0.2 * (1.0 - warm) + 0.3 * dusk))
+    cloud(mut art, st.w * 0.9, st.h * 0.2, 520.0 * u, hex(SUN).alpha(0.6 * warm * (1.0 - dusk)))
+
+    // The camera: a push into the ring, later into the chart.
+    let enter = coldblood.sprung(t, 2.5, coldblood.Spring { stiffness: 120.0, damping: 17.0 })
+    let sway = coldblood.anim(t, 7.8, 0.8, .InOutCubic) - coldblood.anim(t, 11.7, 0.8, .InOutCubic)
+    let tilt = -4.0 + 8.0 * sway + (1.0 - enter) * 12.0
+    let centre = coldblood.point(st.phone.x, st.phone.y + (1.0 - enter) * st.h * 0.9)
+    let full = coldblood.View.full(st.w, st.h)
+    let ring = coldblood.phone_point(coldblood.point(195.0, 240.0), centre, st.tall_phone, tilt)
+    let near = coldblood.View { x: ring.x, y: ring.y + 30.0 * u, zoom: if st.wide { 1.75 } else { 1.5 } }
+    let chart = coldblood.phone_point(coldblood.point(195.0, 262.0), centre, st.tall_phone, tilt)
+    let close = coldblood.View { x: chart.x, y: chart.y, zoom: if st.wide { 1.85 } else { 1.55 } }
+    let push = coldblood.anim(t, 6.15, 0.8, .InOutCubic) - coldblood.anim(t, 7.45, 0.65, .InOutCubic)
+    let study = coldblood.anim(t, 13.7, 0.8, .InOutCubic) - coldblood.anim(t, 15.0, 0.6, .InOutCubic)
+    let view = coldblood.View.mix(coldblood.View.mix(full, near, push), close, study)
+    let camera = view.matrix(st.w, st.h)
+
+    art.save()
+    art.set_matrix(camera)
+    let night = theme.dark()
+    let slid = page(t)
+    let screen_theme = if slid > 1.5 { night } else { theme }
+    let screen = art.begin_phone(screen_theme, centre, st.tall_phone, tilt)
+    if slid < 1.0 {
+        art.save()
+        art.translate(0.0 - slid * screen.w, 0.0)
+        today(mut art, theme, t)?
+        art.restore()
+    }
+    if slid > 0.0 && slid < 2.0 {
+        art.save()
+        art.translate((1.0 - slid) * screen.w, 0.0)
+        art.block(screen, 0.0, coldblood.solid(theme.page))
+        streak(mut art, theme, t)?
+        art.restore()
+    }
+    if slid > 1.0 {
+        art.save()
+        art.translate((2.0 - slid) * screen.w, 0.0)
+        art.block(screen, 0.0, coldblood.solid(night.page))
+        stats(mut art, night, t)?
+        art.restore()
+    }
+    let toast = coldblood.sprung(t, 10.2, coldblood.Spring.smooth()) - coldblood.anim(t, 11.55, 0.3, .InCubic)
+    art.notification(theme, coldblood.rect(12.0, 56.0, 366.0, 88.0), .Bell, "Time for your walk", "20 minutes and day 30 is yours.", toast)?
+    art.end_phone(screen_theme)
+
+    // Stickers over the edge of the phone.
+    let side = st.tall_phone / 868.0 * 195.0
+    let size = 40.0 * u
+    let lean = if st.wide { side + 100.0 * u } else { side + 50.0 * u }
+    for i in 0u64..3u64 {
+        let k = coldblood.sprung(t, ticked(i) + 0.08, coldblood.Spring.bouncy()) - coldblood.anim(t, 6.0, 0.25, .InCubic)
+        let dir: f32 = if i == 1 { 1.0 } else { -1.0 }
+        let at = coldblood.point(st.phone.x + dir * lean, st.phone.y + (i.to_f32() * 0.1 + 0.005) * st.tall_phone)
+        let words = ["+1 water", "+1 walk", "+1 read"]
+        let tones = [SKY, MINT, SUN]
+        art.sticker(theme, words[i], at, size, hex(tones[i]), dir * 7.0, k)?
+    }
+    let won = coldblood.sprung(t, 10.9, coldblood.Spring.bouncy()) - coldblood.anim(t, 11.6, 0.25, .InCubic)
+    art.sticker(theme, "30 days!", coldblood.point(st.phone.x - lean, st.phone.y - st.tall_phone * 0.16), 54.0 * u, hex(VIOLET), -9.0, won)?
+    art.restore()
+    art.confetti(coldblood.point(st.phone.x, st.phone.y - st.tall_phone * 0.2), 620.0 * u, 110u64, t - 5.65, [hex(VIOLET), hex(PINK), hex(SUN), hex(MINT), hex(SKY)])
+
+    // Headlines stay with the frame, clear of the camera.
+    art.save()
+    art.fade(1.0 - std.f32.clamp(push * 2.5, 0.0, 1.0))
+    headline(mut art, theme, st, "Three tiny", "habits.", hex(NIGHT), hex(VIOLET), 2.75, 4.9, t)?
+    headline(mut art, theme, st, "Tap.", "Done.", hex(NIGHT), hex(0x0FA974u32), 4.9, 7.9, t)?
+    art.restore()
+    headline(mut art, theme, st, "Streaks you", "won't break.", white(), hex(0x2A0A2Eu32), 8.05, 11.8, t)?
+    art.save()
+    art.fade(1.0 - std.f32.clamp(study * 2.5, 0.0, 1.0))
+    headline(mut art, theme, st, "Watch yourself", "change.", white(), hex(0xFF8FC0u32), 12.05, 15.75, t)?
+    art.restore()
+}
+
+// --- the whole film ---
+
+fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let st = stage(engine.width, engine.height)
+    if t < 2.75 { hook(mut art, theme, st, t)? }
+    if t >= 2.4 && t < 16.15 {
+        // The product's world opens from the centre of the hook.
+        let open = coldblood.anim(t, 2.4, 0.35, .InCubic)
+        if open < 1.0 {
+            art.push_clip(coldblood.disc(st.w * 0.5, st.h * 0.5, open * std.f32.sqrt(st.w * st.w + st.h * st.h) * 0.56 + 1.0))
+        }
+        product(mut art, theme, st, t)?
+        if open < 1.0 { art.pop_clip() }
+    }
+    if t >= 15.75 {
+        let open = coldblood.anim(t, 15.75, 0.4, .InOutCubic)
+        if open < 1.0 {
+            art.push_clip(coldblood.disc(st.phone.x, st.phone.y, open * std.f32.sqrt(st.w * st.w + st.h * st.h) + 1.0))
+        }
+        let night = theme.dark()
+        art.background(coldblood.solid(night.page))
+        cloud(mut art, st.w * 0.2, st.h * 0.2, 780.0 * st.u, hex(VIOLET).alpha(0.5))
+        cloud(mut art, st.w * 0.85, st.h * 0.82, 720.0 * st.u, hex(PINK).alpha(0.34))
+        art.save()
+        art.around(coldblood.point(st.w * 0.5, st.h * 0.5), 1.0 + 0.012 * (t - 15.75))
+        art.end_card(night, coldblood.EndCard {
+            name: "Loopday", tagline: "Small loops. Big days.", action: "Start your first loop",
+            note: "Free to start. No card needed.", mark: .Check,
+        }, 15.9, t)?
+        art.restore()
+        if open < 1.0 { art.pop_clip() }
+    }
+    engine.paint(mut art)?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let shape = coldblood.option(args, "--shape", "wide")
+    let (width, height) = match shape {
+        "tall" => (1080u64, 1920u64),
+        "square" => (1080u64, 1080u64),
+        _ => (1920u64, 1080u64),
+    }
+    let engine = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
+    let art = engine.artboard()?
+    let fonts = coldblood.option(args, "--fonts", "C:/Windows/Fonts")
+    let theme = coldblood.Theme {
+        heavy: art.font("$fonts/seguibl.ttf")?, bold: art.font("$fonts/segoeuib.ttf")?, regular: art.font("$fonts/segoeui.ttf")?,
+        accent: coldblood.color(VIOLET), accent2: coldblood.color(PINK), good: coldblood.color(MINT),
+    }
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "hook", start: 0.0, end: 2.75 },
+        coldblood.Shot { name: "today", start: 2.75, end: 7.9 },
+        coldblood.Shot { name: "streak", start: 7.9, end: 11.8 },
+        coldblood.Shot { name: "stats", start: 11.8, end: 15.75 },
+        coldblood.Shot { name: "card", start: 15.75, end: 20.0 },
+    ]
+    coldblood.render(mut engine, shots.view_of(), coldblood.Job.from_args(args)?) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try draw(mut e, mut art, theme, frame.t.to_f32())
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try {
+            run(std.os.args().view_of())?
+            0u8
+        } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("app-ad: $what ($code)"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 }
+        }
+    }
+}

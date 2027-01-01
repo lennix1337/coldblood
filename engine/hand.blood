@@ -429,8 +429,14 @@ pub fn formula(tex: str, size: f32, seed: u32 = 3u32) -> Ink fails { Failure } {
                             }
                         }
                     }
-                    // The layout's y goes up.
-                    let bottom = 0.0 - (y - em * 0.62)
+                    // The layout's y goes up. The foot of the sign sits just under the lowest line it covers.
+                    let lowest = top
+                    for k in 0u64..laid.items.len() {
+                        if laid.items[k] is .Glyph { x: gx, y: gy, size: gsize, codepoint: gcode, glyph_id } {
+                            if gcode != RADICAL && gx >= right - 1.0 && gx < end { lowest = std.f32.min(lowest, gy) }
+                        }
+                    }
+                    let bottom = 0.0 - lowest + em * 0.14
                     let above = 0.0 - top
                     let sign = Path.new()
                     sign.move_to(x + em * 0.04, bottom - em * 0.3)

@@ -1,0 +1,321 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// A 12 second explainer drawn by hand: how far you can see before the Earth hides the rest. Chalk on a
+/// board, or `--paper` for pen on lined paper. `--shape wide|square|tall` picks 16:9, 1:1 or 9:16.
+namespace whiteboard
+
+/// The colours of what is written with, and how rough it is.
+@derive(Copy)
+struct Kit {
+    paper: bool,
+    ink: coldblood.Color,
+    yellow: coldblood.Color,
+    blue: coldblood.Color,
+    pink: coldblood.Color,
+    grain: f32,
+}
+
+fn kit(paper: bool) -> Kit {
+    if paper {
+        Kit {
+            paper, ink: coldblood.color(0x1D2A5Eu32), yellow: coldblood.color(0xC2410Cu32), blue: coldblood.color(0x1D6FD1u32),
+            pink: coldblood.color(0xC02655u32), grain: 0.22,
+        }
+    } else {
+        Kit {
+            paper, ink: coldblood.color(0xEEF1E8u32), yellow: coldblood.color(0xFFD45Eu32), blue: coldblood.color(0x93D5FFu32),
+            pink: coldblood.color(0xFF9DAFu32), grain: 0.5,
+        }
+    }
+}
+
+fn Kit.chalk(k: Kit, tone: coldblood.Color) -> coldblood.Paint { coldblood.solid(tone).with_grain(k.grain) }
+
+/// Every piece of writing, laid out once.
+struct Script {
+    title: coldblood.Ink,
+    height: coldblood.Ink,
+    distance: coldblood.Ink,
+    radius: coldblood.Ink,
+    other: coldblood.Ink,
+    first: coldblood.Ink,
+    second: coldblood.Ink,
+    tiny: coldblood.Ink,
+    third: coldblood.Ink,
+    eyes: coldblood.Ink,
+    eyes_result: coldblood.Ink,
+    tower: coldblood.Ink,
+    tower_result: coldblood.Ink,
+}
+
+fn script() -> Script fails { coldblood.Failure } {
+    Script {
+        title: coldblood.handwriting("How far can you see?", 104.0, 1.25, 3u32),
+        height: coldblood.handwriting("h", 72.0, 1.25, 5u32),
+        distance: coldblood.handwriting("d", 72.0, 1.25, 6u32),
+        radius: coldblood.handwriting("R", 64.0, 1.25, 7u32),
+        other: coldblood.handwriting("R", 64.0, 1.25, 8u32),
+        first: coldblood.formula("(R+h)^2 = R^2 + d^2", 74.0, 11u32)?,
+        second: coldblood.formula("d^2 = 2Rh + h^2", 74.0, 12u32)?,
+        tiny: coldblood.handwriting("tiny!", 44.0, 1.25, 13u32),
+        third: coldblood.formula("d \\approx \\sqrt{2Rh}", 98.0, 14u32)?,
+        eyes: coldblood.handwriting("eyes 1.7 m up:", 58.0, 1.25, 15u32),
+        eyes_result: coldblood.handwriting("4.7 km", 66.0, 1.25, 16u32),
+        tower: coldblood.handwriting("on a 100 m tower:", 58.0, 1.25, 17u32),
+        tower_result: coldblood.handwriting("36 km", 66.0, 1.25, 18u32),
+    }
+}
+
+/// Writes between `from` and `to` seconds and leaves the chalk where it is while it moves.
+fn pen(mut art: coldblood.Artboard, ink: coldblood.Ink, x: f32, y: f32, paint: coldblood.Paint, width: f32, from: f32, to: f32, t: f32,
+    mut tips: Vec<coldblood.Point>) {
+    let progress = (t - from) / (to - from)
+    let tip = art.write(ink, x, y, paint, width, progress)
+    if progress > 0.0 && progress < 1.0 { tips.push(art.matrix().apply(tip)) }
+}
+
+/// A hand-drawn stroke that draws itself between two moments.
+fn line(mut art: coldblood.Artboard, path: coldblood.Path, paint: coldblood.Paint, width: f32, from: f32, to: f32, t: f32, seed: u32,
+    mut tips: Vec<coldblood.Point>) {
+    let progress = coldblood.anim(t, from, to - from, .InOutSine)
+    art.doodle(path, paint, width, progress, seed)
+    if progress > 0.0 && progress < 1.0 {
+        let flat = coldblood.Polys.new()
+        path.flatten(art.matrix(), mut flat, 0.3)
+        tips.push(flat.at(flat.length() * progress))
+    }
+}
+
+fn segment(ax: f32, ay: f32, bx: f32, by: f32) -> coldblood.Path {
+    let path = coldblood.Path.new()
+    path.move_to(ax, ay)
+    path.line_to(bx, by)
+    path
+}
+
+/// The Earth, someone on it and the line of sight, in a box of 1060 by 900 units.
+fn diagram(mut art: coldblood.Artboard, k: Kit, s: Script, t: f32, mut tips: Vec<coldblood.Point>) {
+    let ink = k.chalk(k.ink)
+    let yellow = k.chalk(k.yellow)
+    let blue = k.chalk(k.blue)
+    let earth = coldblood.Path.new()
+    earth.arc(500.0, 1500.0, 900.0, -125.0, -55.0)
+    let ground = coldblood.Path.new()
+    ground.arc(500.0, 1500.0, 900.0, -125.0, -55.0)
+    ground.line_to(1016.0, 900.0)
+    ground.line_to(-16.0, 900.0)
+    ground.close()
+    art.hatch(ground, k.chalk(k.blue.alpha(0.42)), 34.0, -38.0, 4.0, coldblood.anim(t, 1.45, 1.0, .InOutSine), 9u32)
+    line(mut art, earth, blue, 8.0, 0.75, 1.45, t, 21u32, mut tips)
+    // A person, far taller than true.
+    let body = coldblood.Path.new()
+    body.circle(500.0, 430.0, 24.0)
+    line(mut art, body, ink, 6.0, 1.45, 1.65, t, 22u32, mut tips)
+    line(mut art, segment(500.0, 454.0, 500.0, 532.0), ink, 6.0, 1.65, 1.75, t, 23u32, mut tips)
+    let legs = coldblood.Path.new()
+    legs.move_to(472.0, 598.0)
+    legs.line_to(500.0, 532.0)
+    legs.line_to(528.0, 598.0)
+    legs.move_to(466.0, 502.0)
+    legs.line_to(500.0, 476.0)
+    legs.line_to(538.0, 494.0)
+    line(mut art, legs, ink, 6.0, 1.75, 1.95, t, 24u32, mut tips)
+    let brace = coldblood.Path.new()
+    brace.move_to(432.0, 428.0)
+    brace.line_to(414.0, 428.0)
+    brace.line_to(414.0, 598.0)
+    brace.line_to(432.0, 598.0)
+    line(mut art, brace, yellow, 5.0, 2.0, 2.25, t, 25u32, mut tips)
+    pen(mut art, s.height, 360.0, 530.0, yellow, 7.0, 2.25, 2.45, t, mut tips)
+    // The line of sight touches the ground at one point: the horizon.
+    line(mut art, segment(500.0, 430.0, 987.0, 743.0), yellow, 7.0, 2.45, 2.9, t, 26u32, mut tips)
+    art.dot(987.0, 743.0, 13.0 * coldblood.sprung(t, 2.9, coldblood.Spring.bouncy()), yellow)
+    pen(mut art, s.distance, 752.0, 552.0, yellow, 7.0, 2.9, 3.1, t, mut tips)
+    let faint = k.chalk(k.ink.alpha(0.75))
+    art.save()
+    let shown = coldblood.anim(t, 3.1, 0.45, .InOutSine)
+    if shown > 0.0 {
+        art.stroke(segment(987.0, 743.0, 850.0, 956.0), faint, coldblood.Stroke { width: 5.0, dash: 18.0, gap: 14.0, to: shown })
+        art.stroke(segment(500.0, 430.0, 500.0, 940.0), faint, coldblood.Stroke { width: 5.0, dash: 18.0, gap: 14.0, to: shown })
+    }
+    art.restore()
+    let corner = coldblood.Path.new()
+    corner.move_to(952.0, 720.0)
+    corner.line_to(929.0, 756.0)
+    corner.line_to(964.0, 778.0)
+    line(mut art, corner, ink, 4.0, 3.45, 3.65, t, 27u32, mut tips)
+    pen(mut art, s.radius, 826.0, 890.0, ink, 6.0, 3.55, 3.7, t, mut tips)
+    pen(mut art, s.other, 520.0, 780.0, ink, 6.0, 3.7, 3.85, t, mut tips)
+}
+
+fn centred(piece: coldblood.Ink) -> f32 { 430.0 - piece.width * 0.5 }
+
+/// The working and the answers, in a column 860 units wide and 880 high.
+fn working(mut art: coldblood.Artboard, k: Kit, s: Script, t: f32, mut tips: Vec<coldblood.Point>) {
+    let ink = k.chalk(k.ink)
+    let yellow = k.chalk(k.yellow)
+    let pink = k.chalk(k.pink)
+    pen(mut art, s.first, centred(s.first), 100.0, ink, 6.0, 3.95, 5.25, t, mut tips)
+    let second = centred(s.second)
+    pen(mut art, s.second, second, 260.0, ink, 6.0, 5.4, 6.4, t, mut tips)
+    // The last term is too small to matter: strike it.
+    let end = second + s.second.width
+    line(mut art, segment(end - 96.0, 262.0, end + 6.0, 196.0), pink, 7.0, 6.55, 6.75, t, 31u32, mut tips)
+    pen(mut art, s.tiny, end - 40.0, 336.0, pink, 5.0, 6.75, 7.05, t, mut tips)
+    let third = centred(s.third)
+    pen(mut art, s.third, third, 490.0, yellow, 8.0, 7.15, 8.15, t, mut tips)
+    let frame = coldblood.Path.new()
+    frame.rounded(coldblood.rect(third - 42.0, 490.0 + s.third.top - 28.0, s.third.width + 84.0, s.third.bottom - s.third.top + 56.0), 36.0)
+    line(mut art, frame, yellow, 6.0, 8.15, 8.65, t, 32u32, mut tips)
+    let left = 40.0
+    pen(mut art, s.eyes, left, 690.0, ink, 5.0, 8.75, 9.35, t, mut tips)
+    pen(mut art, s.eyes_result, left + s.eyes.width + 30.0, 690.0, k.chalk(k.blue), 7.0, 9.35, 9.7, t, mut tips)
+    pen(mut art, s.tower, left, 810.0, ink, 5.0, 9.8, 10.45, t, mut tips)
+    let big = left + s.tower.width + 60.0
+    pen(mut art, s.tower_result, big, 810.0, k.chalk(k.blue), 7.0, 10.45, 10.8, t, mut tips)
+    let ring = coldblood.Path.new()
+    ring.ellipse(big + s.tower_result.width * 0.5, 786.0, s.tower_result.width * 0.68, 56.0)
+    line(mut art, ring, yellow, 6.0, 10.9, 11.4, t, 33u32, mut tips)
+}
+
+fn board(mut art: coldblood.Artboard, k: Kit, w: f32, h: f32, u: f32) {
+    if k.paper {
+        art.background(coldblood.solid(coldblood.color(0xF8F5ECu32)))
+        let y = 66.0 * u
+        while y < h {
+            art.block(coldblood.rect(0.0, y, w, 2.0 * u), 0.0, coldblood.solid(coldblood.color(0x8FB4E8u32, 0.45)))
+            y += 66.0 * u
+        }
+        art.block(coldblood.rect(54.0 * u, 0.0, 3.0 * u, h), 0.0, coldblood.solid(coldblood.color(0xE8707Au32, 0.6)))
+        art.fill(coldblood.box_path(coldblood.rect(0.0, 0.0, w, h), 0.0),
+            coldblood.Paint.radial(coldblood.point(w * 0.45, h * 0.4), std.f32.max(w, h) * 0.75, coldblood.color(0x000000u32, 0.0), coldblood.color(0x4A3A10u32, 0.16)))
+    } else {
+        art.background(coldblood.Paint.linear(coldblood.point(0.0, 0.0), coldblood.point(w * 0.4, h), coldblood.color(0x23473Du32), coldblood.color(0x152E28u32)))
+        // What the eraser left behind.
+        for i in 0u64..9u64 {
+            let x = w * (((i * 37) % 97).to_f32() / 97.0)
+            let y = h * (((i * 53) % 89).to_f32() / 89.0)
+            let smudge = coldblood.Path.new()
+            smudge.ellipse(x, y, 260.0 * u, 90.0 * u)
+            art.soft(smudge, coldblood.solid(coldblood.color(0xFFFFFFu32, 0.018)), 60.0 * u)
+        }
+        art.fill(coldblood.box_path(coldblood.rect(0.0, 0.0, w, h), 0.0),
+            coldblood.Paint.radial(coldblood.point(w * 0.5, h * 0.42), std.f32.max(w, h) * 0.72, coldblood.color(0x000000u32, 0.0), coldblood.color(0x000000u32, 0.42)))
+        let edge = 22.0 * u
+        art.stroke(coldblood.box_path(coldblood.rect(edge * 0.5, edge * 0.5, w - edge, h - edge), 6.0 * u),
+            coldblood.Paint.linear(coldblood.point(0.0, 0.0), coldblood.point(w, h), coldblood.color(0xA9713Cu32), coldblood.color(0x6B4423u32)),
+            coldblood.Stroke { width: edge, join: .Miter })
+    }
+}
+
+/// The chalk or pen at the point being written.
+fn tool(mut art: coldblood.Artboard, k: Kit, tip: coldblood.Point, u: f32) {
+    art.save()
+    art.translate(tip.x, tip.y)
+    art.rotate(-52.0)
+    if k.paper {
+        let body = coldblood.box_path(coldblood.rect(34.0 * u, -13.0 * u, 250.0 * u, 26.0 * u), 13.0 * u)
+        art.shadow(body, coldblood.color(0x000000u32, 0.28), 24.0 * u, -10.0 * u, 26.0 * u)
+        let nib = coldblood.Path.new()
+        nib.move_to(0.0, 0.0)
+        nib.line_to(42.0 * u, -11.0 * u)
+        nib.line_to(42.0 * u, 11.0 * u)
+        nib.close()
+        art.fill(nib, coldblood.solid(coldblood.color(0x9AA0AAu32)))
+        art.fill(body, coldblood.Paint.linear(coldblood.point(0.0, -13.0 * u), coldblood.point(0.0, 13.0 * u), coldblood.color(0x35447Au32), coldblood.color(0x111936u32)))
+        art.block(coldblood.rect(190.0 * u, -13.0 * u, 12.0 * u, 26.0 * u), 2.0 * u, coldblood.solid(coldblood.color(0xC9A24Bu32)))
+    } else {
+        let stick = coldblood.box_path(coldblood.rect(0.0, -14.0 * u, 118.0 * u, 28.0 * u), 7.0 * u)
+        art.shadow(stick, coldblood.color(0x000000u32, 0.4), 20.0 * u, -8.0 * u, 20.0 * u)
+        art.fill(stick, coldblood.Paint.linear(coldblood.point(0.0, -14.0 * u), coldblood.point(0.0, 14.0 * u), coldblood.color(0xFFFFFFu32), coldblood.color(0xC9CCC2u32)))
+    }
+    art.restore()
+}
+
+fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, k: Kit, s: Script, t: f32)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let w = engine.width.to_f32()
+    let h = engine.height.to_f32()
+    let u = std.f32.min(w, h) / 1080.0
+    board(mut art, k, w, h, u)
+    // Where the title, the drawing and the working go: centre of the title, corner and scale of the others.
+    let (title_y, title_k, picture, picture_k, column, column_k) = if w > h * 1.3 {
+        (150.0 * u, 1.0 * u, coldblood.point(56.0 * u, 88.0 * u), 0.96 * u, coldblood.point(w - 884.0 * u, 205.0 * u), 0.97 * u)
+    } else if h > w * 1.3 {
+        (210.0 * u, 0.98 * u, coldblood.point(52.0 * u, 120.0 * u), 0.97 * u, coldblood.point(90.0 * u, 975.0 * u), 1.05 * u)
+    } else {
+        (128.0 * u, 0.82 * u, coldblood.point(225.0 * u, -45.0 * u), 0.6 * u, coldblood.point(210.0 * u, 505.0 * u), 0.62 * u)
+    }
+    let tips: Vec<coldblood.Point> = []
+    // A slow push towards the answer, once it is on the board.
+    art.save()
+    let near = coldblood.anim(t, 7.0, 4.8, .InOutSine)
+    let aim = coldblood.point(column.x + 430.0 * column_k, column.y + 600.0 * column_k)
+    art.around(aim, 1.0 + 0.035 * near)
+
+    art.save()
+    art.translate(w * 0.5 - s.title.width * title_k * 0.5, title_y)
+    art.scale(title_k)
+    pen(mut art, s.title, 0.0, 0.0, k.chalk(k.ink), 9.0, 0.0, 1.05, t, mut tips)
+    let under = coldblood.Path.new()
+    under.move_to(0.0, 40.0)
+    under.quad_to(s.title.width * 0.5, 22.0, s.title.width, 36.0)
+    line(mut art, under, k.chalk(k.yellow), 7.0, 1.05, 1.35, t, 41u32, mut tips)
+    art.restore()
+
+    art.save()
+    art.translate(picture.x, picture.y)
+    art.scale(picture_k)
+    diagram(mut art, k, s, t, mut tips)
+    art.restore()
+
+    art.save()
+    art.translate(column.x, column.y)
+    art.scale(column_k)
+    working(mut art, k, s, t, mut tips)
+    art.restore()
+    // The chalk is held at the latest stroke.
+    let held = tips.len()
+    let at = if held > 0 { tips[held - 1] } else { coldblood.point(0.0, 0.0) }
+    art.restore()
+    if held > 0 {
+        art.save()
+        art.around(aim, 1.0 + 0.035 * near)
+        tool(mut art, k, art.matrix().inverse().apply(at), u)
+        art.restore()
+    }
+    engine.paint(mut art)?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let (width, height) = match coldblood.option(args, "--shape", "wide") {
+        "tall" => (1080u64, 1920u64),
+        "square" => (1080u64, 1080u64),
+        _ => (1920u64, 1080u64),
+    }
+    let engine = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
+    let art = engine.artboard()?
+    let k = kit(coldblood.flag(args, "--paper"))
+    let s = script()?
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "draw", start: 0.0, end: 3.9 },
+        coldblood.Shot { name: "work", start: 3.9, end: 8.7 },
+        coldblood.Shot { name: "answer", start: 8.7, end: 12.0 },
+    ]
+    coldblood.render(mut engine, shots.view_of(), coldblood.Job.from_args(args)?) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try draw(mut e, mut art, k, s, frame.t.to_f32())
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try {
+            run(std.os.args().view_of())?
+            0u8
+        } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("whiteboard: $what ($code)"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 }
+        }
+    }
+}

@@ -200,7 +200,7 @@ pub fn Artboard.end_card(mut art: Artboard, theme: Theme, card: EndCard, at: f32
         art.button(theme, button, card.action, press)?
         art.restore()
     }
-    art.ripple(point(cx + 120.0 * u, button.cy() + 10.0 * u), 110.0 * u, theme.accent, since - 1.9)
+    art.ripple(point(cx + 205.0 * u, button.cy() + 10.0 * u), 110.0 * u, theme.accent, since - 1.9)
     if since > 1.0 {
         art.save()
         art.fade((since - 1.0) * 3.0)
@@ -209,7 +209,7 @@ pub fn Artboard.end_card(mut art: Artboard, theme: Theme, card: EndCard, at: f32
     }
     let arrive = anim(since, 1.35, 0.5, .OutCubic)
     if arrive > 0.0 {
-        let tip = travel(point(cx + 430.0 * u, cy + 520.0 * u), point(cx + 120.0 * u, button.cy() + 10.0 * u), 1.35, 0.5, since)
+        let tip = travel(point(cx + 480.0 * u, cy + 520.0 * u), point(cx + 205.0 * u, button.cy() + 10.0 * u), 1.35, 0.5, since)
         art.cursor(tip, 60.0 * u, press)
     }
 }
