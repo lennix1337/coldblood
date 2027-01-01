@@ -13,14 +13,14 @@ pub struct Grade {
     pub lift: f32 = 0.0,
 }
 
-priv fn Engine.bloom_pass(mut engine: Engine, radius: f32, exposure: f32, first: bool) needs { Native } fails { Failure } {
+priv fn Engine.wide(mut engine: Engine, radius: f32, exposure: f32, threshold: f32, first: bool) needs { Native } fails { Failure } {
     let factor = std.f32.max(radius / 2.0, 1.0)
     let sw = (engine.width.to_f32() / factor).to_u64()
     let sh = (engine.height.to_f32() / factor).to_u64()
     let p = Bloom {
         image: engine.color, small_a: engine.bloom_a, small_b: engine.bloom_b, out: engine.bloom,
         w: engine.width.to_i32(), h: engine.height.to_i32(), sw: sw.to_i32(), sh: sh.to_i32(),
-        first: if first { 1i32 } else { 0i32 }, exposure,
+        first: if first { 1i32 } else { 0i32 }, exposure, threshold,
     }
     engine.gpu.bloom(engine.kernels.bloom_down, Bloom { ..p }, sw, sh)?
     engine.gpu.bloom(engine.kernels.blur_x, Bloom { ..p }, sw, sh)?
@@ -28,11 +28,16 @@ priv fn Engine.bloom_pass(mut engine: Engine, radius: f32, exposure: f32, first:
     engine.gpu.bloom(engine.kernels.bloom_up, p, engine.width, engine.height)?
 }
 
+/// Blurs the linear-light image into the bloom buffer, by down- and up-sampling.
+fn Engine.blur(mut engine: Engine, radius: f32) needs { Native } fails { Failure } {
+    engine.wide(radius, 1.0, 0.0, true)?
+}
+
 /// Bloom, filmic curve, colour, vignette and grain: linear light to 8-bit display bytes.
 pub fn Engine.finish(mut engine: Engine, grade: Grade, number: u64, fade: f32 = 1.0) needs { Native } fails { Failure } {
     if grade.bloom != 0.0 {
-        engine.bloom_pass(14.0, grade.exposure, true)?
-        engine.bloom_pass(48.0, grade.exposure, false)?
+        engine.wide(14.0, grade.exposure, 0.9, true)?
+        engine.wide(48.0, grade.exposure, 0.9, false)?
     }
     let p = GradeParams {
         image: engine.color, bloom: engine.bloom, frame: engine.frame,
@@ -56,4 +61,14 @@ pub fn Engine.plate(mut engine: Engine, cx: f32, cy: f32, rx: f32, ry: f32, stre
     if x1 <= x0 || y1 <= y0 { return }
     let p = PlateParams { frame: engine.frame, w: w.to_i32(), h: h.to_i32(), x0: x0.to_i32(), y0: y0.to_i32(), x1: x1.to_i32(), y1: y1.to_i32(), cx, cy, rx, ry, strength }
     engine.gpu.plate(engine.kernels.plate, p, (x1 - x0).to_u64(), (y1 - y0).to_u64())?
+}
+
+/// A flat rectangle over the finished frame, such as a rule under a title. `color` is 8-bit sRGB.
+pub fn Engine.fill(mut engine: Engine, x: i64, y: i64, width: u64, height: u64, color: Vec3, alpha: f32 = 1.0) needs { Native } fails { Failure } {
+    if alpha <= 0.0 || width == 0 || height == 0 { return }
+    let p = FillParams {
+        frame: engine.frame, w: engine.width.to_i32(), h: engine.height.to_i32(), x: x.to_i32(), y: y.to_i32(),
+        fw: width.to_i32(), fh: height.to_i32(), alpha, color: color.array(),
+    }
+    engine.gpu.fill(engine.kernels.fill, p, width, height)?
 }

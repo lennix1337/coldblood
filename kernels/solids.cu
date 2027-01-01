@@ -71,8 +71,10 @@ __device__ inline float capsule(v3 q, v3 a, v3 b, float r1, float r2) {
 }
 __device__ inline float capsule(v3 q, v3 a, v3 b, float r) { return capsule(q, a, b, r, r); }
 
+// The factor magnifies any error, so the argument is rounded after each operation (a fused
+// multiply-add moves it by one ulp) and the sine is the double one (fast math makes sinf coarse).
 __device__ inline float hash01(float i) {
-    float v = sinf(i * 91.7f + 13.1f) * 4375.85f;
+    float v = (float)sin((double)__fadd_rn(__fmul_rn(i, 91.7f), 13.1f)) * 4375.85f;
     return v - floorf(v);
 }
 
@@ -178,7 +180,7 @@ __device__ void cabin_parts(const float* lat, const float* a_, v3 q, Parts& out)
     float icicle = sqrtf(du * du + sq(av - ev + 0.05f)) - 0.03f * (1.0f - drop);
     icicle = fmaxf(icicle, fmaxf(yy - ey + 0.05f, ey - 0.05f - hang - yy));
     icicle = fmaxf(icicle, gable + 0.08f) * 0.8f;
-    icicle = fmaxf(icicle, hash01(cell * 3.7f + seed) > 0.52f ? 1e3f : -1e3f);
+    icicle = fmaxf(icicle, hash01(__fadd_rn(__fmul_rn(cell, 3.7f), seed)) > 0.52f ? 1e3f : -1e3f);
     if (snow_on <= 0.0f) icicle = 1e3f;
 
     float cu = u + L - 1.0f, cv = v + S * 0.45f;

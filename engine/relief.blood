@@ -1,0 +1,108 @@
+/// A piece of the planet raised into 3D relief, heights exaggerated so that mountains read, with wind ribbons over it.
+namespace coldblood
+
+/// World axes: x east, y up, z south, one unit is 100 km, the middle of the box at the origin.
+pub struct Relief {
+    pub lon0: f64, pub lon1: f64, pub lat0: f64, pub lat1: f64,
+    pub size_x: f32, pub size_z: f32,
+    priv day: u64, priv day_w: u64, priv day_h: u64,
+    priv height: u64, priv heights: Vec<f32>, priv grid_w: u64, priv grid_h: u64,
+}
+
+/// `day` and `elevation` (grey, 255 = `metres_at_white`) cover the box; heights are drawn `exaggeration` times.
+pub fn Engine.relief(mut engine: Engine, day: Picture, elevation: Picture, lon0: f64, lon1: f64, lat0: f64, lat1: f64,
+    metres_at_white: f32, exaggeration: f32) -> Relief needs { Native } fails { Failure } {
+    let w = elevation.width
+    let h = elevation.height
+    // A 3 x 3 mean takes the steps out of the 8-bit heights.
+    let heights: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    let scale = metres_at_white / 1000.0 / 100.0 * exaggeration / (9.0 * 255.0)
+    for y in 0u64..h {
+        let rows: [u64; 3] = [if y == 0 { 0u64 } else { y - 1 }, y, std.num.min(y + 1, h - 1)]
+        for x in 0u64..w {
+            let cols: [u64; 3] = [if x == 0 { 0u64 } else { x - 1 }, x, std.num.min(x + 1, w - 1)]
+            let sum: u64 = 0
+            for row in rows {
+                for col in cols {
+                    sum += elevation.pixels[row * w + col].to_u64()
+                }
+            }
+            heights.push(sum.to_f32() * scale)
+        }
+    }
+    let height = engine.gpu.alloc(w * h * 4)?
+    engine.gpu.upload(height, heights.view_of())?
+    let day_buffer = engine.upload_picture(day)?
+    let middle = std.f64.cos((lat0 + lat1) / 2.0 * 3.141592653589793 / 180.0)
+    Relief {
+        lon0, lon1, lat0, lat1, size_x: ((lon1 - lon0) * 111.2 * middle / 100.0).to_f32(), size_z: ((lat1 - lat0) * 111.2 / 100.0).to_f32(),
+        day: day_buffer, day_w: day.width, day_h: day.height, height, heights, grid_w: w, grid_h: h,
+    }
+}
+
+/// World point of a longitude and latitude, `up` units above zero.
+pub fn Relief.world(land: Relief, lon: f64, lat: f64, up: f32 = 0.0) -> Vec3 {
+    let x = ((lon - land.lon0) / (land.lon1 - land.lon0) - 0.5) * land.size_x.to_f64()
+    let z = ((land.lat1 - lat) / (land.lat1 - land.lat0) - 0.5) * land.size_z.to_f64()
+    v3(x.to_f32(), up, z.to_f32())
+}
+
+/// Height of the ground at world x, z, sampled as the card does.
+pub fn Relief.ground(land: Relief, x: f32, z: f32) -> f32 {
+    let w = land.grid_w
+    let h = land.grid_h
+    let px = std.f32.clamp((x / land.size_x + 0.5) * w.to_f32() - 0.5, 0.0, (w - 1).to_f32())
+    let py = std.f32.clamp((z / land.size_z + 0.5) * h.to_f32() - 0.5, 0.0, (h - 1).to_f32())
+    let x0 = px.to_u64()
+    let y0 = py.to_u64()
+    let x1 = std.num.min(x0 + 1, w - 1)
+    let y1 = std.num.min(y0 + 1, h - 1)
+    let fx = px - x0.to_f32()
+    let fy = py - y0.to_f32()
+    let a = land.heights[y0 * w + x0] * (1.0 - fx) + land.heights[y0 * w + x1] * fx
+    let b = land.heights[y1 * w + x0] * (1.0 - fx) + land.heights[y1 * w + x1] * fx
+    a * (1.0 - fy) + b * fy
+}
+
+/// Draws the relief over the whole frame under a sun in direction `sun`; `depth` receives its distance.
+pub fn Engine.draw_relief(mut engine: Engine, land: Relief, camera: Camera, sun: Vec3) needs { Native } fails { Failure } {
+    let p = ReliefParams {
+        color: engine.color, depth: engine.depth, day: land.day, height: land.height,
+        w: engine.width.to_i32(), h: engine.height.to_i32(), day_w: land.day_w.to_i32(), day_h: land.day_h.to_i32(),
+        height_w: land.grid_w.to_i32(), height_h: land.grid_h.to_i32(),
+        cam: camera.params(), size_x: land.size_x, size_z: land.size_z, sun: sun.array(),
+    }
+    engine.gpu.relief(engine.kernels.relief_paint, p, engine.width, engine.height)?
+}
+
+/// Ribbons of wind from the north-west, each a head with a fading tail. `seeds` are four uniform values per ribbon.
+pub fn Engine.wind_ribbons(mut engine: Engine, land: Relief, seeds: [f32], camera: Camera, t: f64, amount: f32) needs { Native } fails { Failure } {
+    let count = seeds.len() / 4
+    let list: Vec<Particle> = Vec.with_capacity<Particle>(count * 80)
+    let scale = engine.width.to_f32() / 1920.0
+    let time = t.to_f32()
+    let tone = rgb(215.0, 232.0, 255.0).scale(1.2)
+    for i in 0u64..count {
+        let r0 = seeds[4 * i]
+        let r1 = seeds[4 * i + 1]
+        let r2 = seeds[4 * i + 2]
+        let r3 = seeds[4 * i + 3]
+        let moved = r0 + time * (0.13 + 0.07 * r3)
+        let age = moved - std.f32.floor(moved)
+        let sx = -land.size_x * 0.55 + r1 * land.size_x * 0.8
+        let sz = -land.size_z * 0.62 + r2 * land.size_z * 0.45
+        let shown = amount * std.f32.sin(age * 3.14159265)
+        for j in 0u64..80u64 {
+            let k = j.to_f32() / 80.0
+            let a = age - k * 0.24
+            let x = sx + a * 8.5 + std.f32.sin(a * 8.0 + r3 * 20.0) * 0.35
+            let z = sz + a * 6.5 + std.f32.cos(a * 6.0 + r3 * 17.0) * 0.25 + std.f32.sin(a * 1.1 + r2 * 31.0) * 0.3
+            let y = 0.3 + r3 * 0.35 + std.f32.sin(a * 5.0 + r1 * 9.0) * 0.06
+            let at = camera.project(v3(x, y, z), engine.width, engine.height)
+            let radius = std.f32.clamp(camera.focal * 0.035 / std.f32.max(at.z, 0.5), 1.5 * scale, 9.0 * scale)
+            let alpha = shown * std.f32.sin((k * 0.9 + 0.1) * 3.14159265) * 0.04
+            list.push(Particle { x: at.x, y: at.y, z: at.z, radius, alpha, color: tone })
+        }
+    }
+    engine.splat(list.view_of(), false, 0.3)?
+}

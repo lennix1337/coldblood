@@ -1,0 +1,72 @@
+/// Very large JPEGs through the Windows Imaging Component: ffmpeg refuses pictures above about 16000 x 16000, and this
+/// decodes one at a fraction of its size, or only a rectangle of it, without holding the whole picture.
+namespace coldblood
+
+extern service Com {
+    fn co_initialize(reserved: u64, flags: u32) -> i32 = "CoInitializeEx"
+    fn co_create(@ptr clsid: [u8], outer: u64, context: u32, @ptr iid: [u8], mut out: u64) -> i32 = "CoCreateInstance"
+    fn read_word(mut to: u64, from: u64, bytes: u64) = "RtlMoveMemory"
+    @indirect fn create_decoder(fp: u64, this: u64, @ptr path: [u16], vendor: u64, access: u32, options: i32, mut out: u64) -> i32
+    @indirect fn get_frame(fp: u64, this: u64, index: u32, mut out: u64) -> i32
+    @indirect fn query(fp: u64, this: u64, @ptr iid: [u8], mut out: u64) -> i32
+    @indirect fn get_size(fp: u64, this: u64, mut width: u32, mut height: u32) -> i32
+    @indirect fn copy_scaled(fp: u64, this: u64, @ptr rect: [i32], width: u32, height: u32, format: u64, turn: i32, stride: u32, size: u32, @ptr mut buffer: [u8]) -> i32
+    @indirect fn release(fp: u64, this: u64) -> u32
+}
+
+/// The function at `index` of a COM object's table.
+priv fn method(object: u64, index: u64) -> u64 needs { Com } {
+    let table: u64 = 0
+    Com.read_word(mut table, object, 8u64)
+    let function: u64 = 0
+    Com.read_word(mut function, table + index * 8, 8u64)
+    function
+}
+
+priv fn checked(code: i32, what: str) fails { Failure } {
+    if code < 0 { fail Failure { what: what.clone(), code: code.to_i64() } }
+}
+
+/// Decodes a colour JPEG at 1/`reduce` of its size (1, 2, 4 or 8). `rect` is x, y, width, height in the reduced
+/// picture; all zeros takes all of it.
+pub fn large_jpeg(path: str, reduce: u32 = 1, rect: [u32; 4] = [0u32; 4]) -> Picture needs { Native } fails { Failure } {
+    // CLSID_WICImagingFactory1, IID_IWICImagingFactory and IID_IWICBitmapSourceTransform.
+    let clsid: [u8; 16] = [0x62u8, 0xf2u8, 0xcau8, 0xcau8, 0x70u8, 0x93u8, 0x15u8, 0x46u8, 0xa1u8, 0x3bu8, 0x9fu8, 0x55u8, 0x39u8, 0xdau8, 0x4cu8, 0x0au8]
+    let factory_id: [u8; 16] = [0xa9u8, 0xc8u8, 0x5eu8, 0xecu8, 0x95u8, 0xc3u8, 0x14u8, 0x43u8, 0x9cu8, 0x77u8, 0x54u8, 0xd7u8, 0xa9u8, 0x35u8, 0xffu8, 0x70u8]
+    let scaler_id: [u8; 16] = [0x1bu8, 0x81u8, 0x16u8, 0x3bu8, 0x43u8, 0x6au8, 0xc9u8, 0x4eu8, 0xb7u8, 0x13u8, 0x3du8, 0x5au8, 0x0cu8, 0x13u8, 0xb9u8, 0x40u8]
+    // A repeated call only reports that COM is already on.
+    let _ = Com.co_initialize(0u64, 0u32)
+    let factory: u64 = 0
+    checked(Com.co_create(clsid, 0u64, 1u32, factory_id, mut factory), "imaging component")?
+    let name = wide(path)
+    let decoder: u64 = 0
+    checked(Com.create_decoder(method(factory, 3u64), factory, name.view_of(), 0u64, 0x8000_0000u32, 0i32, mut decoder), "cannot open $path")?
+    let frame: u64 = 0
+    checked(Com.get_frame(method(decoder, 13u64), decoder, 0u32, mut frame), "cannot read $path")?
+    let full_w: u32 = 0
+    let full_h: u32 = 0
+    checked(Com.get_size(method(frame, 3u64), frame, mut full_w, mut full_h), "size of $path")?
+    let scaler: u64 = 0
+    checked(Com.query(method(frame, 0u64), frame, scaler_id, mut scaler), "reduced decoding of $path")?
+    let w = full_w / reduce
+    let h = full_h / reduce
+    let part: [i32; 4] = if rect[2] == 0u32 {
+        [0i32, 0i32, w.to_i32(), h.to_i32()]
+    } else {
+        [rect[0].to_i32(), rect[1].to_i32(), rect[2].to_i32(), rect[3].to_i32()]
+    }
+    let width = part[2].to_u64()
+    let height = part[3].to_u64()
+    let pixels: Vec<u8> = Vec.filled<u8>(width * height * 3, 0u8)
+    // The rectangle is in the reduced picture; a null format keeps the file's own, blue first.
+    checked(Com.copy_scaled(method(scaler, 3u64), scaler, part, w, h, 0u64, 0i32, (width * 3).to_u32(), (width * height * 3).to_u32(), mut pixels), "decoding $path")?
+    for object in [scaler, frame, decoder, factory] {
+        let _ = Com.release(method(object, 2u64), object)
+    }
+    for i in 0u64..(width * height) {
+        let blue = pixels[3 * i]
+        pixels[3 * i] = pixels[3 * i + 2]
+        pixels[3 * i + 2] = blue
+    }
+    Picture { width, height, channels: 3, pixels }
+}

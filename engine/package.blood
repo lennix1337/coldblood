@@ -2,5 +2,5 @@ Package {
     name: "coldblood"
     version: "0.1.0"
     deps: [Dep { name: "text.font", source: .Blood }]
-    ffi: Ffi { symbols: ["LoadLibraryExW", "GetProcAddress", "GetLastError", "SetDllDirectoryW", "GetCurrentProcess", "K32GetProcessMemoryInfo", "memset", "memmove", "@indirect"] }
+    ffi: Ffi { symbols: ["LoadLibraryExW", "GetProcAddress", "GetLastError", "SetDllDirectoryW", "GetCurrentProcess", "K32GetProcessMemoryInfo", "memset", "memmove", "CoInitializeEx", "CoCreateInstance", "RtlMoveMemory", "@indirect"], windows: Link { libs: ["ole32"] } }
 }

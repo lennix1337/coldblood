@@ -7,6 +7,7 @@ struct Particle {
 struct Splat {
     u64 image, depth, particles, cover, paint;
     int count, w, h, soft;
+    float bias;
 };
 
 extern "C" __global__ void splat_clear(const Splat* S) {
@@ -41,7 +42,7 @@ extern "C" __global__ void splat_add(const Splat* S) {
                               : clamp01(q.radius + 0.5f - dist) * q.alpha;
             if (!(a > 0.003f)) continue;
             u64 i = (u64)(int)py * w + (int)px;
-            if (!(q.z < depth[i])) continue;
+            if (!(q.z < depth[i] + S->bias)) continue;
             atomicAdd(&cover[i], a);
             atomicAdd(&paint[3 * i], q.r * a);
             atomicAdd(&paint[3 * i + 1], q.g * a);

@@ -11,7 +11,8 @@ pub struct Tools { pub ffmpeg: str = "ffmpeg", pub nvrtc: str = "nvrtc64_120_0.d
 priv struct Kernels {
     land: u64, splat_clear: u64, splat_add: u64, splat_over: u64,
     bloom_down: u64, blur_x: u64, blur_y: u64, bloom_up: u64, grade: u64, stamp: u64, plate: u64,
-    solid_trace: u64, solid_paint: u64, solid_bake: u64,
+    solid_trace: u64, solid_paint: u64, solid_bake: u64, paper_sheet: u64, paper_focus: u64,
+    planet_path: u64, planet_paint: u64, relief_paint: u64, fill: u64,
 }
 
 pub struct Engine {
@@ -39,7 +40,7 @@ pub struct Engine {
 
 pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
     let sources: Vec<str> = []
-    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu"] {
+    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu"] {
         sources.push(std.sys.Fs.read_text("${tools.kernels}/$name")?)
     }
     let gpu = Gpu.open(tools.nvrtc, sources.view_of())?
@@ -58,6 +59,12 @@ pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.s
         solid_trace: gpu.kernel("solid_trace")?,
         solid_paint: gpu.kernel("solid_paint")?,
         solid_bake: gpu.kernel("solid_bake")?,
+        paper_sheet: gpu.kernel("paper_sheet")?,
+        paper_focus: gpu.kernel("paper_focus")?,
+        planet_path: gpu.kernel("planet_path")?,
+        planet_paint: gpu.kernel("planet_paint")?,
+        relief_paint: gpu.kernel("relief_paint")?,
+        fill: gpu.kernel("fill")?,
     }
     let n = format.width * format.height
     // The widest low-resolution bloom buffer: a seventh of the frame on each side.

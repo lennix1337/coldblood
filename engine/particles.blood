@@ -7,8 +7,8 @@ pub struct Particle { pub x: f32, pub y: f32, pub z: f32, pub radius: f32, pub a
 
 pub const MAX_PARTICLES: u64 = 40000
 
-/// Composites the particles over the frame, hidden where the landscape is nearer.
-pub fn Engine.splat(mut engine: Engine, particles: [Particle], soft: bool = false) needs { Native } fails { Failure } {
+/// Composites the particles over the frame, hidden where the scene is nearer by more than `bias`.
+pub fn Engine.splat(mut engine: Engine, particles: [Particle], soft: bool = false, bias: f32 = 0.0) needs { Native } fails { Failure } {
     let count = std.num.min(particles.len(), MAX_PARTICLES)
     if count == 0 { return }
     engine.scratch.clear()
@@ -28,7 +28,7 @@ pub fn Engine.splat(mut engine: Engine, particles: [Particle], soft: bool = fals
     engine.gpu.upload(engine.particles, engine.scratch.view_of())?
     let p = Splat {
         image: engine.color, depth: engine.depth, particles: engine.particles, cover: engine.cover, paint: engine.paint,
-        count: count.to_i32(), w: engine.width.to_i32(), h: engine.height.to_i32(), soft: if soft { 1i32 } else { 0i32 },
+        count: count.to_i32(), w: engine.width.to_i32(), h: engine.height.to_i32(), soft: if soft { 1i32 } else { 0i32 }, bias,
     }
     let pixels = engine.width * engine.height
     engine.gpu.splat(engine.kernels.splat_clear, Splat { ..p }, pixels, 128u64)?

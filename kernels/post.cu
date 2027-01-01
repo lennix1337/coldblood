@@ -3,10 +3,10 @@
 struct Bloom {
     u64 image, small_a, small_b, out;
     int w, h, sw, sh, first;
-    float exposure, amount, pad;
+    float exposure, threshold, pad;
 };
 
-// Mean of the clipped highlights over each low-resolution cell.
+// Mean over each low-resolution cell of what lies above `threshold`: 0.9 keeps the highlights, 0 the whole image.
 extern "C" __global__ void bloom_down(const Bloom* B) {
     int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= B->sw || y >= B->sh) return;
@@ -17,7 +17,7 @@ extern "C" __global__ void bloom_down(const Bloom* B) {
     for (int j = y0; j < y1; j++)
         for (int i = x0; i < x1; i++) {
             v3 c = read3(image, (u64)j * B->w + i) * B->exposure;
-            sum = sum + mk(fmaxf(c.x - 0.9f, 0.0f), fmaxf(c.y - 0.9f, 0.0f), fmaxf(c.z - 0.9f, 0.0f));
+            sum = sum + mk(fmaxf(c.x - B->threshold, 0.0f), fmaxf(c.y - B->threshold, 0.0f), fmaxf(c.z - B->threshold, 0.0f));
         }
     write3((float*)B->small_a, (u64)y * B->sw + x, sum * (1.0f / ((x1 - x0) * (y1 - y0))));
 }
@@ -159,4 +159,19 @@ extern "C" __global__ void plate(const Plate* P) {
     float shade = 1.0f - P->strength * expf(-(dx * dx * dx * dx * 0.7f + dy * dy * dy * dy * 0.7f));
     unsigned char* p = (unsigned char*)P->frame + 3 * ((u64)y * P->w + x);
     for (int k = 0; k < 3; k++) p[k] = (unsigned char)((float)p[k] * shade);
+}
+
+struct Fill {
+    u64 frame;
+    int w, h, x, y, fw, fh;
+    float alpha, color[3];
+};
+
+// A flat rectangle over the finished frame.
+extern "C" __global__ void fill(const Fill* F) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x, j = blockIdx.y * blockDim.y + threadIdx.y;
+    int x = F->x + i, y = F->y + j;
+    if (i >= F->fw || j >= F->fh || x < 0 || y < 0 || x >= F->w || y >= F->h) return;
+    unsigned char* p = (unsigned char*)F->frame + 3ull * ((u64)y * F->w + x);
+    for (int k = 0; k < 3; k++) p[k] = (unsigned char)clampf(p[k] * (1.0f - F->alpha) + F->color[k] * F->alpha, 0.0f, 255.0f);
 }

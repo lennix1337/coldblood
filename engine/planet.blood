@@ -1,0 +1,143 @@
+/// Planet module: a globe seen from space, with night lights, relief, clouds, lines drawn along parallels, a glowing
+/// current, a lit graticule and stars. `relief.blood` raises a piece of the same data into real relief.
+namespace coldblood
+
+priv const STREAM_W: u64 = 4096
+priv const STREAM_H: u64 = 2048
+
+/// The planet's pictures on the card, all equirectangular (180 west on the left, north at the top).
+@derive(Copy)
+pub struct Planet {
+    priv day: u64, priv day_w: u64, priv day_h: u64,
+    priv night: u64, priv night_w: u64, priv night_h: u64,
+    priv relief: u64, priv relief_w: u64, priv relief_h: u64,
+    priv stream: u64,
+    /// Length of the current in degrees of map.
+    pub stream_length: f32,
+}
+
+/// A line that draws itself along a parallel, from longitude `from` eastwards over `sweep` degrees. `color` is 8-bit sRGB.
+@derive(Copy)
+pub struct Lane { pub lat: f64, pub from: f64, pub sweep: f64, pub color: Vec3, pub reverse: bool = true }
+
+/// What one frame of the planet shows. Angles are degrees; amounts of 0 turn a layer off.
+@derive(Copy)
+pub struct PlanetView {
+    pub sun_lon: f64 = -30.0,
+    pub sun_lat: f64 = 10.0,
+    pub clouds: f32 = 0.45,
+    pub night: f32 = 1.0,
+    /// The current given to `planet`, shown up to `stream_reach` of its length.
+    pub stream: f32 = 0.0,
+    pub stream_reach: f32 = 1.0,
+    /// A graticule every 15 degrees that lights up outwards from the home point.
+    pub grid: f32 = 0.0,
+    pub grid_reach: f32 = 1.0,
+    pub home_lon: f64 = 0.0,
+    pub home_lat: f64 = 0.0,
+    pub dim: f32 = 1.0,
+}
+
+/// The point at `lon`, `lat` degrees, `radius` planet radii from the centre.
+pub fn planet_point(lon: f64, lat: f64, radius: f64 = 1.0) -> Vec3 {
+    let a = lon * 3.141592653589793 / 180.0
+    let b = lat * 3.141592653589793 / 180.0
+    v3((std.f64.cos(b) * std.f64.sin(a) * radius).to_f32(), (std.f64.sin(b) * radius).to_f32(), (std.f64.cos(b) * std.f64.cos(a) * radius).to_f32())
+}
+
+/// A camera looking at `lon`, `lat` from `height` planet radii; `tilt` degrees of arc pull the eye south.
+pub fn planet_camera(lon: f64, lat: f64, height: f64, tilt: f64, fov: f64, width: u64) -> Camera {
+    let south = std.f64.max(std.f64.min(lat - tilt, 89.0), -89.0)
+    Camera.look(planet_point(lon, south, 1.0 + height), planet_point(lon, lat), fov, width)
+}
+
+/// Takes the day, night and relief pictures and the path of the current as longitude, latitude pairs.
+pub fn Engine.planet(mut engine: Engine, day: Picture, night: Picture, relief: Picture, path: [f32]) -> Planet needs { Native } fails { Failure } {
+    let total: f32 = 0.0
+    let count = path.len() / 2
+    for i in 0u64..(count - 1) {
+        let k = std.f64.cos((path[2 * i + 1] + path[2 * i + 3]).to_f64() / 2.0 * 3.141592653589793 / 180.0).to_f32()
+        let dx = (path[2 * i + 2] - path[2 * i]) * k
+        let dy = path[2 * i + 3] - path[2 * i + 1]
+        total = total + std.f32.sqrt(dx * dx + dy * dy)
+    }
+    let points = engine.gpu.alloc(path.len() * 4)?
+    engine.gpu.upload(points, path)?
+    let stream = engine.gpu.alloc(STREAM_W * STREAM_H * 8)?
+    let p = PathParams { points, out: stream, count: count.to_i32(), w: STREAM_W.to_i32(), h: STREAM_H.to_i32() }
+    engine.gpu.path(engine.kernels.planet_path, p, STREAM_W, STREAM_H)?
+    let day_buffer = engine.upload_picture(day)?
+    let night_buffer = engine.upload_picture(night)?
+    let relief_buffer = engine.upload_picture(relief)?
+    Planet {
+        day: day_buffer, day_w: day.width, day_h: day.height, night: night_buffer, night_w: night.width, night_h: night.height,
+        relief: relief_buffer, relief_w: relief.width, relief_h: relief.height, stream, stream_length: total,
+    }
+}
+
+priv fn lane_params(lanes: [Lane], at: u64) -> [f32; 7] {
+    if at >= lanes.len() { return [0.0; 7] }
+    let l = lanes[at]
+    [l.lat.to_f32(), l.from.to_f32(), l.sweep.to_f32(), if l.reverse { 1.0 } else { 0.0 }, l.color.x, l.color.y, l.color.z]
+}
+
+/// Draws the globe over the whole frame; `depth` receives its distance. Up to two lanes. `stars` are four uniform
+/// values per star (none for an empty sky).
+pub fn Engine.globe(mut engine: Engine, planet: Planet, camera: Camera, t: f64, view: PlanetView, lanes: [Lane], stars: [f32]) needs { Native } fails { Failure } {
+    let sun = planet_point(view.sun_lon, view.sun_lat)
+    let home = planet_point(view.home_lon, view.home_lat)
+    let p = PlanetParams {
+        color: engine.color, depth: engine.depth, lattice: engine.lattice,
+        day: planet.day, night: planet.night, relief: planet.relief, stream: planet.stream,
+        w: engine.width.to_i32(), h: engine.height.to_i32(),
+        day_w: planet.day_w.to_i32(), day_h: planet.day_h.to_i32(), night_w: planet.night_w.to_i32(), night_h: planet.night_h.to_i32(),
+        relief_w: planet.relief_w.to_i32(), relief_h: planet.relief_h.to_i32(), stream_w: STREAM_W.to_i32(), stream_h: STREAM_H.to_i32(),
+        lanes: std.num.min(lanes.len(), 2u64).to_i32(),
+        cam: camera.params(), t: t.to_f32(), sun: sun.array(), clouds: view.clouds, night_amount: view.night,
+        stream_amount: view.stream, stream_front: view.stream_reach * planet.stream_length,
+        grid: view.grid, grid_front: view.grid_reach * 190.0, home: home.array(), dim: view.dim,
+        lane0: lane_params(lanes, 0), lane1: lane_params(lanes, 1),
+    }
+    engine.gpu.planet(engine.kernels.planet_paint, p, engine.width, engine.height)?
+
+    let count = stars.len() / 4
+    if count == 0 { return }
+    let scale = engine.width.to_f32() / 1920.0
+    let tone = rgb(200.0, 215.0, 255.0).scale(0.8)
+    let list: Vec<Particle> = Vec.with_capacity<Particle>(count)
+    for i in 0u64..count {
+        let s3 = stars[4 * i + 3]
+        let dir = v3(stars[4 * i] * 2.0 - 1.0, stars[4 * i + 1] * 2.0 - 1.0, stars[4 * i + 2] * 2.0 - 1.0).unit()
+        let at = camera.project(camera.eye.add(dir.scale(100.0)), engine.width, engine.height)
+        let big = s3 * s3 * s3 * s3
+        let alpha: f32 = if at.z > 0.0 { s3 * s3 * s3 } else { 0.0 }
+        list.push(Particle { x: at.x, y: at.y, z: at.z, radius: (0.5 + big * big * 1.4) * scale, alpha, color: tone })
+    }
+    engine.splat(list.view_of())?
+}
+
+/// A dot with a ring that grows and fades, at a world point. `core` and `ring` are radii in pixels of a 1920 wide frame.
+@derive(Copy)
+pub struct Beacon { pub core: f32, pub ring: f32, pub grow: f32, pub faint: f32 }
+
+/// Draws a beacon; the scene hides it where it is nearer than the point by more than `bias`.
+pub fn Engine.beacon(mut engine: Engine, camera: Camera, at: Vec3, t: f64, shape: Beacon, strength: f32, bias: f32) needs { Native } fails { Failure } {
+    let seen = camera.project(at, engine.width, engine.height)
+    let scale = engine.width.to_f32() / 1920.0
+    let pulse = (t * 0.9 - std.f64.floor(t * 0.9)).to_f32()
+    let tone = rgb(255.0, 214.0, 150.0).scale(3.0)
+    let dot: [Particle; 1] = [Particle { x: seen.x, y: seen.y, z: seen.z, radius: shape.core * scale, alpha: strength, color: tone }]
+    engine.splat(dot, false, bias)?
+    let ring: [Particle; 1] = [Particle {
+        x: seen.x, y: seen.y, z: seen.z, radius: (shape.ring + pulse * shape.grow) * scale,
+        alpha: (1.0 - pulse) * shape.faint * strength, color: tone,
+    }]
+    engine.splat(ring, false, bias)?
+}
+
+/// A beacon at a place on the globe, only when the place faces the camera.
+pub fn Engine.planet_beacon(mut engine: Engine, planet: Planet, camera: Camera, lon: f64, lat: f64, t: f64, strength: f32) needs { Native } fails { Failure } {
+    let at = planet_point(lon, lat, 1.002)
+    if at.dot(camera.eye.sub(at).unit()) <= 0.0 { return }
+    engine.beacon(camera, at, t, Beacon { core: 5.5, ring: 9.0, grow: 30.0, faint: 0.22 }, strength, 1.0)?
+}

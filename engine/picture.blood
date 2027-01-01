@@ -1,0 +1,147 @@
+/// Picture files in: ffmpeg decodes whatever it can read into 8-bit RGB or grey pixels.
+namespace coldblood
+
+/// Pixels in host memory, `channels` bytes each (3 for RGB, 1 for grey), top row first.
+pub struct Picture { pub width: u64, pub height: u64, pub channels: u64, pub pixels: Vec<u8> }
+
+/// The size in a PPM or PGM header and where the pixel bytes start.
+priv fn pnm_header(bytes: [u8]) -> (u64, u64, u64) fails { Failure } {
+    let numbers: Vec<u64> = []
+    let at = 2u64
+    while at < bytes.len() && numbers.len() < 3 {
+        while at < bytes.len() && (bytes[at] < 48u8 || bytes[at] > 57u8) { at += 1 }
+        let value = 0u64
+        while at < bytes.len() && bytes[at] >= 48u8 && bytes[at] <= 57u8 {
+            value = value * 10 + (bytes[at] - 48u8).to_u64()
+            at += 1
+        }
+        numbers.push(value)
+    }
+    if numbers.len() < 3 { fail Failure { what: "ffmpeg gave no picture" } }
+    // One whitespace byte separates the header from the pixels.
+    (numbers[0], numbers[1], at + 1)
+}
+
+/// Decodes `path`, then applies the ffmpeg filter `then` (a `crop=` or `scale=`, empty for none).
+pub fn Engine.picture(engine: Engine, path: str, then: str = "", gray: bool = false) -> Picture
+    needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let format = if gray { "gray" } else { "rgb24" }
+    let filter = "scale=flags=bilinear+accurate_rnd+full_chroma_int,format=$format"
+    let chain = if then.len > 0 { "$filter,$then" } else { filter }
+    let cmd = std.sys.command(engine.ffmpeg.clone())
+    for a in ["-v", "error", "-i", path.clone(), "-vf", chain, "-frames:v", "1",
+        "-f", "image2pipe", "-c:v", if gray { "pgm" } else { "ppm" }, "-pix_fmt", format, "-"] {
+        cmd.args.push(a.clone())
+    }
+    // Room for a 16384 x 16384 RGB picture.
+    let done = std.sys.run_bytes(cmd, 805_306_432u64)?
+    if done.status != (std.sys.Exit.Code { code: 0u8 }) || done.truncated { fail Failure { what: "cannot read picture $path" } }
+    let (width, height, start) = pnm_header(done.stdout.view_of())?
+    let channels: u64 = if gray { 1 } else { 3 }
+    let bytes = width * height * channels
+    if done.stdout.len() < start + bytes { fail Failure { what: "short picture $path" } }
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(bytes)
+    pixels.push_bytes(done.stdout[start..(start + bytes)])
+    Picture { width, height, channels, pixels }
+}
+
+/// Copies `tile` into `canvas` with its top-left corner at x, y. Both have the same channels and the tile fits.
+pub fn Picture.paste(mut canvas: Picture, tile: Picture, x: u64, y: u64) {
+    let row = tile.width * tile.channels
+    for j in 0u64..tile.height {
+        let to = ((y + j) * canvas.width + x) * canvas.channels
+        for i in 0u64..row {
+            canvas.pixels[to + i] = tile.pixels[j * row + i]
+        }
+    }
+}
+
+/// Puts a picture on the card.
+pub fn Engine.upload_picture(mut engine: Engine, picture: Picture) -> u64 needs { Native } fails { Failure } {
+    let buffer = engine.gpu.alloc(picture.pixels.len())?
+    engine.gpu.upload_bytes(buffer, picture.pixels.view_of())?
+    buffer
+}
+
+/// Weights of a Lanczos-3 resize from `from` to `to` samples: for each output, the first input and one weight per tap.
+priv fn lanczos(from: u64, to: u64) -> (Vec<u64>, Vec<f32>, u64) {
+    let scale = from.to_f64() / to.to_f64()
+    let wide = std.f64.max(scale, 1.0)
+    let support = 3.0 * wide
+    let taps = std.f64.ceil(support).to_u64() * 2 + 1
+    let starts: Vec<u64> = Vec.with_capacity<u64>(to)
+    let weights: Vec<f32> = Vec.with_capacity<f32>(to * taps)
+    for i in 0u64..to {
+        let center = (i.to_f64() + 0.5) * scale
+        let first = std.f64.max(std.f64.floor(center - support + 0.5), 0.0).to_u64()
+        let after = std.num.min(std.f64.floor(center + support + 0.5).to_u64(), from)
+        let raw: Vec<f64> = []
+        let sum = 0.0
+        for k in 0u64..taps {
+            let x = ((first + k).to_f64() - center + 0.5) / wide
+            let w = if first + k >= after || std.f64.abs(x) >= 3.0 {
+                0.0
+            } else if x == 0.0 {
+                1.0
+            } else {
+                let a = x * 3.141592653589793
+                std.f64.sin(a) / a * (std.f64.sin(a / 3.0) / (a / 3.0))
+            }
+            raw.push(w)
+            sum = sum + w
+        }
+        starts.push(first)
+        for w in raw { weights.push((w / sum).to_f32()) }
+    }
+    (starts, weights, taps)
+}
+
+priv fn byte_of(v: f32) -> u8 { std.f32.clamp(v + 0.5, 0.0, 255.0).to_u8() }
+
+/// The picture resized as PIL's Lanczos does it: across first, then down, rounding to bytes in between.
+pub fn Picture.resized(picture: Picture, width: u64, height: u64) -> Picture {
+    let n = picture.channels
+    let (starts, weights, taps) = lanczos(picture.width, width)
+    let across: Vec<u8> = Vec.with_capacity<u8>(width * picture.height * n)
+    for y in 0u64..picture.height {
+        let row = y * picture.width * n
+        for x in 0u64..width {
+            let first = starts[x]
+            for c in 0u64..n {
+                let sum: f32 = 0.0
+                for k in 0u64..taps {
+                    let w = weights[x * taps + k]
+                    if w != 0.0 { sum = sum + w * picture.pixels[row + (first + k) * n + c].to_f32() }
+                }
+                across.push(byte_of(sum))
+            }
+        }
+    }
+    let (firsts, down, tall) = lanczos(picture.height, height)
+    let line = width * n
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(width * height * n)
+    let sums: Vec<f32> = Vec.filled<f32>(line, 0.0)
+    for y in 0u64..height {
+        for i in 0u64..line { sums[i] = 0.0 }
+        for k in 0u64..tall {
+            let w = down[y * tall + k]
+            if w == 0.0 { continue }
+            let row = (firsts[y] + k) * line
+            for i in 0u64..line { sums[i] = sums[i] + w * across[row + i].to_f32() }
+        }
+        for i in 0u64..line { pixels.push(byte_of(sums[i])) }
+    }
+    Picture { width, height, channels: n, pixels }
+}
+
+/// One grey channel from an RGB picture, weighted as ITU-R 601 and rounded as PIL does.
+pub fn Picture.grey(picture: Picture) -> Picture {
+    let count = picture.width * picture.height
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(count)
+    for i in 0u64..count {
+        let sum = picture.pixels[3 * i].to_u32() * 19595u32 + picture.pixels[3 * i + 1].to_u32() * 38470u32
+            + picture.pixels[3 * i + 2].to_u32() * 7471u32
+        pixels.push(((sum + 32768u32) >> 16u32).to_u8())
+    }
+    Picture { width: picture.width, height: picture.height, channels: 1, pixels }
+}

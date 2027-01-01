@@ -29,6 +29,11 @@ extern service Cuda {
     @indirect fn to_device_grade(fp: u64, to: u64, from: GradeParams, bytes: u64) -> i32
     @indirect fn to_device_stamp(fp: u64, to: u64, from: StampParams, bytes: u64) -> i32
     @indirect fn to_device_plate(fp: u64, to: u64, from: PlateParams, bytes: u64) -> i32
+    @indirect fn to_device_planet(fp: u64, to: u64, from: PlanetParams, bytes: u64) -> i32
+    @indirect fn to_device_path(fp: u64, to: u64, from: PathParams, bytes: u64) -> i32
+    @indirect fn to_device_relief(fp: u64, to: u64, from: ReliefParams, bytes: u64) -> i32
+    @indirect fn to_device_fill(fp: u64, to: u64, from: FillParams, bytes: u64) -> i32
+    @indirect fn to_device_paper(fp: u64, to: u64, from: PaperParams, bytes: u64) -> i32
     @indirect fn to_host(fp: u64, @ptr to: [u8], from: u64, bytes: u64) -> i32
     @indirect fn module_load(fp: u64, mut module: u64, @ptr image: [u8]) -> i32
     @indirect fn module_function(fp: u64, mut function: u64, module: u64, @ptr name: [u8]) -> i32
@@ -46,7 +51,7 @@ extern service Rtc {
     @indirect fn ptx_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
 }
 
-pub bundle Native = { Windows, Cuda, Rtc }
+pub bundle Native = { Windows, Cuda, Rtc, Com }
 
 /// Anything that stops a render: what was being done and, for a device call, its status code.
 pub struct Failure { pub what: str, pub code: i64 = 0 }
@@ -58,7 +63,7 @@ priv fn check(code: i32, what: str) fails { Failure } {
 }
 
 /// NUL-terminated UTF-16 of a path.
-priv fn wide(text: str) -> Vec<u16> {
+fn wide(text: str) -> Vec<u16> {
     let out: Vec<u16> = []
     for c in text.chars() {
         let code: u32 = c
@@ -300,6 +305,31 @@ pub fn Gpu.stamp(gpu: Gpu, function: u64, p: StampParams, width: u64, height: u6
 
 pub fn Gpu.plate(gpu: Gpu, function: u64, p: PlateParams, width: u64, height: u64) needs { Native } fails { Failure } {
     check(Cuda.to_device_plate(gpu.table.to_device, gpu.params, p, std.mem.size_of<PlateParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.paper(gpu: Gpu, function: u64, p: PaperParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_paper(gpu.table.to_device, gpu.params, p, std.mem.size_of<PaperParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.planet(gpu: Gpu, function: u64, p: PlanetParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_planet(gpu.table.to_device, gpu.params, p, std.mem.size_of<PlanetParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.path(gpu: Gpu, function: u64, p: PathParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_path(gpu.table.to_device, gpu.params, p, std.mem.size_of<PathParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.relief(gpu: Gpu, function: u64, p: ReliefParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_relief(gpu.table.to_device, gpu.params, p, std.mem.size_of<ReliefParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.fill(gpu: Gpu, function: u64, p: FillParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_fill(gpu.table.to_device, gpu.params, p, std.mem.size_of<FillParams>()), "params")?
     gpu.run(function, width, height, 16u64, 8u64)?
 }
 

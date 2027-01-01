@@ -1,0 +1,65 @@
+/// Paper module: a picture file lying on a table as a sheet, filmed by a camera under a flickering lamp.
+namespace coldblood
+
+/// A picture held on the card as 8-bit RGB. The sheet is one world unit wide, `aspect` high and lies in z = 0.
+@derive(Copy)
+pub struct Sheet { pub width: u64, pub height: u64, pub aspect: f32, priv buffer: u64 }
+
+/// The lamp over a sheet (position in sheet coordinates: u right, v down), its strength and what the cold did to the lens.
+@derive(Copy)
+pub struct PaperLight { pub lamp_u: f64 = 0.2, pub lamp_v: f64 = 0.7, pub candle: f64 = 1.0, pub warmth: f32 = 1.0, pub frost: f32 = 0.0 }
+
+/// Reads a picture once and keeps it on the card, at most 8192 pixels wide.
+pub fn Engine.sheet(mut engine: Engine, path: str) -> Sheet needs { Native, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let picture = engine.picture(path, "scale='min(8192,iw)':-1:flags=lanczos")?
+    let buffer = engine.upload_picture(picture)?
+    Sheet { width: picture.width, height: picture.height, aspect: picture.height.to_f32() / picture.width.to_f32(), buffer }
+}
+
+/// World point of a position on the sheet: u right, v down, both in [0, 1].
+pub fn Sheet.at(sheet: Sheet, u: f64, v: f64, height: f64 = 0.0) -> Vec3 {
+    v3((u - 0.5).to_f32(), ((v - 0.5) * -sheet.aspect.to_f64()).to_f32(), height.to_f32())
+}
+
+/// A camera `distance` units above the point (u, v), leaning back by `lean` and aside by `turn`.
+pub fn Sheet.camera(sheet: Sheet, u: f64, v: f64, distance: f64, lean: f64, turn: f64, roll: f64, width: u64, fov: f64 = 36.0) -> Camera {
+    let aim = sheet.at(u, v)
+    let eye = v3(aim.x + (turn * distance).to_f32(), aim.y - (lean * distance).to_f32(), distance.to_f32())
+    Camera.look(eye, aim, fov, width, roll)
+}
+
+/// Draws the sheet, its depth of field and the dust in the lamp light over the whole frame. `motes` are four
+/// uniform values per grain of dust.
+pub fn Engine.paper(mut engine: Engine, sheet: Sheet, motes: [f32], camera: Camera, t: f64, light: PaperLight) needs { Native } fails { Failure } {
+    let flicker = 1.0 + 0.07 * std.f64.sin(t * 11.3) * std.f64.sin(t * 4.1) + 0.05 * std.f64.sin(t * 23.0 + 1.0)
+    let lamp = sheet.at(light.lamp_u + 0.004 * std.f64.sin(t * 7.0), light.lamp_v)
+    let p = PaperParams {
+        color: engine.color, depth: engine.depth, sheet: sheet.buffer, lattice: engine.lattice, blurred: engine.bloom,
+        w: engine.width.to_i32(), h: engine.height.to_i32(), tw: sheet.width.to_i32(), th: sheet.height.to_i32(),
+        cam: camera.params(), aspect: sheet.aspect, lamp_x: lamp.x, lamp_y: lamp.y,
+        light: (2.0 * light.candle * flicker).to_f32(), warmth: light.warmth, frost: light.frost,
+        focus: -camera.eye.z / camera.forward.z,
+    }
+    engine.gpu.paper(engine.kernels.paper_sheet, PaperParams { ..p }, engine.width, engine.height)?
+    engine.blur(12.0 * engine.width.to_f32() / 1920.0)?
+    engine.gpu.paper(engine.kernels.paper_focus, p, engine.width, engine.height)?
+
+    let time = t.to_f32()
+    let count = motes.len() / 4
+    let list: Vec<Particle> = Vec.with_capacity<Particle>(count)
+    let tone = rgb(255.0, 214.0, 160.0).scale(0.9)
+    for i in 0u64..count {
+        let m0 = motes[4 * i]
+        let m1 = motes[4 * i + 1]
+        let m2 = motes[4 * i + 2]
+        let m3 = motes[4 * i + 3]
+        let pos = v3((m0 - 0.5) * 1.2 + std.f32.sin(time * 0.21 + m3 * 9.0) * 0.03,
+            (m1 - 0.5) * 0.9 + time * 0.006 * (m3 - 0.3), 0.04 + m2 * camera.eye.z * 0.8)
+        let at = camera.project(pos, engine.width, engine.height)
+        let radius = std.f32.clamp(camera.focal * 0.0011 / std.f32.max(at.z, 0.02), 0.5, 7.0)
+        let away = (pos.x - lamp.x) * (pos.x - lamp.x) + (pos.y - lamp.y) * (pos.y - lamp.y)
+        let lit = 1.0 / (1.0 + away / 0.05)
+        list.push(Particle { x: at.x, y: at.y, z: at.z, radius, alpha: 0.5 * lit / (1.0 + radius * 0.3), color: tone })
+    }
+    engine.splat(list.view_of())?
+}
