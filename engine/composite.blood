@@ -1,0 +1,241 @@
+/// A display-referred, linear Rec.709 canvas. The canvas stays on the card until export.
+namespace coldblood
+
+@derive(Copy)
+pub enum Blend { Normal, Add, Screen, Multiply, Overlay, SoftLight }
+@derive(Copy)
+pub enum Shape { None, Rectangle, Ellipse }
+@derive(Copy)
+pub enum Transition { Dissolve, Dip, Wipe, Push, Whip }
+
+@derive(Copy)
+pub struct Transform {
+    /// Position in output pixels relative to the centre. Rotation is clockwise, in degrees.
+    pub x: f32 = 0.0, pub y: f32 = 0.0,
+    pub sx: f32 = 1.0, pub sy: f32 = 1.0, pub rotation: f32 = 0.0,
+    pub ax: f32 = 0.5, pub ay: f32 = 0.5, pub opacity: f32 = 1.0,
+    /// Inset each side by this fraction of the source. Anchor is relative to the cropped rectangle.
+    pub left: f32 = 0.0, pub top: f32 = 0.0, pub right: f32 = 0.0, pub bottom: f32 = 0.0,
+    /// 0 = native pixels, 1 = fit, 2 = fill. Intermediate values interpolate the scale.
+    pub fit: f32 = 0.0,
+}
+
+/// Interpolate all transform properties. Pass `smooth(t)` or `smoother(t)` for easing.
+pub fn Transform.between(a: Transform, b: Transform, mix: f32) -> Transform {
+    Transform {
+        x: mix32(a.x, b.x, mix), y: mix32(a.y, b.y, mix),
+        sx: mix32(a.sx, b.sx, mix), sy: mix32(a.sy, b.sy, mix), rotation: mix32(a.rotation, b.rotation, mix),
+        ax: mix32(a.ax, b.ax, mix), ay: mix32(a.ay, b.ay, mix), opacity: mix32(a.opacity, b.opacity, mix),
+        left: mix32(a.left, b.left, mix), top: mix32(a.top, b.top, mix),
+        right: mix32(a.right, b.right, mix), bottom: mix32(a.bottom, b.bottom, mix), fit: mix32(a.fit, b.fit, mix),
+    }
+}
+
+priv fn mix32(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@derive(Copy)
+pub struct ColourGrade {
+    pub lift: Vec3 = Vec3 {}, pub gamma: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    pub gain: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    /// Exposure in stops. Positive temperature warms the shot. One is neutral saturation.
+    pub exposure: f32 = 0.0, pub temperature: f32 = 0.0, pub saturation: f32 = 1.0,
+    pub lut: Cube = Cube {},
+}
+
+@derive(Copy)
+pub struct Layer {
+    pub pose: Transform = Transform {}, pub blend: Blend = .Normal, pub look: ColourGrade = ColourGrade {},
+    pub shape: Shape = .None, pub feather: f32 = 0.0,
+    /// An optional canvas-sized matte. A separate draw records its alpha or luma.
+    pub matte: Matte = Matte {},
+    /// Positive distance in the rendered camera's view space; zero disables depth testing.
+    pub view_depth: f32 = 0.0,
+    /// Key colour in display RGB (0–1); tolerance zero disables the key.
+    pub key: Vec3 = Vec3 { y: 1.0 }, pub tolerance: f32 = 0.0,
+    pub softness: f32 = 0.12, pub spill: f32 = 1.0,
+}
+
+@derive(Copy)
+pub struct LayerSource {
+    pub width: u64 = 0, pub height: u64 = 0,
+    priv address: u64 = 0, priv kind: i32 = 0, priv encoding: i32 = 0, priv gamut: i32 = 0, priv tint: Vec3 = Vec3 {},
+}
+
+/// A flat colour with dimensions and a transform, like any other source. Colour is linear.
+pub fn LayerSource.colour(width: u64, height: u64, tint: Vec3) -> LayerSource { LayerSource { width, height, tint } }
+
+/// The existing TrueType rasterisation serves as the layer's alpha channel.
+pub fn LayerSource.text(mark: Mark, tint: Vec3) -> LayerSource {
+    LayerSource { width: mark.width, height: mark.height, address: mark.buffer, kind: 3i32, tint }
+}
+
+/// Uploads an RGB/RGBA picture. Unlike the older picture API, this source has an explicit lifetime.
+pub fn Engine.layer_picture(mut engine: Engine, pict: Picture) -> LayerSource needs { Native } fails { Failure } {
+    if pict.channels != 3 && pict.channels != 4 { fail Failure { what: "expected an RGB or RGBA layer picture" } }
+    let bytes = pict.width * pict.height * pict.channels
+    if bytes == 0 || pict.pixels.len() != bytes { fail Failure { what: "invalid layer picture size" } }
+    let address = engine.gpu.alloc(bytes)?
+    engine.gpu.upload_bytes(address, pict.pixels.view_of()) catch { e => { engine.gpu.free(address, bytes)?; fail e } }
+    LayerSource { width: pict.width, height: pict.height, address, kind: if pict.channels == 4 { 2i32 } else { 5i32 } }
+}
+
+pub fn Engine.free_layer_picture(mut engine: Engine, src: LayerSource) needs { Native } fails { Failure } {
+    if src.kind != 2 && src.kind != 5 { fail Failure { what: "source is not an owned layer picture" } }
+    engine.gpu.free(src.address, src.width * src.height * (if src.kind == 2 { 4u64 } else { 3u64 }))?
+}
+
+/// A snapshot of the rendered canvas: use it as a layer or as the outgoing transition shot.
+@derive(Copy)
+pub struct Canvas { priv source: LayerSource = LayerSource {} }
+pub fn Canvas.layer(canvas: Canvas) -> LayerSource { canvas.source }
+
+pub fn Engine.canvas(mut engine: Engine) -> Canvas needs { Native } fails { Failure } {
+    Canvas { source: LayerSource { width: engine.width, height: engine.height, address: engine.gpu.alloc(engine.width * engine.height * 12)?, kind: 4i32 } }
+}
+
+pub fn Engine.free_canvas(mut engine: Engine, canvas: Canvas) needs { Native } fails { Failure } {
+    engine.gpu.free(canvas.source.address, canvas.source.width * canvas.source.height * 12)?
+}
+
+pub fn Engine.capture(mut engine: Engine, canvas: Canvas) needs { Native } fails { Failure } {
+    engine.composite_run(CompParams { mode: 1i32, src: engine.color, dst: canvas.source.address })?
+}
+
+@derive(Copy)
+pub struct Matte { priv address: u64 = 0 }
+
+pub fn Engine.matte(mut engine: Engine) -> Matte needs { Native } fails { Failure } {
+    Matte { address: engine.gpu.alloc(engine.width * engine.height * 4)? }
+}
+
+pub fn Engine.free_matte(mut engine: Engine, matte: Matte) needs { Native } fails { Failure } {
+    engine.gpu.free(matte.address, engine.width * engine.height * 4)?
+}
+
+pub fn Engine.clear_canvas(mut engine: Engine, colour: Vec3) needs { Native } fails { Failure } {
+    engine.composite_run(CompParams { mode: 0i32, dst: engine.color, depth: engine.depth, tint: colour.array() })?
+}
+
+pub fn Engine.layer(mut engine: Engine, src: LayerSource, layer: Layer) needs { Native } fails { Failure } {
+    if src.width == 0 || src.height == 0 || layer.pose.opacity <= 0.0 { return }
+    let p = engine.layer_params(src, layer, engine.color)
+    engine.composite_run(p)?
+}
+
+/// Records this layer without painting onto the canvas. Subsequent layers can use the result.
+pub fn Engine.record_matte(mut engine: Engine, matte: Matte, src: LayerSource, layer: Layer, luma: bool = false)
+    needs { Native } fails { Failure } {
+    if matte.address == 0 || matte.address == layer.matte.address { fail Failure { what: "invalid or self-referencing matte" } }
+    let p = engine.layer_params(src, layer, matte.address)
+    p.mode = 3i32
+    p.submode = if luma { 1i32 } else { 0i32 }
+    engine.composite_run(p)?
+}
+
+/// Mixes a captured outgoing shot with the incoming shot currently on the canvas.
+pub fn Engine.transition(mut engine: Engine, outgoing: Canvas, kind: Transition, progress: f32,
+    colour: Vec3 = Vec3 {}, edge: f32 = 18.0) needs { Native } fails { Failure } {
+    if outgoing.source.width != engine.width || outgoing.source.height != engine.height {
+        fail Failure { what: "transition source does not fit the canvas" }
+    }
+    if engine.transition_buffer == 0 { engine.transition_buffer = engine.gpu.alloc(engine.width * engine.height * 12)? }
+    engine.composite_run(CompParams { mode: 1i32, src: engine.color, dst: engine.transition_buffer })?
+    let submode: i32 = match kind { .Dissolve => 0i32, .Dip => 1i32, .Wipe => 2i32, .Push => 3i32, .Whip => 4i32 }
+    engine.composite_run(CompParams {
+        mode: 4i32, submode, src: outgoing.source.address, aux: engine.transition_buffer,
+        dst: engine.color, opacity: std.f32.clamp(progress, 0.0, 1.0), tint: colour.array(), feather: edge,
+    })?
+}
+
+/// Grades the film, masks it to an optional aspect ratio (e.g. 2.39), and writes display RGB.
+pub fn Engine.finish_composite(mut engine: Engine, look: ColourGrade = ColourGrade {}, aspect: f32 = 0.0) needs { Native } fails { Failure } {
+    let p = CompParams { mode: 5i32, src: engine.color, dst: engine.frame, aux: engine.master,
+        feather: aspect, ..look_params(look) }
+    engine.composite_run(p)?
+    engine.master_written = true
+}
+
+priv fn look_params(look: ColourGrade) -> CompParams {
+    CompParams { lut: look.lut.data, size: look.lut.size, low: look.lut.low.array(), high: look.lut.high.array(),
+        lift: look.lift.array(), gamma: look.gamma.array(), gain: look.gain.array(),
+        exposure: look.exposure, temperature: look.temperature, saturation: look.saturation }
+}
+
+priv fn Engine.layer_params(engine: Engine, src: LayerSource, layer: Layer, dst: u64) -> CompParams {
+    let t = layer.pose
+    let sw = src.width.to_f32()
+    let sh = src.height.to_f32()
+    let left = std.f32.clamp(t.left, 0.0, 1.0) * sw
+    let top = std.f32.clamp(t.top, 0.0, 1.0) * sh
+    let right = (1.0 - std.f32.clamp(t.right, 0.0, 1.0)) * sw
+    let bottom = (1.0 - std.f32.clamp(t.bottom, 0.0, 1.0)) * sh
+    let w = right - left
+    let h = bottom - top
+    let xfit = engine.width.to_f32() / std.f32.max(w, 1.0)
+    let yfit = engine.height.to_f32() / std.f32.max(h, 1.0)
+    let contain = std.f32.min(xfit, yfit)
+    let cover = std.f32.max(xfit, yfit)
+    let scale = if t.fit <= 1.0 { mix32(1.0, contain, std.f32.max(t.fit, 0.0)) }
+        else { mix32(contain, cover, std.f32.min(t.fit - 1.0, 1.0)) }
+    let sx = t.sx * scale
+    let sy = t.sy * scale
+    let theta = t.rotation * 0.01745329252
+    let c = std.f32.cos(theta)
+    let s = std.f32.sin(theta)
+    let opacity = if w <= 0.0 || h <= 0.0 || std.f32.abs(sx) < 0.00001 || std.f32.abs(sy) < 0.00001 { 0.0 } else { t.opacity }
+    let submode: i32 = match layer.blend { .Normal => 0i32, .Add => 1i32, .Screen => 2i32, .Multiply => 3i32, .Overlay => 4i32, .SoftLight => 5i32 }
+    let shape: i32 = match layer.shape { .None => 0i32, .Rectangle => 1i32, .Ellipse => 2i32 }
+    CompParams {
+        mode: 2i32, submode, src: src.address, dst, aux: layer.matte.address, depth: engine.depth,
+        sw: src.width.to_i32(), sh: src.height.to_i32(), kind: src.kind, shape, encoding: src.encoding, gamut: src.gamut,
+        origin: [engine.width.to_f32() * 0.5 + t.x, engine.height.to_f32() * 0.5 + t.y],
+        anchor: [left + w * t.ax, top + h * t.ay],
+        transform: [c / std.f32.max(std.f32.abs(sx), 0.00001), s / std.f32.max(std.f32.abs(sx), 0.00001),
+            -s / std.f32.max(std.f32.abs(sy), 0.00001), c / std.f32.max(std.f32.abs(sy), 0.00001)],
+        flip: [if sx < 0.0 { -1.0 } else { 1.0 }, if sy < 0.0 { -1.0 } else { 1.0 }],
+        crop: [left, top, right, bottom], opacity, feather: layer.feather, z: layer.view_depth,
+        tint: src.tint.array(), key: layer.key.array(), tolerance: layer.tolerance, softness: layer.softness, spill: layer.spill,
+        ..look_params(layer.look)
+    }
+}
+
+@repr(C)
+priv struct CompParams {
+    src: u64 = 0, dst: u64 = 0, aux: u64 = 0, depth: u64 = 0, lut: u64 = 0,
+    w: i32 = 0, h: i32 = 0, sw: i32 = 0, sh: i32 = 0,
+    mode: i32 = 0, submode: i32 = 0, kind: i32 = 0, shape: i32 = 0, size: i32 = 0, encoding: i32 = 0, gamut: i32 = 0,
+    origin: [f32; 2] = [0.0; 2], anchor: [f32; 2] = [0.0; 2], flip: [f32; 2] = [1.0; 2],
+    transform: [f32; 4] = [0.0; 4], crop: [f32; 4] = [0.0; 4],
+    opacity: f32 = 1.0, feather: f32 = 0.0, z: f32 = 0.0,
+    tint: [f32; 3] = [0.0; 3], key: [f32; 3] = [0.0; 3],
+    tolerance: f32 = 0.0, softness: f32 = 0.0, spill: f32 = 0.0,
+    low: [f32; 3] = [0.0; 3], high: [f32; 3] = [1.0; 3],
+    lift: [f32; 3] = [0.0; 3], gamma: [f32; 3] = [1.0; 3], gain: [f32; 3] = [1.0; 3],
+    exposure: f32 = 0.0, temperature: f32 = 0.0, saturation: f32 = 1.0,
+}
+
+fn Engine.composite_run(mut engine: Engine, p: CompParams) needs { Native } fails { Failure } {
+    let sized = CompParams { w: engine.width.to_i32(), h: engine.height.to_i32(), ..p }
+    engine.gpu.composite(engine.kernels.composite, sized, engine.width, engine.height)?
+}
+
+/// Amount of overlap used for a transition. Partition files at the outgoing end;
+/// the draw callback can paint both shots during their overlap using absolute film time.
+pub fn Shot.overlap(outgoing: Shot, incoming: Shot, film_time: f64) -> f32 {
+    if outgoing.end <= incoming.start { return if film_time < outgoing.end { 0.0 } else { 1.0 } }
+    clamp01((film_time - incoming.start) / (outgoing.end - incoming.start)).to_f32()
+}
+
+/// Releases work buffers allocated for transitions and high-bit-depth video output.
+pub fn Engine.free_compositor(mut engine: Engine) needs { Native } fails { Failure } {
+    if engine.transition_buffer != 0 {
+        engine.gpu.free(engine.transition_buffer, engine.width * engine.height * 12)?
+        engine.transition_buffer = 0
+    }
+    if engine.master != 0 {
+        engine.gpu.free(engine.master, engine.width * engine.height * 6)?
+        engine.master = 0
+        engine.master_pixels = []
+        engine.master_written = false
+    }
+}

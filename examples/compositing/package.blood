@@ -1,0 +1,7 @@
+Package {
+    name: "compositing"
+    version: "0.1.0"
+    entry: "compositing.main"
+    deps: [Dep { name: "coldblood", source: .Path { path: "../../engine" }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["@indirect"] }
+}

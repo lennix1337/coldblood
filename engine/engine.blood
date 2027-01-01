@@ -6,7 +6,7 @@ namespace coldblood
 pub struct Format { pub width: u64 = 1920, pub height: u64 = 1080, pub fps: u64 = 30 }
 
 /// Where the external tools are. `kernels` is the folder with the `.cu` files.
-pub struct Tools { pub ffmpeg: str = "ffmpeg", pub nvrtc: str = "nvrtc64_120_0.dll", pub kernels: str = "kernels" }
+pub struct Tools { pub ffmpeg: str = "ffmpeg", pub ffprobe: str = "ffprobe", pub nvrtc: str = "nvrtc64_120_0.dll", pub kernels: str = "kernels" }
 
 priv struct Kernels {
     models: u64, model_filter: u64,
@@ -16,6 +16,7 @@ priv struct Kernels {
     planet_path: u64, planet_paint: u64, relief_paint: u64, fill: u64,
     img_resize: u64, img_blur: u64, img_dilate: u64, img_plane: u64, layer_view: u64, sheet_table: u64, sheet_view: u64, chalk_line: u64,
     chalk_over: u64,
+    composite: u64,
     sheet_light: u64, flake_draw: u64, flake_clear: u64, flake_over: u64, field_view: u64, develop: u64,
 }
 
@@ -24,6 +25,7 @@ pub struct Engine {
     pub height: u64,
     pub fps: u64,
     pub ffmpeg: str,
+    priv ffprobe: str,
     priv gpu: Gpu,
     priv kernels: Kernels,
     priv color: u64,
@@ -40,11 +42,15 @@ pub struct Engine {
     priv scratch: Vec<f32>,
     priv pixels: Vec<u8>,
     priv marks: Vec<Mark>,
+    priv transition_buffer: u64,
+    priv master: u64,
+    priv master_pixels: Vec<u8>,
+    priv master_written: bool,
 }
 
 pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
     let sources: Vec<str> = []
-    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "models.cu"] {
+    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "models.cu", "composite.cu"] {
         sources.push(std.sys.Fs.read_text("${tools.kernels}/$name")?)
     }
     let gpu = Gpu.open(tools.nvrtc, sources.view_of())?
@@ -79,6 +85,7 @@ pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.s
         sheet_view: gpu.kernel("sheet_view")?,
         chalk_line: gpu.kernel("chalk_line")?,
         chalk_over: gpu.kernel("chalk_over")?,
+        composite: gpu.kernel("compose_frame")?,
         sheet_light: gpu.kernel("sheet_light")?,
         flake_draw: gpu.kernel("flake_draw")?,
         flake_clear: gpu.kernel("flake_clear")?,
@@ -102,11 +109,11 @@ pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.s
     let table = uniform_table(1604u32, 512u64 * 512u64)
     gpu.upload(lattice, table.view_of())?
     Engine {
-        width: format.width, height: format.height, fps: format.fps, ffmpeg: tools.ffmpeg.clone(),
+        width: format.width, height: format.height, fps: format.fps, ffmpeg: tools.ffmpeg.clone(), ffprobe: tools.ffprobe.clone(),
         gpu, kernels, color, depth, frame, cover, paint, particles, bloom_a, bloom_b, bloom, lattice,
         scratch: Vec.with_capacity<f32>(MAX_PARTICLES * 10),
         pixels: Vec.filled<u8>(n * 3, 0u8),
-        marks: [],
+        marks: [], transition_buffer: 0, master: 0, master_pixels: [], master_written: false,
     }
 }
 

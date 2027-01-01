@@ -31,10 +31,11 @@ priv fn beside_program() -> str needs { std.sys.Env } {
     "${program[0u64..cut]}kernels"
 }
 
-/// `--ffmpeg PATH`, `--nvrtc DLL`, `--kernels DIR`.
+/// `--ffmpeg PATH`, `--ffprobe PATH`, `--nvrtc DLL`, `--kernels DIR`.
 pub fn Tools.from_args(args: [str]) -> Tools needs { std.sys.Env } {
     Tools {
         ffmpeg: option(args, "--ffmpeg", "ffmpeg"),
+        ffprobe: option(args, "--ffprobe", "ffprobe"),
         nvrtc: option(args, "--nvrtc", "nvrtc64_120_0.dll"),
         kernels: option(args, "--kernels", beside_program()),
     }

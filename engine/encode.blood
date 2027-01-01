@@ -1,21 +1,35 @@
-/// Video out: raw frames piped to ffmpeg's NVENC H.264 encoder, bt709.
+/// Video out: raw RGB piped to FFmpeg and encoded with Rec.709 metadata.
 namespace coldblood
+
+@derive(Copy)
+pub enum VideoCodec { H264, Hevc10, ProRes }
+
+fn VideoCodec.container(codec: VideoCodec) -> str { match codec { .ProRes => "mov", _ => "mp4" } }
+fn VideoCodec.pixel_format(codec: VideoCodec) -> str { match codec { .H264 => "rgb24", _ => "rgb48le" } }
+fn VideoCodec.stamp(codec: VideoCodec) -> str { match codec { .H264 => "h264", .Hevc10 => "hevc10", .ProRes => "prores422hq" } }
 
 pub struct Encoder { priv child: std.sys.IoChild }
 
-pub fn Encoder.open(ffmpeg: str, path: str, width: u64, height: u64, fps: u64) -> Encoder needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn Encoder.open(ffmpeg: str, path: str, width: u64, height: u64, fps: u64, codec: VideoCodec = .H264)
+    -> Encoder needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(ffmpeg)
-    for a in ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${width}x${height}",
-        "-r", "$fps", "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-        "-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0", "-maxrate", "20M",
-        "-bufsize", "40M", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-        "-f", "mp4", path.clone()] {
-        cmd.args.push(a.clone())
+    for a in ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", codec.pixel_format(), "-s", "${width}x${height}",
+        "-r", "$fps", "-i", "-"] { cmd.args.push(a.clone()) }
+    let format = match codec { .H264 => "yuv420p", .Hevc10 => "p010le", .ProRes => "yuv422p10le" }
+    cmd.args.push("-vf")
+    cmd.args.push("scale=out_color_matrix=bt709:out_range=tv,format=$format,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+    let options: Vec<str> = match codec {
+        .H264 => ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0", "-maxrate", "20M", "-bufsize", "40M"],
+        .Hevc10 => ["-c:v", "hevc_nvenc", "-profile:v", "main10", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-tag:v", "hvc1"],
+        .ProRes => ["-c:v", "prores_ks", "-profile:v", "3", "-vendor", "apl0"],
     }
-    let options = std.sys.SpawnOptions.piped()
-    options.stdout = .Inherit
-    options.stderr = .Inherit
-    Encoder { child: std.sys.spawn_io(cmd, options)? }
+    for a in options { cmd.args.push(a.clone()) }
+    for a in ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-movflags", "write_colr", "-f", codec.container(), path.clone()] { cmd.args.push(a.clone()) }
+    let pipes = std.sys.SpawnOptions.piped()
+    pipes.stdout = .Inherit
+    pipes.stderr = .Inherit
+    Encoder { child: std.sys.spawn_io(cmd, pipes)? }
 }
 
 pub fn Encoder.write(mut encoder: Encoder, frame: [u8]) fails { std.sys.IoError } {
@@ -33,4 +47,10 @@ pub fn Encoder.close(move encoder: Encoder) needs { std.sys.Process } fails { st
 pub fn Encoder.abort(move encoder: Encoder) needs { std.sys.Process } {
     let Encoder { child } = move encoder
     child.abort()
+}
+
+fn Engine.master_frame(mut engine: Engine) needs { Native } fails { Failure } {
+    if !engine.master_written { engine.composite_run(CompParams { mode: 6i32, src: engine.frame, dst: engine.master })? }
+    engine.gpu.download(engine.master, mut engine.master_pixels)?
+    engine.master_written = false
 }

@@ -1,0 +1,66 @@
+/// Adobe/Resolve .cube files: RGB entries in red-fastest order, interpolated on the GPU.
+namespace coldblood
+
+@derive(Copy)
+pub struct Cube { priv data: u64 = 0, priv size: i32 = 0, priv low: Vec3 = Vec3 {}, priv high: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+
+priv fn cube_number(word: str, path: str) -> f32 fails { Failure } {
+    let n = std.num.parse_f64(word) catch { _ => fail Failure { what: "invalid number in $path" } }
+    let v = n.to_f32()
+    if !std.f32.is_finite(v) { fail Failure { what: "non-finite number in $path" } }
+    v
+}
+
+pub fn Engine.cube(mut engine: Engine, path: str) -> Cube needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path.clone())?
+    let lut = Cube {}
+    let values: Vec<f32> = []
+    for row in text.split("\n") {
+        let words: Vec<str> = []
+        let tabs = row.replace("\t", " ")
+        let line = std.text.trim(tabs)
+        for word in line.split(" ") {
+            if word.len == 0 { continue }
+            if word.starts_with("#") { break }
+            words.push(word.clone())
+        }
+        if words.len() == 0 || words[0] == "TITLE" { continue }
+        if words[0] == "LUT_3D_SIZE" {
+            if words.len() != 2 || lut.size != 0 { fail Failure { what: "invalid LUT_3D_SIZE in $path" } }
+            let n = std.num.parse_u64(words[1]) catch { _ => fail Failure { what: "invalid LUT size in $path" } }
+            if n < 2 || n > 128 { fail Failure { what: "expected a 3D LUT of size 2–128 in $path" } }
+            lut.size = n.to_i32()
+            continue
+        }
+        if words[0] == "LUT_3D_INPUT_RANGE" && words.len() == 3 {
+            let a = cube_number(words[1], path.clone())?
+            let b = cube_number(words[2], path.clone())?
+            lut.low = v3(a, a, a)
+            lut.high = v3(b, b, b)
+            continue
+        }
+        if words[0] == "DOMAIN_MIN" || words[0] == "DOMAIN_MAX" {
+            if words.len() != 4 { fail Failure { what: "domain needs three coordinates in $path" } }
+            let rgb = v3(cube_number(words[1], path.clone())?, cube_number(words[2], path.clone())?, cube_number(words[3], path.clone())?)
+            if words[0] == "DOMAIN_MIN" { lut.low = rgb } else { lut.high = rgb }
+            continue
+        }
+        if words.len() != 3 { fail Failure { what: "expected a 3D RGB cube in $path" } }
+        if lut.size == 0 || values.len() >= lut.size.to_u64() * lut.size.to_u64() * lut.size.to_u64() * 3 {
+            fail Failure { what: "unexpected RGB entries in $path" }
+        }
+        for word in words { values.push(cube_number(word, path.clone())?) }
+    }
+    let n = lut.size.to_u64()
+    if n == 0 || values.len() != 3 * n * n * n || lut.high.x <= lut.low.x || lut.high.y <= lut.low.y || lut.high.z <= lut.low.z {
+        fail Failure { what: "wrong table size or domain in $path" }
+    }
+    lut.data = engine.gpu.alloc(values.len() * 4)?
+    engine.gpu.upload(lut.data, values.view_of()) catch { e => { engine.gpu.free(lut.data, values.len() * 4)?; fail e } }
+    lut
+}
+
+pub fn Engine.free_cube(mut engine: Engine, lut: Cube) needs { Native } fails { Failure } {
+    let n = lut.size.to_u64()
+    engine.gpu.free(lut.data, 12 * n * n * n)?
+}

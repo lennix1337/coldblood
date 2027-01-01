@@ -1,0 +1,244 @@
+/// FFmpeg produces a clocked RGB stream. One host staging buffer and one texture per clip.
+namespace coldblood
+
+@derive(Copy)
+pub struct ClipTime {
+    pub start: f64 = 0.0,
+    pub in_point: f64 = 0.0, pub out_point: f64 = -1.0,
+    pub speed: f64 = 1.0,
+    /// A non-negative absolute source time freezes the entire clip at that time.
+    pub freeze: f64 = -1.0,
+    pub hold_last: bool = false,
+}
+
+pub struct Clip {
+    priv path: str, priv timing: ClipTime, priv src: LayerSource, priv conversion: str,
+    priv process: Option<std.sys.IoChild> = .None,
+    priv frame: std.bytes.Bytes, priv carry: std.bytes.Bytes,
+    priv next: u64 = 0, priv eof: bool = false,
+}
+
+/// Inspects the first video stream (not the attached cover), then owns a GPU texture for the clip.
+/// The decoder starts only when the clip is requested for the first time.
+pub fn Engine.clip(mut engine: Engine, path: str, timing: ClipTime = ClipTime {}) -> Clip
+    needs { Native, std.sys.Process } fails { Failure, std.sys.IoError } {
+    if !std.f64.is_finite(timing.start) || !std.f64.is_finite(timing.in_point) || !std.f64.is_finite(timing.out_point)
+        || !std.f64.is_finite(timing.speed) || !std.f64.is_finite(timing.freeze) || timing.in_point < 0.0 || timing.speed <= 0.0
+        || (timing.out_point >= 0.0 && timing.out_point <= timing.in_point) {
+        fail Failure { what: "invalid clip timing for $path" }
+    }
+    let cmd = std.sys.command(engine.ffprobe.clone())
+    for a in ["-v", "error", "-select_streams", "V:0", "-show_entries",
+        "stream=width,height,sample_aspect_ratio,pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data=rotation",
+        "-of", "default=noprint_wrappers=1", "-i", path.clone()] { cmd.args.push(a.clone()) }
+    let meta = std.sys.run_bytes(cmd, 16384u64)?
+    if meta.status != (std.sys.Exit.Code { code: 0u8 }) || meta.truncated {
+        let reason = std.text.from_utf8_lossy(meta.stderr.view_of())
+        fail Failure { what: "could not inspect $path: $reason" }
+    }
+    let lines = std.text.from_utf8_lossy(meta.stdout.view_of())
+    let width: u64 = 0
+    let height: u64 = 0
+    let rotation: f64 = 0.0
+    let sar: f64 = 1.0
+    let space = ""
+    let range = ""
+    let transfer = ""
+    let primaries = ""
+    let pix = ""
+    for row in lines.split("\n") {
+        let line = std.text.trim(row)
+        let pair = std.text.split_once(line, "=") catch { _ => continue }
+        let field = pair.before
+        let value = pair.after
+        if field == "width" { width = std.num.parse_u64(value) catch { _ => 0u64 } }
+        if field == "height" { height = std.num.parse_u64(value) catch { _ => 0u64 } }
+        if field == "rotation" { rotation = std.num.parse_f64(value) catch { _ => 0.0 } }
+        if field == "color_space" { space = value.clone() }
+        if field == "color_range" { range = value.clone() }
+        if field == "color_transfer" { transfer = value.clone() }
+        if field == "color_primaries" { primaries = value.clone() }
+        if field == "pix_fmt" { pix = value.clone() }
+        if field == "sample_aspect_ratio" {
+            let ratio = std.text.split_once(value, ":") catch { _ => continue }
+            let p = std.num.parse_u64(ratio.before) catch { _ => 0u64 }
+            let q = std.num.parse_u64(ratio.after) catch { _ => 0u64 }
+            if p > 0 && q > 0 { sar = p.to_f64() / q.to_f64() }
+        }
+    }
+    let matrix = if space == "bt709" { "bt709" } else if space == "bt2020nc" || space == "bt2020c" { "bt2020" }
+        else if space == "smpte240m" { "smpte240m" } else if space == "fcc" { "fcc" }
+        else if space == "smpte170m" || space == "bt470bg" { "bt601" }
+        else if width >= 1280 || height > 576 { "bt709" } else { "bt601" }
+    let scale_range = if range == "tv" { ":in_range=tv" } else if range == "pc" { ":in_range=pc" } else { "" }
+    let square = width.to_f64() * sar
+    let height_px = height.to_f64()
+    let quarter = std.f64.abs(std.f64.abs(rotation) - 90.0) < 1.0 || std.f64.abs(std.f64.abs(rotation) - 270.0) < 1.0
+    let (width_px, height_px) = if quarter { (height_px, square) } else { (square, height_px) }
+    if width_px <= 0.0 || height_px <= 0.0 { fail Failure { what: "missing video dimensions for $path" } }
+    // Keep unusually large sources bounded while preserving the displayed aspect ratio.
+    let scale = std.f64.min(1.0, std.f64.min(16384.0 / std.f64.max(width_px, height_px), std.f64.sqrt(36000000.0 / (width_px * height_px))))
+    let w = std.f64.max(std.f64.round(width_px * scale), 1.0).to_u64()
+    let h = std.f64.max(std.f64.round(height_px * scale), 1.0).to_u64()
+    let conversion = "scale=$w:$h:in_color_matrix=$matrix${scale_range}:out_range=pc:flags=bilinear+accurate_rnd+full_chroma_int,setsar=1,format=rgba64le"
+    let encoding: i32 = if transfer == "linear" { 2i32 } else if transfer == "smpte2084" { 3i32 }
+        else if transfer == "arib-std-b67" { 4i32 } else if transfer == "gamma22" { 5i32 }
+        else if transfer == "gamma28" { 6i32 } else if transfer == "smpte240m" { 7i32 }
+        else if transfer == "iec61966-2-1" || ((transfer == "unknown" || transfer.len == 0 || transfer == "unspecified") &&
+            (pix.starts_with("rgb") || pix.starts_with("bgr") || pix.starts_with("gbr"))) { 1i32 } else { 0i32 }
+    let gamut: i32 = if primaries == "bt2020" { 1i32 } else if primaries == "smpte432" { 2i32 }
+        else if primaries == "smpte170m" || primaries == "smpte240m" { 3i32 } else if primaries == "bt470bg" { 4i32 } else { 0i32 }
+    let bytes = w * h * 8
+    let src = LayerSource { width: w, height: h, address: engine.gpu.alloc(bytes)?, kind: 1i32, encoding, gamut }
+    Clip { path: path.clone(), timing, src, conversion,
+        frame: std.bytes.Bytes.with_capacity(bytes + 65536), carry: std.bytes.Bytes.with_capacity(65536) }
+}
+
+priv fn Clip.begin(mut clip: Clip, ffmpeg: str, fps: u64) needs { std.sys.Process } fails { std.sys.IoError } {
+    let t = clip.timing
+    let at = if t.freeze >= 0.0 { t.freeze } else { t.in_point }
+    let cmd = std.sys.command(ffmpeg)
+    for a in ["-v", "error", "-nostdin", "-xerror", "-hwaccel", "auto", "-threads", "2", "-ss", "$at"] { cmd.args.push(a.clone()) }
+    if t.freeze < 0.0 && t.out_point >= 0.0 {
+        cmd.args.push("-t")
+        cmd.args.push("${t.out_point - t.in_point}")
+    }
+    for a in ["-i", clip.path.clone(), "-map", "0:V:0", "-an", "-sn", "-dn", "-filter_threads", "1"] { cmd.args.push(a.clone()) }
+    let filter = if t.freeze >= 0.0 { clip.conversion.clone() }
+        else { "settb=AVTB,setpts=(PTS-STARTPTS)/${t.speed},fps=fps=$fps:start_time=0:round=up:eof_action=pass,${clip.conversion}" }
+    if t.freeze >= 0.0 {
+        cmd.args.push("-frames:v")
+        cmd.args.push("1")
+    }
+    for a in ["-vf", filter, "-threads", "1", "-pix_fmt", "rgba64le", "-c:v", "rawvideo", "-f", "rawvideo", "pipe:1"] {
+        cmd.args.push(a.clone())
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, options)?
+    clip.set_pipe(.Some(move child))
+}
+
+priv fn Clip.set_pipe(mut clip: Clip, move next: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    let child = std.mem.replace(mut clip.process, move next)
+    match move child { .Some(c) => c.abort(), .None => {} }
+}
+
+priv fn Clip.stop(mut clip: Clip) needs { std.sys.Process } {
+    clip.set_pipe(.None)
+    clip.eof = false
+    clip.next = 0
+    clip.carry.clear()
+}
+
+priv fn Clip.read(mut clip: Clip) -> bool needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let child = std.mem.replace(mut clip.process, .None)
+    match move child {
+        .None => false,
+        .Some(c) => {
+            let bytes = clip.src.width * clip.src.height * 8
+            clip.frame.clear()
+            clip.frame.push_bytes(clip.carry.view_of())
+            clip.carry.clear()
+            while clip.frame.len() < bytes {
+                let read = try c.read_stdout_some(mut clip.frame)
+                let n: u64 = 0
+                match move read {
+                    .Err(e) => { c.abort(); fail e }
+                    .Ok(count) => { n = count }
+                }
+                if n == 0 {
+                    let code = c.wait()?
+                    clip.eof = true
+                    if code != (std.sys.Exit.Code { code: 0u8 }) || clip.frame.len() != 0 {
+                        fail Failure { what: "failed or partial frame reading ${clip.path}" }
+                    }
+                    return false
+                }
+            }
+            clip.carry.push_bytes(clip.frame.view_of()[bytes..clip.frame.len()])
+            clip.set_pipe(.Some(move c))
+            clip.next += 1
+            true
+        }
+    }
+}
+
+priv fn Clip.seek_frame(mut clip: Clip, gpu: Gpu, ffmpeg: str, fps: u64, film_time: f64) -> LayerSource
+    needs { Native, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let t = clip.timing
+    let local = film_time - t.start
+    if local < -0.0000001 { return LayerSource {} }
+    let frame = if t.freeze >= 0.0 { 0u64 } else { std.f64.floor(std.f64.max(local, 0.0) * fps.to_f64() + 0.0000001).to_u64() }
+    let count = if t.freeze >= 0.0 || t.out_point < 0.0 { 0u64 }
+        else { std.f64.ceil((t.out_point - t.in_point) * fps.to_f64() / t.speed - 0.0000001).to_u64() }
+    if count > 0 && frame >= count && !t.hold_last { return LayerSource {} }
+    let wanted = if count > 0 { std.num.min(frame, count - 1) } else { frame }
+    // Restart from the same trim point on a backwards seek. A resumed shot sees the exact same clock.
+    if wanted + 1 < clip.next { clip.stop() }
+    if clip.next == 0 && !clip.eof { clip.begin(ffmpeg, fps)? }
+    let uploaded = false
+    while clip.next <= wanted && !clip.eof {
+        if clip.read()? {
+            if clip.next > wanted || t.hold_last {
+                let bytes = clip.src.width * clip.src.height * 8
+                gpu.upload_bytes(clip.src.address, clip.frame.view_of()[0u64..bytes])?
+                uploaded = true
+            }
+        }
+    }
+    if t.freeze >= 0.0 && uploaded { clip.stop(); clip.next = 1; clip.eof = true }
+    if clip.next == 0 { fail Failure { what: "no frame at the clip's in point: ${clip.path}" } }
+    if wanted >= clip.next && !t.hold_last { return LayerSource {} }
+    clip.src
+}
+
+/// Resolves a clip at absolute film time. An inactive clip is an empty layer source.
+pub fn Engine.clip_frame(mut engine: Engine, mut clip: Clip, film_time: f64) -> LayerSource
+    needs { Native, std.sys.Process } fails { Failure } {
+    if !std.f64.is_finite(film_time) { fail Failure { what: "invalid clip frame time" } }
+    try {
+        clip.seek_frame(engine.gpu, engine.ffmpeg.clone(), engine.fps, film_time)?
+    } catch {
+        Failure { what, code } => { clip.stop(); fail Failure { what, code } },
+        std.sys.IoError { path, kind } => { clip.stop(); fail Failure { what: "video pipe $path: $kind" } },
+    }
+}
+
+/// Close every opened clip with `defer`; aborts a decoder even after a partial render.
+pub fn Engine.close_clip(mut engine: Engine, move clip: Clip) needs { Native, std.sys.Process } fails { Failure } {
+    let Clip { src, process, .. } = move clip
+    match move process { .Some(c) => c.abort(), .None => {} }
+    engine.gpu.free(src.address, src.width * src.height * 8)?
+}
+
+/// Loads a PNG (or any still FFmpeg can decode) without discarding its alpha channel.
+pub fn Engine.alpha_picture(engine: Engine, path: str) -> Picture needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let cmd = std.sys.command(engine.ffmpeg.clone())
+    for a in ["-v", "error", "-nostdin", "-i", path.clone(), "-map", "0:V:0", "-frames:v", "1",
+        "-pix_fmt", "rgba", "-c:v", "pam", "-f", "image2pipe", "pipe:1"] { cmd.args.push(a.clone()) }
+    let read = std.sys.run_bytes(cmd, 144_000_512u64)?
+    if read.status != (std.sys.Exit.Code { code: 0u8 }) || read.truncated {
+        fail Failure { what: "could not read picture $path" }
+    }
+    let data = read.stdout.view_of()
+    let end = std.num.min(data.len(), 256u64)
+    let width: u64 = 0
+    let height: u64 = 0
+    let at = 0u64
+    for i in 0u64..end {
+        if data[i] != 10u8 { continue }
+        let line = std.text.from_utf8_lossy(data[at..i])
+        at = i + 1
+        if line.starts_with("WIDTH ") { width = std.num.parse_u64(line[6u64..]) catch { _ => 0u64 } }
+        if line.starts_with("HEIGHT ") { height = std.num.parse_u64(line[7u64..]) catch { _ => 0u64 } }
+        if line == "ENDHDR" { break }
+    }
+    if width == 0 || height == 0 || width > 16384 || height > 16384 || data.len() - at != width * height * 4 {
+        fail Failure { what: "bad RGBA picture data for $path" }
+    }
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(data.len() - at)
+    pixels.push_bytes(data[at..data.len()])
+    Picture { width, height, channels: 4u64, pixels }
+}

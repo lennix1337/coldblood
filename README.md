@@ -58,6 +58,9 @@ This is a first version. The list of what is missing is below.
 - **Paintings and prints:** a painting split into depth planes that move against each other, or a print lit
   by a candle on a wooden table, with lines underlined in red chalk and snowflakes in front. The planes need the ONNX Runtime library (1.17 or
   newer) and a Depth Anything V2 model in ONNX form, which you supply.
+- **Compositing:** film-time FFmpeg sources and GPU layers with masks, mattes, keys, depth,
+  transitions and `.cube` grade. Export H.264, 10-bit HEVC or ProRes 422 HQ.
+  See the [Cold Orbit trailer](examples/compositing/README.md).
 - **Finish:** bloom, filmic curve, colour grade, vignette, grain, fade.
 - **Sound:** 16-bit WAV in and out, resampling, Butterworth filters, convolution reverb, and loudness set by
   ffmpeg.
@@ -72,9 +75,8 @@ documentary that is not in this repository; they have no example yet.
 
 ## Not there yet
 
-Video input, compositing of layers over filmed clips, subtitles, animated maps, playing or
-recording audio. Models with compressed geometry, material extensions or extra UV sets. Linux, macOS and non-NVIDIA cards are not
-supported.
+Subtitles, animated maps, playing or recording audio. Models with compressed geometry, material
+extensions or extra UV sets. HDR output. Linux, macOS and non-NVIDIA cards are not supported.
 
 ## Build
 

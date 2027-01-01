@@ -12,6 +12,8 @@ pub struct Job {
     pub stills: Vec<f64> = [],
     /// Render shots again even when their files are complete.
     pub force: bool = false,
+    /// Set by the scene. H.264 remains the default.
+    pub codec: VideoCodec = .H264,
 }
 
 priv fn shot_of(shots: [Shot], frame: u64, fps: u64) -> u64 {
@@ -59,10 +61,17 @@ pub struct Frame { pub shot: u64 = 0, pub t: f64 = 0.0, pub number: u64 = 0 }
 /// }?
 /// ```
 /// Copies the finished frame off the card and returns the device memory in use.
-priv fn Engine.collect(mut engine: Engine) -> u64 needs { Native } fails { Failure } {
-    engine.read_frame()?
+priv fn Engine.collect(mut engine: Engine, wide: bool) -> u64 needs { Native } fails { Failure } {
+    if wide { engine.master_frame()? } else { engine.read_frame()? }
     let (used, _) = engine.memory()?
     used
+}
+
+priv fn append_timings(path: str, rows: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if rows.len() == 0 { return }
+    let file = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close(move file)?
+    std.sys.Fs.write_all(file, rows)?
 }
 
 pub fn render(mut engine: Engine, shots: [Shot], job: Job, draw: |mut Engine, Frame| -> Result<(), Failure>)
@@ -84,8 +93,18 @@ pub fn render(mut engine: Engine, shots: [Shot], job: Job, draw: |mut Engine, Fr
         }
         return
     }
-    let log = std.bytes.Bytes.with_capacity(1 << 20)
-    log.push_str("shot,frame,draw_ms,frame_ms,vram_mib,peak_ram_mib\n")
+    let wide = job.codec.stamp() != "h264"
+    if wide && engine.master == 0 {
+        let bytes = engine.width * engine.height * 6
+        engine.master = engine.gpu.alloc(bytes)?
+        engine.master_pixels = Vec.filled<u8>(bytes, 0u8)
+    }
+    let ext = job.codec.container()
+    let clock = std.bytes.Bytes.with_capacity(512)
+    for s in shots { clock.push_str("${s.name} ${s.start} ${s.end};") }
+    let log = std.bytes.Bytes.with_capacity(65536u64)
+    let log_path = "${job.out}/timings.csv"
+    let logged = false
     for shot in 0u64..shots.len() {
         let name = shots[shot].name.clone()
         if !selected(job.only.view_of(), name.clone()) { continue }
@@ -99,54 +118,66 @@ pub fn render(mut engine: Engine, shots: [Shot], job: Job, draw: |mut Engine, Fr
         }
         if count == 0 { continue }
         // A shot is finished when its note matches what it would be rendered with now.
-        let path = "${job.out}/shots/$name.mp4"
+        let path = "${job.out}/shots/$name.$ext"
         let note = "${job.out}/shots/$name.done"
-        let stamp = "$first $count ${engine.width}x${engine.height} $fps\n"
+        let stamp = "$first $count ${engine.width}x${engine.height} $fps ${job.codec.stamp()} ${std.text.from_utf8_lossy(clock.view_of())}\n"
         if std.sys.Fs.exists(note.clone())? {
-            if !job.force && std.sys.Fs.read_text(note.clone())? == stamp {
+            if !job.force && std.sys.Fs.exists(path.clone())? && std.sys.Fs.read_text(note.clone())? == stamp {
                 std.sys.Stdio.eprintln("$name: done, skipped")
                 continue
             }
             std.sys.Fs.remove(note.clone())?
         }
-        let encoder = Encoder.open(engine.ffmpeg.clone(), "$path.part", engine.width, engine.height, fps)?
+        if !logged {
+            std.sys.Fs.write_atomic(log_path.clone(), "shot,frame,draw_ms,frame_ms,vram_mib,peak_ram_mib\n")?
+            logged = true
+        }
+        let encoder = Encoder.open(engine.ffmpeg.clone(), "$path.part", engine.width, engine.height, fps, job.codec)?
         let started = std.perf.now_ns()
         for number in first..(first + count) {
             let begun = std.perf.now_ns()
             // The encoder process must be closed on every way out, so each step hands its failure back here.
+            engine.master_written = false
             let painted = draw(mut engine, Frame { shot, t: number.to_f64() / fps.to_f64(), number })
             match move painted {
                 .Err(error) => { encoder.abort(); fail error }
                 .Ok(_) => {}
             }
-            let collected = try engine.collect()
+            let collected = try engine.collect(wide)
             let vram: u64 = 0
             match move collected {
                 .Err(error) => { encoder.abort(); fail error }
                 .Ok(used) => { vram = used }
             }
             let drawn = milliseconds(begun)
-            let sent = try encoder.write(engine.frame_bytes())
+            let bytes = if wide { engine.master_pixels.view_of() } else { engine.frame_bytes() }
+            let sent = try encoder.write(bytes)
             match move sent {
                 .Err(error) => { encoder.abort(); fail error }
                 .Ok(_) => {}
             }
             log.push_str("$name,$number,$drawn,${milliseconds(begun)},${vram >> 20u32},${peak_process_memory() >> 20u32}\n")
+            if log.len() >= 64000 {
+                let flushed = try append_timings(log_path.clone(), log.view_of())
+                match move flushed { .Err(error) => { encoder.abort(); fail error }, .Ok(_) => {} }
+                log.clear()
+            }
         }
         encoder.close()?
+        append_timings(log_path.clone(), log.view_of())?
+        log.clear()
         std.sys.Fs.rename("$path.part", path.clone())?
         std.sys.Fs.write_atomic(note, stamp)?
-        std.sys.Fs.write_atomic("${job.out}/timings.csv", log.view_of())?
         std.sys.Stdio.eprintln("$name: $count frames in ${milliseconds(started) / 1000.0} s")
     }
     if job.only.len() > 0 { return }
     let list = std.bytes.Bytes.with_capacity(4096)
     for i in 0u64..shots.len() {
-        list.push_str("file 'shots/${shots[i].name}.mp4'\n")
+        list.push_str("file 'shots/${shots[i].name}.$ext'\n")
     }
     std.sys.Fs.write_atomic("${job.out}/shots.txt", list.view_of())?
     let cmd = std.sys.command(engine.ffmpeg.clone())
-    for a in ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "${job.out}/shots.txt", "-c", "copy", "${job.out}/picture.mp4"] {
+    for a in ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "${job.out}/shots.txt", "-c", "copy", "-movflags", "write_colr", "${job.out}/picture.$ext"] {
         cmd.args.push(a.clone())
     }
     let options = std.sys.SpawnOptions.piped()
