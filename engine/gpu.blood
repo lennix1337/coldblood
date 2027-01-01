@@ -23,6 +23,7 @@ extern service Cuda {
     @indirect fn to_device_f32(fp: u64, to: u64, @ptr from: [f32], bytes: u64) -> i32
     @indirect fn to_device_u8(fp: u64, to: u64, @ptr from: [u8], bytes: u64) -> i32
     @indirect fn to_device_land(fp: u64, to: u64, from: Land, bytes: u64) -> i32
+    @indirect fn to_device_solid(fp: u64, to: u64, from: SolidParams, bytes: u64) -> i32
     @indirect fn to_device_splat(fp: u64, to: u64, from: Splat, bytes: u64) -> i32
     @indirect fn to_device_bloom(fp: u64, to: u64, from: Bloom, bytes: u64) -> i32
     @indirect fn to_device_grade(fp: u64, to: u64, from: GradeParams, bytes: u64) -> i32
@@ -262,6 +263,19 @@ priv fn Gpu.run(gpu: Gpu, function: u64, width: u64, height: u64, bx: u64, by: u
 pub fn Gpu.land(gpu: Gpu, function: u64, p: Land, width: u64, height: u64) needs { Native } fails { Failure } {
     check(Cuda.to_device_land(gpu.table.to_device, gpu.params, p, std.mem.size_of<Land>()), "params")?
     gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+/// Uploads the parameters of the solid kernels; several launches may then read them.
+pub fn Gpu.solid_params(gpu: Gpu, p: SolidParams) needs { Native } fails { Failure } {
+    check(Cuda.to_device_solid(gpu.table.to_device, gpu.params, p, std.mem.size_of<SolidParams>()), "params")?
+}
+
+pub fn Gpu.solid(gpu: Gpu, function: u64, width: u64, height: u64) needs { Native } fails { Failure } {
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.solid_bake(gpu: Gpu, function: u64, count: u64) needs { Native } fails { Failure } {
+    gpu.run(function, count, 1u64, 256u64, 1u64)?
 }
 
 pub fn Gpu.splat(gpu: Gpu, function: u64, p: Splat, count: u64, block: u64) needs { Native } fails { Failure } {

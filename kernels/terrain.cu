@@ -11,6 +11,7 @@
 struct Land {
     u64 color, depth;  // outputs: w*h*3 linear light, w*h view depth
     u64 near_height, near_material, far_height, far_material, lattice;
+    u64 cast_height;  // near grid that throws the shadows: with the buildings stamped in
     int w, h, near_res, far_res;
     float near_half, far_half, t, pad0;
     Camera cam;
@@ -370,7 +371,7 @@ extern "C" __global__ void land(const Land* params) {
     const float* lat = (const float*)L.lattice;
     const float* grid = (const float*)L.near_height;
     const float* grid_material = (const float*)L.near_material;
-    const float* near_grid = grid;
+    const float* near_grid = (const float*)L.cast_height;
     v3 d = ray(L.cam, px, py, L.w, L.h);
     v3 o = load3(L.cam.eye);
     float dist = march(L, grid, o, d);

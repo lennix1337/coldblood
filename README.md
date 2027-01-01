@@ -36,8 +36,6 @@ layers, subtitles, audio. Linux, macOS and non-NVIDIA cards are not supported.
 
 You need Windows x64 and an NVIDIA GPU with a recent driver (tested: RTX 4070 SUPER, driver 621.24), and:
 
-- [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28): unzip
-  `blood-0.0.28-windows-x86_64.zip` and put the folder with `blood.exe` on `PATH`;
 - Visual Studio 2022 Build Tools with "Desktop development with C++" and "C++ Clang tools";
 - Git (the first build fetches one Blood package);
 - [ffmpeg](https://ffmpeg.org/download.html) with `h264_nvenc`, on `PATH`;
@@ -55,6 +53,9 @@ Then build the example:
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
+
+You do not install Blood. `build.ps1` downloads the compiler version it pins into
+`%USERPROFILE%\.cache\blood` and checks its SHA-256.
 
 ## Run
 

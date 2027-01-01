@@ -1,18 +1,26 @@
 # Builds a Blood program that uses Coldblood and puts the CUDA kernels beside it.
 #   ./build.ps1 -Package examples/lake -Entry lake.main -Out bin
+# The compiler goes to ~\.cache\blood, pinned by version and checksum.
 param(
     [string]$Package = "$PSScriptRoot\examples\lake",
     [string]$Entry = "",
     [string]$Out = "$PSScriptRoot\bin"
 )
 $ErrorActionPreference = 'Stop'
-$version = '0.0.28'
+$version = '0.0.30'
+$sum = 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec'
 $toolchain = Join-Path $env:USERPROFILE ".cache\blood\toolchain-$version"
 $blood = "$toolchain\bin\blood.exe"
 if (-not (Test-Path $blood)) {
-    $found = Get-Command blood -ErrorAction SilentlyContinue
-    if (-not $found) { throw "Blood $version is not installed: https://github.com/anomalyco/blood/releases/tag/v$version" }
-    $blood = $found.Source
+    $fresh = "$toolchain.$PID"
+    New-Item -ItemType Directory -Force $fresh | Out-Null
+    try {
+        curl.exe -fsSL -o "$fresh\blood.zip" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-windows-x86_64.zip"
+        if ($LASTEXITCODE) { throw 'Could not download Blood.' }
+        if ((Get-FileHash "$fresh\blood.zip" -Algorithm SHA256).Hash -ne $sum) { throw 'The Blood archive does not match its checksum.' }
+        Expand-Archive "$fresh\blood.zip" "$fresh\out"
+        Move-Item (Get-ChildItem "$fresh\out" -Recurse -Filter blood.exe | Select-Object -First 1).Directory.Parent.FullName $toolchain
+    } finally { Remove-Item -Recurse -Force $fresh }
 }
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'The Visual C++ build tools are required.' }

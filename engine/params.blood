@@ -13,7 +13,7 @@ pub struct CameraParams {
 @repr(C)
 pub struct Land {
     pub color: u64 = 0, pub depth: u64 = 0,
-    pub near_height: u64 = 0, pub near_material: u64 = 0, pub far_height: u64 = 0, pub far_material: u64 = 0, pub lattice: u64 = 0,
+    pub near_height: u64 = 0, pub near_material: u64 = 0, pub far_height: u64 = 0, pub far_material: u64 = 0, pub lattice: u64 = 0, pub cast_height: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub near_res: i32 = 0, pub far_res: i32 = 0,
     pub near_half: f32 = 0.0, pub far_half: f32 = 0.0, pub t: f32 = 0.0, pub pad0: f32 = 0.0,
     pub cam: CameraParams = CameraParams {},
@@ -64,4 +64,22 @@ pub struct PlateParams {
     pub frame: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub x0: i32 = 0, pub y0: i32 = 0, pub x1: i32 = 0, pub y1: i32 = 0,
     pub cx: f32 = 0.0, pub cy: f32 = 0.0, pub rx: f32 = 1.0, pub ry: f32 = 1.0, pub strength: f32 = 0.0,
+}
+
+@repr(C)
+pub struct SolidParams {
+    pub color: u64 = 0, pub depth: u64 = 0, pub dist: u64 = 0, pub lattice: u64 = 0, pub volume: u64 = 0,
+    pub w: i32 = 0, pub h: i32 = 0, pub x0: i32 = 0, pub y0: i32 = 0, pub x1: i32 = 0, pub y1: i32 = 0,
+    pub kind: i32 = 0, pub nx: i32 = 0, pub ny: i32 = 0, pub nz: i32 = 0,
+    pub t: f32 = 0.0, pub yaw: f32 = 0.0,
+    pub cam: CameraParams = CameraParams {},
+    pub origin: [f32; 3] = [0.0; 3], pub lo: [f32; 3] = [0.0; 3], pub hi: [f32; 3] = [0.0; 3],
+    pub data: [f32; 64] = [0.0; 64],
+    pub sun: [f32; 3] = [0.0; 3], pub sun_color: [f32; 3] = [0.0; 3], pub sky: [f32; 3] = [0.0; 3], pub ground: [f32; 3] = [0.0; 3],
+    pub rim: f32 = 0.0, pub snow: f32 = 0.0,
+    pub lamps_n: i32 = 0,
+    pub lamps: [f32; 168] = [0.0; 168],
+    pub fog: [f32; 3] = [0.0; 3], pub fog_density: f32 = 0.0, pub fog_falloff: f32 = 0.0,
+    pub fog_sun: [f32; 3] = [0.0; 3], pub fog_sun_color: [f32; 3] = [0.0; 3],
+    pub pad: i32 = 0,
 }

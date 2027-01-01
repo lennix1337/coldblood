@@ -183,7 +183,7 @@ pub struct Marks { pub lamps: Vec<Lamp> = [], pub men: Vec<Spot> = [], pub print
 
 /// A near and a far grid in device memory, plus the buildings standing in the near one.
 pub struct Landscape {
-    priv near_height: u64, priv near_material: u64, priv far_height: u64, priv far_material: u64,
+    priv near_height: u64, priv near_material: u64, priv bare_height: u64, priv bare_material: u64, priv far_height: u64, priv far_material: u64,
     priv near_res: u64, priv far_res: u64, priv near_half: f32, priv far_half: f32,
     pub houses: Vec<House>,
 }
@@ -197,15 +197,28 @@ pub fn Engine.landscape(mut engine: Engine, near: Grid, far: Grid, move houses: 
     engine.gpu.upload(near_material, near.material.view_of())?
     engine.gpu.upload(far_height, far.height.view_of())?
     engine.gpu.upload(far_material, far.material.view_of())?
-    Landscape { near_height, near_material, far_height, far_material, near_res: near.res, far_res: far.res,
+    Landscape { near_height, near_material, bare_height: near_height, bare_material: near_material, far_height, far_material, near_res: near.res, far_res: far.res,
         near_half: near.half, far_half: far.half, houses }
 }
 
-/// Draws the landscape over the whole frame, colour and depth.
-pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera, look: Look, t: f64, marks: Marks) needs { Native } fails { Failure } {
+/// Gives the near grid as it is without its buildings, for shots that draw them as solids.
+pub fn Engine.bare_ground(mut engine: Engine, mut land: Landscape, bare: Grid) needs { Native } fails { Failure } {
+    let height = engine.gpu.alloc(bare.res * bare.res * 4)?
+    let material = engine.gpu.alloc(bare.res * bare.res * 4)?
+    engine.gpu.upload(height, bare.height.view_of())?
+    engine.gpu.upload(material, bare.material.view_of())?
+    land.bare_height = height
+    land.bare_material = material
+}
+
+/// Draws the landscape over the whole frame, colour and depth. With `solid`, the buildings are left
+/// out, to be drawn as solids.
+pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera, look: Look, t: f64, marks: Marks, solid: bool = false) needs { Native } fails { Failure } {
     let p = Land {
         color: engine.color, depth: engine.depth,
-        near_height: land.near_height, near_material: land.near_material,
+        near_height: if solid { land.bare_height } else { land.near_height },
+        near_material: if solid { land.bare_material } else { land.near_material },
+        cast_height: land.near_height, solid: if solid { 1i32 } else { 0i32 },
         far_height: land.far_height, far_material: land.far_material, lattice: engine.lattice,
         w: engine.width.to_i32(), h: engine.height.to_i32(), near_res: land.near_res.to_i32(), far_res: land.far_res.to_i32(),
         near_half: land.near_half, far_half: land.far_half, t: t.to_f32(),
