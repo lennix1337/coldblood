@@ -1,0 +1,67 @@
+/// Kernel parameter blocks. Each mirrors the struct of the same role in `kernels/*.cu`.
+namespace coldblood
+
+@repr(C) @derive(Copy)
+pub struct CameraParams {
+    pub eye: [f32; 3] = [0.0; 3],
+    pub forward: [f32; 3] = [0.0; 3],
+    pub right: [f32; 3] = [0.0; 3],
+    pub up: [f32; 3] = [0.0; 3],
+    pub focal: f32 = 1.0,
+}
+
+@repr(C)
+pub struct Land {
+    pub color: u64 = 0, pub depth: u64 = 0,
+    pub near_height: u64 = 0, pub near_material: u64 = 0, pub far_height: u64 = 0, pub far_material: u64 = 0, pub lattice: u64 = 0,
+    pub w: i32 = 0, pub h: i32 = 0, pub near_res: i32 = 0, pub far_res: i32 = 0,
+    pub near_half: f32 = 0.0, pub far_half: f32 = 0.0, pub t: f32 = 0.0, pub pad0: f32 = 0.0,
+    pub cam: CameraParams = CameraParams {},
+    pub sun: [f32; 3] = [0.0; 3], pub sun_color: [f32; 3] = [0.0; 3], pub zenith: [f32; 3] = [0.0; 3],
+    pub horizon: [f32; 3] = [0.0; 3], pub fog: [f32; 3] = [0.0; 3],
+    pub fog_density: f32 = 0.0, pub fog_falloff: f32 = 0.0, pub clouds: f32 = 0.0, pub ground_snow: f32 = 0.0,
+    pub ice: f32 = 0.0, pub windows: f32 = 0.0, pub wind: [f32; 2] = [0.0; 2],
+    pub ground: [f32; 3] = [0.0; 3], pub rock: [f32; 3] = [0.0; 3], pub foliage: [f32; 3] = [0.0; 3],
+    pub rime: f32 = 1.0,
+    pub solid: i32 = 0, pub houses_n: i32 = 0, pub lamps_n: i32 = 0, pub men_n: i32 = 0, pub prints_n: i32 = 0, pub pad1: i32 = 0,
+    pub houses: [f32; 96] = [0.0; 96],
+    pub lamps: [f32; 168] = [0.0; 168],
+    pub men: [f32; 32] = [0.0; 32],
+    pub prints: [f32; 128] = [0.0; 128],
+}
+
+@repr(C)
+pub struct Splat {
+    pub image: u64 = 0, pub depth: u64 = 0, pub particles: u64 = 0, pub cover: u64 = 0, pub paint: u64 = 0,
+    pub count: i32 = 0, pub w: i32 = 0, pub h: i32 = 0, pub soft: i32 = 0,
+}
+
+@repr(C)
+pub struct Bloom {
+    pub image: u64 = 0, pub small_a: u64 = 0, pub small_b: u64 = 0, pub out: u64 = 0,
+    pub w: i32 = 0, pub h: i32 = 0, pub sw: i32 = 0, pub sh: i32 = 0, pub first: i32 = 0,
+    pub exposure: f32 = 1.0, pub amount: f32 = 0.0, pub pad: f32 = 0.0,
+}
+
+@repr(C)
+pub struct GradeParams {
+    pub image: u64 = 0, pub bloom: u64 = 0, pub frame: u64 = 0,
+    pub w: i32 = 0, pub h: i32 = 0, pub seed: u32 = 0,
+    pub exposure: f32 = 1.0, pub bloom_amount: f32 = 0.0, pub saturation: f32 = 1.0, pub contrast: f32 = 1.0,
+    pub vignette: f32 = 0.0, pub grain: f32 = 0.0, pub lift: f32 = 0.0, pub fade: f32 = 1.0,
+    pub shadow: [f32; 3] = [1.0; 3], pub light: [f32; 3] = [1.0; 3],
+}
+
+@repr(C)
+pub struct StampParams {
+    pub frame: u64 = 0, pub mark: u64 = 0,
+    pub w: i32 = 0, pub h: i32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub mw: i32 = 0, pub mh: i32 = 0,
+    pub alpha: f32 = 1.0, pub color: [f32; 3] = [0.0; 3],
+}
+
+@repr(C)
+pub struct PlateParams {
+    pub frame: u64 = 0,
+    pub w: i32 = 0, pub h: i32 = 0, pub x0: i32 = 0, pub y0: i32 = 0, pub x1: i32 = 0, pub y1: i32 = 0,
+    pub cx: f32 = 0.0, pub cy: f32 = 0.0, pub rx: f32 = 1.0, pub ry: f32 = 1.0, pub strength: f32 = 0.0,
+}

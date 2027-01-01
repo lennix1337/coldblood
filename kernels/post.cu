@@ -1,0 +1,162 @@
+// Bloom, filmic curve, colour grade, vignette, grain and the 8-bit overlays (labels, plates).
+
+struct Bloom {
+    u64 image, small_a, small_b, out;
+    int w, h, sw, sh, first;
+    float exposure, amount, pad;
+};
+
+// Mean of the clipped highlights over each low-resolution cell.
+extern "C" __global__ void bloom_down(const Bloom* B) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= B->sw || y >= B->sh) return;
+    int x0 = (int)((long long)x * B->w / B->sw), x1 = (int)(((long long)(x + 1) * B->w + B->sw - 1) / B->sw);
+    int y0 = (int)((long long)y * B->h / B->sh), y1 = (int)(((long long)(y + 1) * B->h + B->sh - 1) / B->sh);
+    const float* image = (const float*)B->image;
+    v3 sum = splat3(0.0f);
+    for (int j = y0; j < y1; j++)
+        for (int i = x0; i < x1; i++) {
+            v3 c = read3(image, (u64)j * B->w + i) * B->exposure;
+            sum = sum + mk(fmaxf(c.x - 0.9f, 0.0f), fmaxf(c.y - 0.9f, 0.0f), fmaxf(c.z - 0.9f, 0.0f));
+        }
+    write3((float*)B->small_a, (u64)y * B->sw + x, sum * (1.0f / ((x1 - x0) * (y1 - y0))));
+}
+
+__device__ inline float tap(int k) { return k == 2 ? 6.0f / 16.0f : (k == 1 || k == 3) ? 4.0f / 16.0f : 1.0f / 16.0f; }
+
+extern "C" __global__ void bloom_blur_x(const Bloom* B) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= B->sw || y >= B->sh) return;
+    v3 sum = splat3(0.0f);
+    for (int k = 0; k < 5; k++) sum = sum + read3((const float*)B->small_a, (u64)y * B->sw + min(max(x + k - 2, 0), B->sw - 1)) * tap(k);
+    write3((float*)B->small_b, (u64)y * B->sw + x, sum);
+}
+
+extern "C" __global__ void bloom_blur_y(const Bloom* B) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= B->sw || y >= B->sh) return;
+    v3 sum = splat3(0.0f);
+    for (int k = 0; k < 5; k++) sum = sum + read3((const float*)B->small_b, (u64)min(max(y + k - 2, 0), B->sh - 1) * B->sw + x) * tap(k);
+    write3((float*)B->small_a, (u64)y * B->sw + x, sum);
+}
+
+// Bilinear up-sampling (pixel centres aligned) added to `out`; `first` overwrites it.
+extern "C" __global__ void bloom_up(const Bloom* B) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= B->w || y >= B->h) return;
+    float sx = fmaxf((x + 0.5f) * ((float)B->sw / B->w) - 0.5f, 0.0f);
+    float sy = fmaxf((y + 0.5f) * ((float)B->sh / B->h) - 0.5f, 0.0f);
+    int x0 = (int)sx, y0 = (int)sy;
+    int x1 = min(x0 + 1, B->sw - 1), y1 = min(y0 + 1, B->sh - 1);
+    float fx = sx - x0, fy = sy - y0;
+    const float* s = (const float*)B->small_a;
+    v3 c = (read3(s, (u64)y0 * B->sw + x0) * (1.0f - fx) + read3(s, (u64)y0 * B->sw + x1) * fx) * (1.0f - fy) +
+           (read3(s, (u64)y1 * B->sw + x0) * (1.0f - fx) + read3(s, (u64)y1 * B->sw + x1) * fx) * fy;
+    u64 i = (u64)y * B->w + x;
+    float* out = (float*)B->out;
+    write3(out, i, B->first ? c : read3(out, i) + c);
+}
+
+struct Grade {
+    u64 image, bloom, frame;  // frame: w*h*3 bytes
+    int w, h;
+    u32 seed;
+    float exposure, bloom_amount, saturation, contrast, vignette, grain, lift, fade;
+    float shadow[3], light[3];
+};
+
+__device__ inline u32 mix32(u32 x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+// A seeded standard normal value per grain cell.
+__device__ inline float gauss(u32 seed, int x, int y) {
+    u32 a = mix32(seed ^ mix32((u32)x * 73856093u ^ mix32((u32)y)));
+    u32 b = mix32(a + 0x9e3779b9u);
+    float u1 = ((a >> 8) + 1) * (1.0f / 16777216.0f), u2 = (b >> 8) * (1.0f / 16777216.0f);
+    return sqrtf(-2.0f * logf(u1)) * cosf(6.28318530718f * u2);
+}
+
+extern "C" __global__ void grade(const Grade* G) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= G->w || y >= G->h) return;
+    u64 i = (u64)y * G->w + x;
+    v3 c = read3((const float*)G->image, i) * G->exposure;
+    if (G->bloom_amount != 0.0f) c = c + read3((const float*)G->bloom, i) * G->bloom_amount;
+    float v[3] = {c.x, c.y, c.z};
+    // ACES fitted curve, then display gamma.
+    for (int k = 0; k < 3; k++) {
+        float s = v[k];
+        s = (s * (2.51f * s + 0.03f)) / (s * (2.43f * s + 0.59f) + 0.14f);
+        v[k] = powf(clamp01(s), 1.0f / 2.2f);
+    }
+    float luma = v[0] * 0.2126f + v[1] * 0.7152f + v[2] * 0.0722f;
+    float t = step(0.05f, 0.75f, luma);
+    float xx = -1.0f + 2.0f * x / (G->w - 1), yy = -1.0f + 2.0f * y / (G->h - 1);
+    float r = sqrtf(xx * xx * 0.85f + yy * yy * 0.7f);
+    float dark = 1.0f - G->vignette * step(0.45f, 1.35f, r);
+    float noise_value = 0.0f;
+    if (G->grain != 0.0f) {
+        int sw = G->w / 2, sh = G->h / 2;
+        float sx = fmaxf((x + 0.5f) * ((float)sw / G->w) - 0.5f, 0.0f);
+        float sy = fmaxf((y + 0.5f) * ((float)sh / G->h) - 0.5f, 0.0f);
+        int x0 = (int)sx, y0 = (int)sy;
+        int x1 = min(x0 + 1, sw - 1), y1 = min(y0 + 1, sh - 1);
+        float fx = sx - x0, fy = sy - y0;
+        noise_value = (gauss(G->seed, x0, y0) * (1.0f - fx) + gauss(G->seed, x1, y0) * fx) * (1.0f - fy) +
+                      (gauss(G->seed, x0, y1) * (1.0f - fx) + gauss(G->seed, x1, y1) * fx) * fy;
+    }
+    unsigned char* frame = (unsigned char*)G->frame;
+    for (int k = 0; k < 3; k++) {
+        float s = luma + (v[k] - luma) * G->saturation;
+        s = s * (G->shadow[k] * (1.0f - t) + G->light[k] * t);
+        s = (s - 0.45f) * G->contrast + 0.45f + G->lift * (1.0f - s);
+        s = s * dark;
+        if (G->grain != 0.0f) s = s + G->grain * noise_value * (1.0f - luma * 0.6f);
+        frame[3 * i + k] = (unsigned char)(clamp01(s * G->fade) * 255.0f + 0.5f);
+    }
+}
+
+// A label (ink and soft shadow coverage) composited on the finished 8-bit frame.
+struct Stamp {
+    u64 frame, mark;  // mark: mw*mh*2 floats
+    int w, h, x, y, mw, mh;
+    float alpha, color[3];
+};
+
+extern "C" __global__ void stamp(const Stamp* S) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x, j = blockIdx.y * blockDim.y + threadIdx.y;
+    if (i >= S->mw || j >= S->mh) return;
+    int x = S->x + i, y = S->y + j;
+    if (x < 0 || x >= S->w || y < 0 || y >= S->h) return;
+    const float* mark = (const float*)S->mark + 2 * ((u64)j * S->mw + i);
+    float ink = mark[0] * S->alpha, shadow = mark[1] * S->alpha * 0.75f;
+    unsigned char* p = (unsigned char*)S->frame + 3 * ((u64)y * S->w + x);
+    for (int k = 0; k < 3; k++) {
+        float c = p[k];
+        c = c * (1.0f - shadow);
+        c = c * (1.0f - ink) + S->color[k] * ink;
+        p[k] = (unsigned char)clampf(c, 0.0f, 255.0f);
+    }
+}
+
+// Darkens a soft-edged patch so that light text reads over bright ground.
+struct Plate {
+    u64 frame;
+    int w, h, x0, y0, x1, y1;
+    float cx, cy, rx, ry, strength;
+};
+
+extern "C" __global__ void plate(const Plate* P) {
+    int x = P->x0 + blockIdx.x * blockDim.x + threadIdx.x, y = P->y0 + blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= P->x1 || y >= P->y1) return;
+    float dx = (x - P->cx) / P->rx, dy = (y - P->cy) / P->ry;
+    float shade = 1.0f - P->strength * expf(-(dx * dx * dx * dx * 0.7f + dy * dy * dy * dy * 0.7f));
+    unsigned char* p = (unsigned char*)P->frame + 3 * ((u64)y * P->w + x);
+    for (int k = 0; k < 3; k++) p[k] = (unsigned char)((float)p[k] * shade);
+}

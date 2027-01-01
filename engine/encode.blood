@@ -1,0 +1,36 @@
+/// Video out: raw frames piped to ffmpeg's NVENC H.264 encoder, bt709.
+namespace coldblood
+
+pub struct Encoder { priv child: std.sys.IoChild }
+
+pub fn Encoder.open(ffmpeg: str, path: str, width: u64, height: u64, fps: u64) -> Encoder needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(ffmpeg)
+    for a in ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${width}x${height}",
+        "-r", "$fps", "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+        "-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0", "-maxrate", "20M",
+        "-bufsize", "40M", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-f", "mp4", path.clone()] {
+        cmd.args.push(a.clone())
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    Encoder { child: std.sys.spawn_io(cmd, options)? }
+}
+
+pub fn Encoder.write(mut encoder: Encoder, frame: [u8]) fails { std.sys.IoError } {
+    encoder.child.write_all(frame)?
+}
+
+pub fn Encoder.close(move encoder: Encoder) needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let Encoder { child } = move encoder
+    child.close_stdin()
+    let exit = child.wait()?
+    if exit != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "ffmpeg failed" } }
+}
+
+/// Kills the encoder when a render stops half way.
+pub fn Encoder.abort(move encoder: Encoder) needs { std.sys.Process } {
+    let Encoder { child } = move encoder
+    child.abort()
+}

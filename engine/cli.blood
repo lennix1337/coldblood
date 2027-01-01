@@ -1,0 +1,59 @@
+/// The command line every scene shares: where the tools are, what to render.
+namespace coldblood
+
+/// The word after `name`, or `fallback`.
+pub fn option(args: [str], name: str, fallback: str) -> str {
+    for i in 0u64..args.len() {
+        if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() }
+    }
+    fallback.clone()
+}
+
+pub fn flag(args: [str], name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+/// The `kernels` folder beside the program, so a build runs from any directory.
+priv fn beside_program() -> str needs { std.sys.Env } {
+    let found = std.os.argv0_bytes()
+    let program = match move found {
+        .Some(bytes) => bytes.into_str_lossy(),
+        .None => "",
+    }
+    let bytes: [u8] = program
+    let cut: u64 = 0
+    for i in 0u64..bytes.len() {
+        if bytes[i] == 47u8 || bytes[i] == 92u8 { cut = i + 1 }
+    }
+    "${program[0u64..cut]}kernels"
+}
+
+/// `--ffmpeg PATH`, `--nvrtc DLL`, `--kernels DIR`.
+pub fn Tools.from_args(args: [str]) -> Tools needs { std.sys.Env } {
+    Tools {
+        ffmpeg: option(args, "--ffmpeg", "ffmpeg"),
+        nvrtc: option(args, "--nvrtc", "nvrtc64_120_0.dll"),
+        kernels: option(args, "--kernels", beside_program()),
+    }
+}
+
+/// `--out DIR`, `--only shot,shot`, `--at seconds,seconds`, `--force`.
+pub fn Job.from_args(args: [str]) -> Job fails { std.Malformed } {
+    let job = Job { out: option(args, "--out", "out"), force: flag(args, "--force") }
+    let only = option(args, "--only", "")
+    if only.len > 0 {
+        for name in only.split(",") {
+            job.only.push(name.clone())
+        }
+    }
+    let stills = option(args, "--at", "")
+    if stills.len > 0 {
+        for text in stills.split(",") {
+            job.stills.push(std.num.parse_f64(text)?)
+        }
+    }
+    job
+}

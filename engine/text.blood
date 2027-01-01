@@ -1,0 +1,245 @@
+/// Text: TrueType outlines rasterized once per label, kept on the card, composited with a soft shadow.
+namespace coldblood
+
+/// A label on the card: white ink and shadow coverage.
+@derive(Copy)
+pub struct Mark { pub width: u64, pub height: u64, priv buffer: u64 }
+
+/// A font file held in memory.
+pub struct Font { priv bytes: Vec<u8> }
+
+pub fn Font.load(path: str) -> Font needs { std.sys.Fs } fails { std.sys.IoError } {
+    Font { bytes: std.sys.Fs.read(path)? }
+}
+
+/// Signed-area accumulation of line segments: exact coverage of each pixel.
+priv struct Raster { width: u64, height: u64, cells: Vec<f32> }
+
+priv fn Raster.line(mut r: Raster, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if std.f32.abs(y0 - y1) < 0.000001 { return }
+    let dir: f32 = if y0 < y1 { 1.0 } else { -1.0 }
+    let (ax, ay, bx, by) = if y0 < y1 { (x0, y0, x1, y1) } else { (x1, y1, x0, y0) }
+    let dxdy = (bx - ax) / (by - ay)
+    let x = ax
+    let first = std.f32.floor(std.f32.max(ay, 0.0)).to_u64()
+    if ay < 0.0 { x = x - ay * dxdy }
+    let last = std.num.min(std.f32.ceil(by).to_u64(), r.height)
+    for y in first..last {
+        let row = y * r.width
+        let dy = std.f32.min((y + 1).to_f32(), by) - std.f32.max(y.to_f32(), ay)
+        let xnext = x + dxdy * dy
+        let d = dy * dir
+        let (left, right) = if x < xnext { (x, xnext) } else { (xnext, x) }
+        let lf = std.f32.floor(left)
+        let li = lf.to_u64()
+        let rc = std.f32.ceil(right)
+        let ri = rc.to_u64()
+        if li + 2 < r.width && ri + 1 < r.width {
+            if ri <= li + 1 {
+                let mid = 0.5 * (x + xnext) - lf
+                r.cells[row + li] = r.cells[row + li] + d - d * mid
+                r.cells[row + li + 1] = r.cells[row + li + 1] + d * mid
+            } else {
+                let s = 1.0 / (right - left)
+                let lfrac = left - lf
+                let a0 = 0.5 * s * (1.0 - lfrac) * (1.0 - lfrac)
+                let rfrac = right - rc + 1.0
+                let am = 0.5 * s * rfrac * rfrac
+                r.cells[row + li] = r.cells[row + li] + d * a0
+                if ri == li + 2 {
+                    r.cells[row + li + 1] = r.cells[row + li + 1] + d * (1.0 - a0 - am)
+                } else {
+                    let a1 = s * (1.5 - lfrac)
+                    r.cells[row + li + 1] = r.cells[row + li + 1] + d * (a1 - a0)
+                    for xi in (li + 2)..(ri - 1) {
+                        r.cells[row + xi] = r.cells[row + xi] + d * s
+                    }
+                    let a2 = a1 + (ri - li - 3).to_f32() * s
+                    r.cells[row + ri - 1] = r.cells[row + ri - 1] + d * (1.0 - a2 - am)
+                }
+                r.cells[row + ri] = r.cells[row + ri] + d * am
+            }
+        }
+        x = xnext
+    }
+}
+
+priv fn Raster.coverage(r: Raster) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(r.width * r.height)
+    for y in 0u64..r.height {
+        let sum: f32 = 0.0
+        for x in 0u64..r.width {
+            sum = sum + r.cells[y * r.width + x]
+            out.push(std.f32.min(std.f32.abs(sum), 1.0))
+        }
+    }
+    out
+}
+
+/// Places one glyph outline (font units, y up) into the raster.
+priv struct Pen { raster: Raster, scale: f32, ox: f32, oy: f32, x: f32, y: f32, sx: f32, sy: f32 }
+
+priv fn Pen.to(mut pen: Pen, x: f32, y: f32) {
+    pen.raster.line(pen.x, pen.y, x, y)
+    pen.x = x
+    pen.y = y
+}
+
+priv impl text.font.OutlineSink for Pen {
+    fn move_to(mut sink: Pen, x: f32, y: f32) {
+        sink.x = sink.ox + x * sink.scale
+        sink.y = sink.oy - y * sink.scale
+        sink.sx = sink.x
+        sink.sy = sink.y
+    }
+    fn line_to(mut sink: Pen, x: f32, y: f32) { sink.to(sink.ox + x * sink.scale, sink.oy - y * sink.scale) }
+    fn quad_to(mut sink: Pen, cx: f32, cy: f32, x: f32, y: f32) {
+        let x0 = sink.x
+        let y0 = sink.y
+        let x1 = sink.ox + cx * sink.scale
+        let y1 = sink.oy - cy * sink.scale
+        let x2 = sink.ox + x * sink.scale
+        let y2 = sink.oy - y * sink.scale
+        for i in 1u64..=8u64 {
+            let t = i.to_f32() / 8.0
+            let u = 1.0 - t
+            sink.to(u * u * x0 + 2.0 * u * t * x1 + t * t * x2, u * u * y0 + 2.0 * u * t * y1 + t * t * y2)
+        }
+    }
+    fn cubic_to(mut sink: Pen, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        let x0 = sink.x
+        let y0 = sink.y
+        let x1 = sink.ox + c1x * sink.scale
+        let y1 = sink.oy - c1y * sink.scale
+        let x2 = sink.ox + c2x * sink.scale
+        let y2 = sink.oy - c2y * sink.scale
+        let x3 = sink.ox + x * sink.scale
+        let y3 = sink.oy - y * sink.scale
+        for i in 1u64..=12u64 {
+            let t = i.to_f32() / 12.0
+            let u = 1.0 - t
+            sink.to(u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3,
+                u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3)
+        }
+    }
+    fn close(mut sink: Pen) { sink.to(sink.sx, sink.sy) }
+}
+
+/// Area down-sampling, a five-tap blur and bilinear up-sampling of a single channel.
+priv fn soften(source: [f32], w: u64, h: u64, radius: f32) -> Vec<f32> {
+    let factor = std.f32.max(radius / 2.0, 1.0)
+    let sw = std.num.max((w.to_f32() / factor).to_u64(), 1u64)
+    let sh = std.num.max((h.to_f32() / factor).to_u64(), 1u64)
+    let small: Vec<f32> = Vec.with_capacity<f32>(sw * sh)
+    for j in 0u64..sh {
+        let y0 = j * h / sh
+        let y1 = ((j + 1) * h + sh - 1) / sh
+        for i in 0u64..sw {
+            let x0 = i * w / sw
+            let x1 = ((i + 1) * w + sw - 1) / sw
+            let sum: f32 = 0.0
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    sum = sum + source[y * w + x]
+                }
+            }
+            small.push(sum / ((y1 - y0) * (x1 - x0)).to_f32())
+        }
+    }
+    let taps: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625]
+    let across: Vec<f32> = Vec.with_capacity<f32>(sw * sh)
+    for j in 0u64..sh {
+        for i in 0u64..sw {
+            let sum: f32 = 0.0
+            for k in 0u64..5u64 {
+                let x = std.num.min(std.num.max(i + k, 2u64) - 2, sw - 1)
+                sum = sum + small[j * sw + x] * taps[k]
+            }
+            across.push(sum)
+        }
+    }
+    for j in 0u64..sh {
+        for i in 0u64..sw {
+            let sum: f32 = 0.0
+            for k in 0u64..5u64 {
+                let y = std.num.min(std.num.max(j + k, 2u64) - 2, sh - 1)
+                sum = sum + across[y * sw + i] * taps[k]
+            }
+            small[j * sw + i] = sum
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    for y in 0u64..h {
+        let sy = std.f32.max((y.to_f32() + 0.5) * (sh.to_f32() / h.to_f32()) - 0.5, 0.0)
+        let y0 = sy.to_u64()
+        let y1 = std.num.min(y0 + 1, sh - 1)
+        let fy = sy - y0.to_f32()
+        for x in 0u64..w {
+            let sx = std.f32.max((x.to_f32() + 0.5) * (sw.to_f32() / w.to_f32()) - 0.5, 0.0)
+            let x0 = sx.to_u64()
+            let x1 = std.num.min(x0 + 1, sw - 1)
+            let fx = sx - x0.to_f32()
+            let a = small[y0 * sw + x0] * (1.0 - fx) + small[y0 * sw + x1] * fx
+            let b = small[y1 * sw + x0] * (1.0 - fx) + small[y1 * sw + x1] * fx
+            out.push(a * (1.0 - fy) + b * fy)
+        }
+    }
+    out
+}
+
+/// Rasterizes `value` at `size` pixels with `spacing` extra pixels after each character.
+pub fn Engine.label(mut engine: Engine, font: Font, value: str, size: u64, spacing: u64 = 1) -> Mark needs { Native } fails { Failure } {
+    let face = try { text.font.Face.from_bytes(font.bytes.view_of())? } catch { e => fail Failure { what: text.font.Error.message(e) } }
+    let metrics = face.metrics()
+    let scale = size.to_f32() / metrics.units_per_em.to_f32()
+    let ascent = std.f32.ceil(metrics.ascent.to_f32() * scale)
+    let total: f32 = 0.0
+    let glyphs: Vec<(text.font.GlyphId, f32)> = []
+    for c in value.chars() {
+        let id = face.glyph_id(c) ?? text.font.GlyphId.NOTDEF
+        // Hinted advances are whole pixels.
+        let advance = std.f32.round(face.advance_width(id).to_f32() * scale)
+        glyphs.push((id, advance))
+        total = total + advance + spacing.to_f32()
+    }
+    let width = total.to_u64() + 24
+    let height = size * 3 / 2 + 24
+    let pen = Pen {
+        raster: Raster { width: width + 2, height, cells: Vec.filled<f32>((width + 2) * height, 0.0) },
+        scale, ox: 12.0, oy: 12.0 + ascent, x: 0.0, y: 0.0, sx: 0.0, sy: 0.0,
+    }
+    let scratch = text.font.Scratch.new()
+    for (id, advance) in glyphs {
+        try { face.outline_into(id, mut scratch, mut pen)? } catch { e => fail Failure { what: text.font.Error.message(e) } }
+        pen.ox = pen.ox + advance + spacing.to_f32()
+    }
+    let covered = pen.raster.coverage()
+    let ink: Vec<f32> = Vec.with_capacity<f32>(width * height)
+    for y in 0u64..height {
+        for x in 0u64..width {
+            let v = covered[y * (width + 2) + x]
+            ink.push(std.f32.round(v * 255.0) / 255.0)
+        }
+    }
+    let shadow = soften(ink.view_of(), width, height, 8.0)
+    let pairs: Vec<f32> = Vec.with_capacity<f32>(width * height * 2)
+    for i in 0u64..(width * height) {
+        pairs.push(ink[i])
+        pairs.push(std.f32.clamp(shadow[i] * 2.2, 0.0, 1.0))
+    }
+    let buffer = engine.gpu.alloc(width * height * 8)?
+    engine.gpu.upload(buffer, pairs.view_of())?
+    Mark { width, height, buffer }
+}
+
+/// Composites a label on the finished frame; x, y is its top-left corner. `color` is 8-bit sRGB.
+pub fn Engine.stamp(mut engine: Engine, mark: Mark, x: i64, y: i64, alpha: f32, color: Vec3 = Vec3 { x: 236.0, y: 232.0, z: 224.0 }) needs { Native } fails { Failure } {
+    if alpha <= 0.0 { return }
+    let cx = std.num.max(0i64, std.num.min(x, engine.width.to_i64() - mark.width.to_i64()))
+    let cy = std.num.max(0i64, std.num.min(y, engine.height.to_i64() - mark.height.to_i64()))
+    let p = StampParams {
+        frame: engine.frame, mark: mark.buffer, w: engine.width.to_i32(), h: engine.height.to_i32(),
+        x: cx.to_i32(), y: cy.to_i32(), mw: mark.width.to_i32(), mh: mark.height.to_i32(), alpha, color: color.array(),
+    }
+    engine.gpu.stamp(engine.kernels.stamp, p, mark.width, mark.height)?
+}

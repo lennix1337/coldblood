@@ -1,0 +1,93 @@
+/// The engine: one graphics card, buffers sized for one output format, allocated once.
+namespace coldblood
+
+/// Output format of a film. Any size works: 1920x1080, 1080x1920, 1080x1080.
+@derive(Copy)
+pub struct Format { pub width: u64 = 1920, pub height: u64 = 1080, pub fps: u64 = 30 }
+
+/// Where the external tools are. `kernels` is the folder with the `.cu` files.
+pub struct Tools { pub ffmpeg: str = "ffmpeg", pub nvrtc: str = "nvrtc64_120_0.dll", pub kernels: str = "kernels" }
+
+priv struct Kernels {
+    land: u64, splat_clear: u64, splat_add: u64, splat_over: u64,
+    bloom_down: u64, blur_x: u64, blur_y: u64, bloom_up: u64, grade: u64, stamp: u64, plate: u64,
+}
+
+pub struct Engine {
+    pub width: u64,
+    pub height: u64,
+    pub fps: u64,
+    pub ffmpeg: str,
+    priv gpu: Gpu,
+    priv kernels: Kernels,
+    priv color: u64,
+    priv depth: u64,
+    priv frame: u64,
+    priv cover: u64,
+    priv paint: u64,
+    priv particles: u64,
+    priv bloom_a: u64,
+    priv bloom_b: u64,
+    priv bloom: u64,
+    priv lattice: u64,
+    /// Reused host staging buffers.
+    priv scratch: Vec<f32>,
+    priv pixels: Vec<u8>,
+    priv marks: Vec<Mark>,
+}
+
+pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
+    let sources: Vec<str> = []
+    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu"] {
+        sources.push(std.sys.Fs.read_text("${tools.kernels}/$name")?)
+    }
+    let gpu = Gpu.open(tools.nvrtc, sources.view_of())?
+    let kernels = Kernels {
+        land: gpu.kernel("land")?,
+        splat_clear: gpu.kernel("splat_clear")?,
+        splat_add: gpu.kernel("splat_add")?,
+        splat_over: gpu.kernel("splat_over")?,
+        bloom_down: gpu.kernel("bloom_down")?,
+        blur_x: gpu.kernel("bloom_blur_x")?,
+        blur_y: gpu.kernel("bloom_blur_y")?,
+        bloom_up: gpu.kernel("bloom_up")?,
+        grade: gpu.kernel("grade")?,
+        stamp: gpu.kernel("stamp")?,
+        plate: gpu.kernel("plate")?,
+    }
+    let n = format.width * format.height
+    // The widest low-resolution bloom buffer: a seventh of the frame on each side.
+    let small = (format.width / 4 + 1) * (format.height / 4 + 1)
+    let color = gpu.alloc(n * 12)?
+    let depth = gpu.alloc(n * 4)?
+    let frame = gpu.alloc(n * 3)?
+    let cover = gpu.alloc(n * 4)?
+    let paint = gpu.alloc(n * 12)?
+    let particles = gpu.alloc(MAX_PARTICLES * 40)?
+    let bloom_a = gpu.alloc(small * 12)?
+    let bloom_b = gpu.alloc(small * 12)?
+    let bloom = gpu.alloc(n * 12)?
+    let lattice = gpu.alloc(512 * 512 * 4)?
+    let table = uniform_table(1604u32, 512u64 * 512u64)
+    gpu.upload(lattice, table.view_of())?
+    Engine {
+        width: format.width, height: format.height, fps: format.fps, ffmpeg: tools.ffmpeg.clone(),
+        gpu, kernels, color, depth, frame, cover, paint, particles, bloom_a, bloom_b, bloom, lattice,
+        scratch: Vec.with_capacity<f32>(MAX_PARTICLES * 10),
+        pixels: Vec.filled<u8>(n * 3, 0u8),
+        marks: [],
+    }
+}
+
+/// Finished 8-bit RGB frame, copied from the card into the same host buffer every time.
+pub fn Engine.read_frame(mut engine: Engine) needs { Native } fails { Failure } {
+    engine.gpu.download(engine.frame, mut engine.pixels)?
+}
+
+pub fn Engine.frame_bytes(engine: Engine) -> [u8] from { engine } { engine.pixels.view_of() }
+
+/// Device memory in use by every process, and this engine's own allocations, in bytes.
+pub fn Engine.memory(engine: Engine) -> (u64, u64) needs { Native } fails { Failure } {
+    let (used, _) = engine.gpu.memory()?
+    (used, engine.gpu.allocated)
+}

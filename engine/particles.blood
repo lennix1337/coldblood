@@ -1,0 +1,100 @@
+/// Particle module: splats, chimney smoke and falling snow.
+namespace coldblood
+
+/// A dot (or a streak along dx, dy) in screen pixels with a view depth.
+@derive(Copy)
+pub struct Particle { pub x: f32, pub y: f32, pub z: f32, pub radius: f32, pub alpha: f32, pub color: Vec3, pub dx: f32 = 0.0, pub dy: f32 = 0.0 }
+
+pub const MAX_PARTICLES: u64 = 40000
+
+/// Composites the particles over the frame, hidden where the landscape is nearer.
+pub fn Engine.splat(mut engine: Engine, particles: [Particle], soft: bool = false) needs { Native } fails { Failure } {
+    let count = std.num.min(particles.len(), MAX_PARTICLES)
+    if count == 0 { return }
+    engine.scratch.clear()
+    for i in 0u64..count {
+        let q = particles[i]
+        engine.scratch.push(q.x)
+        engine.scratch.push(q.y)
+        engine.scratch.push(q.z)
+        engine.scratch.push(q.radius)
+        engine.scratch.push(q.alpha)
+        engine.scratch.push(q.color.x)
+        engine.scratch.push(q.color.y)
+        engine.scratch.push(q.color.z)
+        engine.scratch.push(q.dx)
+        engine.scratch.push(q.dy)
+    }
+    engine.gpu.upload(engine.particles, engine.scratch.view_of())?
+    let p = Splat {
+        image: engine.color, depth: engine.depth, particles: engine.particles, cover: engine.cover, paint: engine.paint,
+        count: count.to_i32(), w: engine.width.to_i32(), h: engine.height.to_i32(), soft: if soft { 1i32 } else { 0i32 },
+    }
+    let pixels = engine.width * engine.height
+    engine.gpu.splat(engine.kernels.splat_clear, Splat { ..p }, pixels, 128u64)?
+    engine.gpu.splat(engine.kernels.splat_add, Splat { ..p }, count, 32u64)?
+    engine.gpu.splat(engine.kernels.splat_over, p, pixels, 128u64)?
+}
+
+priv fn wrap(a: f32, b: f32) -> f32 { a - std.f32.floor(a / b) * b }
+
+/// Smoke rising from `origins`, shaped by `seeds` (4 uniform values per puff).
+pub fn Engine.smoke(mut engine: Engine, seeds: [f32], puffs: u64, origins: [Vec3], camera: Camera, t: f64, wind_x: f32, wind_z: f32, tone: Vec3, strength: f32) needs { Native } fails { Failure } {
+    if origins.len() == 0 { return }
+    let time = t.to_f32()
+    let w = engine.width
+    let h = engine.height
+    let list: Vec<Particle> = Vec.with_capacity<Particle>(puffs)
+    for i in 0u64..puffs {
+        let g0 = seeds[4 * i]
+        let g1 = seeds[4 * i + 1]
+        let g2 = seeds[4 * i + 2]
+        let g3 = seeds[4 * i + 3]
+        let origin = origins[i % origins.len()]
+        let age = wrap(g0 + time * 0.09, 1.0)
+        let curl = std.f32.sin(age * 9.0 + g3 * 6.0 + time * 0.7) * age * 1.6
+        let drift = v3(wind_x * age * age * 11.0 + (g1 - 0.5) * age * 8.0 + curl, age * 11.0,
+            wind_z * age * age * 11.0 + (g2 - 0.5) * age * 8.0)
+        let at = camera.project(origin.add(drift), w, h)
+        let radius = std.f32.clamp(camera.focal * (0.5 + 2.6 * age) / std.f32.max(at.z, 1.0), 1.0, 45.0)
+        list.push(Particle { x: at.x, y: at.y, z: at.z, radius, alpha: strength * 0.10 * (1.0 - age), color: tone })
+    }
+    engine.splat(list.view_of())?
+}
+
+/// Snow falling in a box that follows the camera, with a second, denser shower close to the lens.
+pub fn Engine.snowfall(mut engine: Engine, seeds: [f32], amount: f32, camera: Camera, t: f64, wind_x: f32, wind_z: f32, tone: Vec3) needs { Native } fails { Failure } {
+    let total = seeds.len() / 4
+    let n = (std.f32.min(amount, 1.0) * total.to_f32()).to_u64()
+    let near_count = n / 5 + 1
+    let list: Vec<Particle> = Vec.with_capacity<Particle>(n + near_count)
+    let time = t.to_f32()
+    let w = engine.width
+    let h = engine.height
+    for k in 0u64..(n + near_count) {
+        let close = k >= n
+        let i = if close { total - near_count + (k - n) } else { k }
+        let g0 = seeds[4 * i]
+        let g1 = seeds[4 * i + 1]
+        let g2 = seeds[4 * i + 2]
+        let g3 = seeds[4 * i + 3]
+        let speed = v3(wind_x * 0.8, -1.3, wind_z * 0.8)
+        let fall = speed.scale(time * (0.7 + 0.6 * g3))
+        let box = if close { v3(14.0, 9.0, 14.0) } else { v3(50.0, 30.0, 50.0) }
+        let center = camera.eye.add(camera.forward.scale(if close { 6.0 } else { 22.0 }))
+        let local = v3(g0 * box.x, g1 * box.y, g2 * box.z).add(fall).sub(center)
+        if !close {
+            local = local.add(v3(std.f32.sin(time * 1.7 + g3 * 30.0), std.f32.sin(time * 2.3 + g3 * 17.0) * 0.4,
+                std.f32.cos(time * 1.3 + g3 * 40.0)).scale(0.32))
+        }
+        let pos = v3(wrap(local.x, box.x) - box.x / 2.0, wrap(local.y, box.y) - box.y / 2.0, wrap(local.z, box.z) - box.z / 2.0).add(center)
+        let at = camera.project(pos, w, h)
+        // Small and round; the few near the lens are wide, faint blurs.
+        let size = 0.006 + 0.011 * wrap(g3 * 7.31, 1.0)
+        let radius = std.f32.clamp(camera.focal * size / std.f32.max(at.z, 0.7), 0.8, 13.0)
+        let focus = std.f32.pow(2.6 / std.f32.max(radius, 2.6), 1.25)
+        let alpha = (0.5 + 0.45 * g3) * focus * step(0.9, 3.0, at.z) * (1.0 - step(30.0, 46.0, at.z))
+        list.push(Particle { x: at.x, y: at.y, z: at.z, radius, alpha, color: tone })
+    }
+    engine.splat(list.view_of(), true)?
+}

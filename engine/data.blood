@@ -1,0 +1,141 @@
+/// Files a scene reads: NumPy `.npy`/`.npz` arrays of 32-bit floats and WAV durations.
+namespace coldblood
+
+pub struct Array { pub shape: Vec<u64>, pub data: Vec<f32> }
+
+pub fn read_bytes(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.with_capacity(1024)
+    std.sys.Fs.read_into(path, mut data)?
+    data
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8u32) }
+priv fn u32_at(b: [u8], at: u64) -> u64 { u16_at(b, at) | (u16_at(b, at + 2) << 16u32) }
+priv fn u64_at(b: [u8], at: u64) -> u64 { u32_at(b, at) | (u32_at(b, at + 4) << 32u32) }
+
+priv fn same(a: [u8], b: str) -> bool {
+    let other: [u8] = b
+    if a.len() != other.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i] != other[i] { return false }
+    }
+    true
+}
+
+/// The bytes of one member of a zip archive (stored or deflated, with or without zip64 sizes).
+pub fn zip_member(zip: [u8], name: str) -> Vec<u8> fails { Failure } {
+    let end = zip.len() - 22
+    while u32_at(zip, end) != 0x06054b50u64 {
+        if end == 0 { fail Failure { what: "not a zip archive" } }
+        end -= 1
+    }
+    let count = u16_at(zip, end + 10)
+    let at = u32_at(zip, end + 16)
+    if at == 0xFFFF_FFFFu64 || count == 0xFFFFu64 {
+        let record = u64_at(zip, end - 20 + 8)
+        count = u64_at(zip, record + 32)
+        at = u64_at(zip, record + 48)
+    }
+    for _ in 0u64..count {
+        let method = u16_at(zip, at + 10)
+        let packed = u32_at(zip, at + 20)
+        let size = u32_at(zip, at + 24)
+        let name_len = u16_at(zip, at + 28)
+        let extra_len = u16_at(zip, at + 30)
+        let comment_len = u16_at(zip, at + 32)
+        let local = u32_at(zip, at + 42)
+        if same(zip[at + 46..at + 46 + name_len], name) {
+            let extra = at + 46 + name_len
+            let extra_end = extra + extra_len
+            while extra + 4 <= extra_end {
+                let id = u16_at(zip, extra)
+                let len = u16_at(zip, extra + 2)
+                if id == 1 {
+                    let field = extra + 4
+                    if size == 0xFFFF_FFFFu64 { size = u64_at(zip, field); field += 8 }
+                    if packed == 0xFFFF_FFFFu64 { packed = u64_at(zip, field); field += 8 }
+                    if local == 0xFFFF_FFFFu64 { local = u64_at(zip, field) }
+                }
+                extra += 4 + len
+            }
+            let start = local + 30 + u16_at(zip, local + 26) + u16_at(zip, local + 28)
+            let body = zip[start..start + packed]
+            if method == 0 { return body.to_vec() }
+            if method != 8 { fail Failure { what: "unsupported zip method in $name" } }
+            let out = try { std.compress.deflate.inflate(body, std.compress.deflate.Options { max_out: size, size_hint: size })? } catch {
+                _ => fail Failure { what: "cannot inflate $name" }
+            }
+            return out
+        }
+        at += 46 + name_len + extra_len + comment_len
+    }
+    fail Failure { what: "no member $name" }
+}
+
+/// A little-endian `<f4`, C-ordered `.npy` array.
+pub fn parse_npy(bytes: [u8]) -> Array fails { Failure } {
+    if bytes.len() < 10 || bytes[0] != 0x93u8 { fail Failure { what: "not a npy array" } }
+    let version = bytes[6]
+    let header_len = if version == 1u8 { u16_at(bytes, 8) } else { u32_at(bytes, 8) }
+    let start = if version == 1u8 { 10u64 } else { 12u64 }
+    let header = std.text.from_utf8_lossy(bytes[start..start + header_len])
+    if !header.contains("'<f4'") || !header.contains("'fortran_order': False") {
+        fail Failure { what: "only C-ordered float32 arrays are supported: $header" }
+    }
+    let text: [u8] = header
+    let i = header.len - 1
+    while i > 0 && text[i] != 40u8 { i -= 1 }
+    let shape: Vec<u64> = []
+    let value: u64 = 0
+    let digits = false
+    i += 1
+    while i < header.len {
+        let c = text[i]
+        if c >= 48u8 && c <= 57u8 {
+            value = value * 10 + (c - 48u8).to_u64()
+            digits = true
+        } else {
+            if digits { shape.push(value) }
+            value = 0
+            digits = false
+            if c == 41u8 { break }
+        }
+        i += 1
+    }
+    let count: u64 = 1
+    for d in shape { count = count * d }
+    let data: Vec<f32> = Vec.with_capacity<f32>(count)
+    let base = start + header_len
+    for k in 0u64..count {
+        data.push(std.f32.from_bits(u32_at(bytes, base + 4 * k).to_u32()))
+    }
+    Array { shape, data }
+}
+
+pub fn load_npz(path: str, member: str) -> Array needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let bytes = read_bytes(path)?
+    let body = zip_member(bytes.view_of(), "$member.npy")?
+    parse_npy(body.view_of())?
+}
+
+/// Duration of a PCM WAV file in seconds.
+pub fn wav_seconds(path: str) -> f64 needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let data = read_bytes(path)?
+    let b: [u8] = data.view_of()
+    let at: u64 = 12
+    let rate: u64 = 0
+    let align: u64 = 0
+    while at + 8 <= b.len() {
+        let len = u32_at(b, at + 4)
+        if same(b[at..at + 4], "fmt ") {
+            rate = u32_at(b, at + 12)
+            align = u16_at(b, at + 20)
+        }
+        if same(b[at..at + 4], "data") {
+            if rate == 0 || align == 0 { break }
+            return (len / align).to_f64() / rate.to_f64()
+        }
+        at += 8 + len + (len & 1u64)
+    }
+    fail Failure { what: "not a PCM WAV: $path" }
+}

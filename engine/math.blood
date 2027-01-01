@@ -1,0 +1,63 @@
+/// Vectors, easing and colour helpers.
+namespace coldblood
+
+@derive(Copy)
+pub struct Vec3 { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn Vec3.scale(a: Vec3, k: f32) -> Vec3 { v3(a.x * k, a.y * k, a.z * k) }
+pub fn Vec3.mul(a: Vec3, b: Vec3) -> Vec3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn Vec3.length(a: Vec3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn Vec3.unit(a: Vec3) -> Vec3 { a.scale(1.0 / std.f32.max(a.length(), 0.00000001)) }
+pub fn Vec3.array(a: Vec3) -> [f32; 3] { [a.x, a.y, a.z] }
+
+/// Linear-light colour from 8-bit sRGB values.
+pub fn rgb(r: f32, g: f32, b: f32) -> Vec3 {
+    v3(std.f32.pow(r / 255.0, 2.2), std.f32.pow(g / 255.0, 2.2), std.f32.pow(b / 255.0, 2.2))
+}
+
+pub fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+pub fn smooth(x: f64) -> f64 {
+    let k = clamp01(x)
+    k * k * (3.0 - 2.0 * k)
+}
+pub fn smoother(x: f64) -> f64 {
+    let k = clamp01(x)
+    k * k * k * (k * (k * 6.0 - 15.0) + 10.0)
+}
+pub fn lerp(a: f64, b: f64, k: f64) -> f64 { a + (b - a) * k }
+pub fn step(e0: f32, e1: f32, x: f32) -> f32 {
+    let k = std.f32.clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// Pinhole camera. World axes: x east, y up, z south. `width` is the output width in pixels.
+pub struct Camera { pub eye: Vec3, pub forward: Vec3, pub right: Vec3, pub up: Vec3, pub focal: f32 }
+
+pub fn Camera.look(eye: Vec3, aim: Vec3, fov: f64, width: u64, roll: f64 = 0.0) -> Camera {
+    let f = aim.sub(eye).unit()
+    let world_up = if std.f32.abs(f.y) > 0.999 { v3(0.0, 0.0, -1.0) } else { v3(0.0, 1.0, 0.0) }
+    let r = f.cross(world_up).unit()
+    let u = r.cross(f)
+    let radians = roll * 3.141592653589793 / 180.0
+    let c = std.f64.cos(radians).to_f32()
+    let s = std.f64.sin(radians).to_f32()
+    let focal = (width.to_f64() / 2.0 / std.f64.tan(fov * 3.141592653589793 / 180.0 / 2.0)).to_f32()
+    Camera { eye, forward: f, right: r.scale(c).add(u.scale(s)), up: u.scale(c).sub(r.scale(s)), focal }
+}
+
+pub fn Camera.params(camera: Camera) -> CameraParams {
+    CameraParams { eye: camera.eye.array(), forward: camera.forward.array(), right: camera.right.array(), up: camera.up.array(), focal: camera.focal }
+}
+
+/// Screen x, y and view depth of a world point, for an image of `w` x `h` pixels.
+pub fn Camera.project(camera: Camera, p: Vec3, w: u64, h: u64) -> Vec3 {
+    let d = p.sub(camera.eye)
+    let z = d.dot(camera.forward)
+    let k = camera.focal / std.f32.max(z, 0.001)
+    v3(w.to_f32() / 2.0 + d.dot(camera.right) * k, h.to_f32() / 2.0 - d.dot(camera.up) * k, z)
+}

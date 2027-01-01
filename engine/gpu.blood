@@ -1,0 +1,298 @@
+/// The graphics card: CUDA and NVRTC loaded at run time from their libraries, no import library needed.
+namespace coldblood
+
+extern service Windows {
+    fn load_library(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn get_proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    fn last_error() -> u32 = "GetLastError"
+    fn set_dll_directory(@ptr path: [u16]) -> i32 = "SetDllDirectoryW"
+    fn current_process() -> u64 = "GetCurrentProcess"
+    fn memory_counters(process: u64, @ptr mut counters: [u64], size: u32) -> i32 = "K32GetProcessMemoryInfo"
+    /// `memset` of length 0 returns its argument: the address of a buffer.
+    fn address_of(@ptr mut buffer: [u64], value: i32, length: u64) -> u64 = "memset"
+    /// `memmove` of length 0 returns its destination.
+    fn address_of_bytes(@ptr buffer: [u8], @ptr from: [u8], length: u64) -> u64 = "memmove"
+}
+
+extern service Cuda {
+    @indirect fn init(fp: u64, flags: u32) -> i32
+    @indirect fn device_get(fp: u64, mut device: i32, ordinal: i32) -> i32
+    @indirect fn context_retain(fp: u64, mut context: u64, device: i32) -> i32
+    @indirect fn context_set(fp: u64, context: u64) -> i32
+    @indirect fn alloc(fp: u64, mut address: u64, bytes: u64) -> i32
+    @indirect fn to_device_f32(fp: u64, to: u64, @ptr from: [f32], bytes: u64) -> i32
+    @indirect fn to_device_u8(fp: u64, to: u64, @ptr from: [u8], bytes: u64) -> i32
+    @indirect fn to_device_land(fp: u64, to: u64, from: Land, bytes: u64) -> i32
+    @indirect fn to_device_splat(fp: u64, to: u64, from: Splat, bytes: u64) -> i32
+    @indirect fn to_device_bloom(fp: u64, to: u64, from: Bloom, bytes: u64) -> i32
+    @indirect fn to_device_grade(fp: u64, to: u64, from: GradeParams, bytes: u64) -> i32
+    @indirect fn to_device_stamp(fp: u64, to: u64, from: StampParams, bytes: u64) -> i32
+    @indirect fn to_device_plate(fp: u64, to: u64, from: PlateParams, bytes: u64) -> i32
+    @indirect fn to_host(fp: u64, @ptr to: [u8], from: u64, bytes: u64) -> i32
+    @indirect fn module_load(fp: u64, mut module: u64, @ptr image: [u8]) -> i32
+    @indirect fn module_function(fp: u64, mut function: u64, module: u64, @ptr name: [u8]) -> i32
+    @indirect fn launch(fp: u64, function: u64, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, shared: u32, stream: u64, params: u64, extra: u64) -> i32
+    @indirect fn synchronize(fp: u64) -> i32
+    @indirect fn memory_info(fp: u64, mut free: u64, mut total: u64) -> i32
+}
+
+extern service Rtc {
+    @indirect fn create(fp: u64, mut program: u64, @ptr source: [u8], @ptr name: [u8], headers: i32, h: u64, n: u64) -> i32
+    @indirect fn compile(fp: u64, program: u64, count: i32, options: u64) -> i32
+    @indirect fn log_size(fp: u64, program: u64, mut size: u64) -> i32
+    @indirect fn log_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
+    @indirect fn ptx_size(fp: u64, program: u64, mut size: u64) -> i32
+    @indirect fn ptx_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
+}
+
+pub bundle Native = { Windows, Cuda, Rtc }
+
+/// Anything that stops a render: what was being done and, for a device call, its status code.
+pub struct Failure { pub what: str, pub code: i64 = 0 }
+
+priv fn check(code: i32, what: str) fails { Failure } {
+    if code != 0 {
+        fail Failure { what: what.clone(), code: code.to_i64() }
+    }
+}
+
+/// NUL-terminated UTF-16 of a path.
+priv fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in text.chars() {
+        let code: u32 = c
+        if code < 0x10000u32 {
+            out.push(code.to_u16())
+        } else {
+            let v = code - 0x10000u32
+            out.push((0xD800u32 + (v >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (v & 0x3FFu32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    out
+}
+
+/// NUL-terminated bytes of a string.
+pub fn cstring(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(text.len + 1)
+    let bytes: [u8] = text
+    out.push_bytes(bytes)
+    out.push(0u8)
+    out
+}
+
+priv fn library(path: str) -> u64 needs { Windows } fails { Failure } {
+    // LOAD_WITH_ALTERED_SEARCH_PATH: dependencies are found next to the library itself.
+    let flags: u32 = if path.contains(":") { 8u32 } else { 0u32 }
+    let name = wide(path)
+    let module = Windows.load_library(name.view_of(), 0u64, flags)
+    if module == 0u64 {
+        fail Failure { what: "cannot load $path", code: Windows.last_error().to_i64() }
+    }
+    module
+}
+
+priv fn symbol(module: u64, name: str) -> u64 needs { Windows } fails { Failure } {
+    let bytes = cstring(name)
+    let address = Windows.get_proc(module, bytes.view_of())
+    if address == 0u64 {
+        fail Failure { what: "missing function $name", code: 0i64 }
+    }
+    address
+}
+
+priv struct Table {
+    init: u64, device_get: u64, context_retain: u64, context_set: u64, alloc: u64, to_device: u64,
+    to_host: u64, module_load: u64, module_function: u64, launch: u64, synchronize: u64, memory_info: u64,
+}
+
+pub struct Gpu {
+    priv table: Table,
+    /// Device memory holding the parameters of the next kernel.
+    priv params: u64,
+    /// Host cell that holds `params`, and the one-pointer argument list handed to the driver.
+    priv cell: Vec<u64>,
+    priv arguments: Vec<u64>,
+    priv arguments_address: u64,
+    priv module: u64,
+    pub allocated: u64,
+}
+
+const PARAMS_BYTES: u64 = 16384
+
+pub fn Gpu.open(nvrtc_path: str, sources: [str]) -> Gpu needs { Native, std.sys.Stdio } fails { Failure } {
+    let driver = library("nvcuda.dll")?
+    let table = Table {
+        init: symbol(driver, "cuInit")?,
+        device_get: symbol(driver, "cuDeviceGet")?,
+        context_retain: symbol(driver, "cuDevicePrimaryCtxRetain")?,
+        context_set: symbol(driver, "cuCtxSetCurrent")?,
+        alloc: symbol(driver, "cuMemAlloc_v2")?,
+        to_device: symbol(driver, "cuMemcpyHtoD_v2")?,
+        to_host: symbol(driver, "cuMemcpyDtoH_v2")?,
+        module_load: symbol(driver, "cuModuleLoadData")?,
+        module_function: symbol(driver, "cuModuleGetFunction")?,
+        launch: symbol(driver, "cuLaunchKernel")?,
+        synchronize: symbol(driver, "cuCtxSynchronize")?,
+        memory_info: symbol(driver, "cuMemGetInfo_v2")?,
+    }
+    check(Cuda.init(table.init, 0u32), "cuInit")?
+    let device: i32 = 0
+    check(Cuda.device_get(table.device_get, mut device, 0i32), "cuDeviceGet")?
+    let context: u64 = 0
+    check(Cuda.context_retain(table.context_retain, mut context, device), "cuDevicePrimaryCtxRetain")?
+    check(Cuda.context_set(table.context_set, context), "cuCtxSetCurrent")?
+    let gpu = Gpu { table, params: 0u64, cell: [0u64], arguments: [0u64], arguments_address: 0u64, module: 0u64, allocated: 0u64 }
+    gpu.params = gpu.alloc(PARAMS_BYTES)?
+    gpu.cell[0] = gpu.params
+    let cell_address = Windows.address_of(mut gpu.cell, 0i32, 0u64)
+    gpu.arguments[0] = cell_address
+    gpu.arguments_address = Windows.address_of(mut gpu.arguments, 0i32, 0u64)
+    let ptx = compile(nvrtc_path, sources)?
+    check(Cuda.module_load(gpu.table.module_load, mut gpu.module, ptx.view_of()), "cuModuleLoadData")?
+    gpu
+}
+
+/// Compiles the CUDA C sources, concatenated in order, to PTX.
+priv fn compile(nvrtc_path: str, sources: [str]) -> Vec<u8> needs { Native, std.sys.Stdio } fails { Failure } {
+    // Load first: once a DLL directory is set, Windows stops searching the current one.
+    let rtc = library(nvrtc_path)?
+    // NVRTC then loads its builtins library by bare name: search the compiler's own folder too.
+    let bytes: [u8] = nvrtc_path
+    let cut = bytes.len()
+    while cut > 0 && bytes[cut - 1] != 92u8 && bytes[cut - 1] != 47u8 { cut -= 1 }
+    if cut > 0 {
+        let folder = wide(std.text.from_utf8_lossy(bytes[0..cut]))
+        let _ = Windows.set_dll_directory(folder.view_of())
+    }
+    let create = symbol(rtc, "nvrtcCreateProgram")?
+    let compile_fn = symbol(rtc, "nvrtcCompileProgram")?
+    let log_size_fn = symbol(rtc, "nvrtcGetProgramLogSize")?
+    let log_fn = symbol(rtc, "nvrtcGetProgramLog")?
+    let size_fn = symbol(rtc, "nvrtcGetPTXSize")?
+    let ptx_fn = symbol(rtc, "nvrtcGetPTX")?
+    let code: Vec<u8> = []
+    for source in sources {
+        let bytes: [u8] = source
+        code.push_bytes(bytes)
+        code.push(10u8)
+    }
+    code.push(0u8)
+    let name = cstring("coldblood.cu")
+    let program: u64 = 0
+    check(Rtc.create(create, mut program, code.view_of(), name.view_of(), 0i32, 0u64, 0u64), "nvrtcCreateProgram")?
+    let first = cstring("--std=c++17")
+    let second = cstring("--use_fast_math")
+    let options: Vec<u64> = [
+        Windows.address_of_bytes(first.view_of(), first.view_of(), 0u64),
+        Windows.address_of_bytes(second.view_of(), second.view_of(), 0u64),
+    ]
+    let list = Windows.address_of(mut options, 0i32, 0u64)
+    // The compiler reads through these addresses: keep the buffers alive until this function returns.
+    defer keep(first)
+    defer keep(second)
+    defer keep(options)
+    let status = Rtc.compile(compile_fn, program, 2i32, list)
+    if status != 0 {
+        let size: u64 = 0
+        check(Rtc.log_size(log_size_fn, program, mut size), "nvrtcGetProgramLogSize")?
+        let log: Vec<u8> = Vec.filled<u8>(size + 1, 0u8)
+        check(Rtc.log_text(log_fn, program, log.view_of_mut()), "nvrtcGetProgramLog")?
+        std.sys.Stdio.eprintln(std.text.from_utf8_lossy(log.view_of()))
+        check(status, "nvrtcCompileProgram")?
+    }
+    let size: u64 = 0
+    check(Rtc.ptx_size(size_fn, program, mut size), "nvrtcGetPTXSize")?
+    let ptx: Vec<u8> = Vec.filled<u8>(size + 1, 0u8)
+    check(Rtc.ptx_text(ptx_fn, program, ptx.view_of_mut()), "nvrtcGetPTX")?
+    ptx
+}
+
+priv fn keep<T>(_value: T) {}
+
+pub fn Gpu.alloc(mut gpu: Gpu, bytes: u64) -> u64 needs { Native } fails { Failure } {
+    let address: u64 = 0
+    check(Cuda.alloc(gpu.table.alloc, mut address, bytes), "cuMemAlloc")?
+    gpu.allocated += bytes
+    address
+}
+
+/// Device memory used by all processes and in total, in bytes.
+pub fn Gpu.memory(gpu: Gpu) -> (u64, u64) needs { Native } fails { Failure } {
+    let free: u64 = 0
+    let total: u64 = 0
+    check(Cuda.memory_info(gpu.table.memory_info, mut free, mut total), "cuMemGetInfo")?
+    (total - free, total)
+}
+
+pub fn Gpu.upload(gpu: Gpu, to: u64, from: [f32]) needs { Native } fails { Failure } {
+    check(Cuda.to_device_f32(gpu.table.to_device, to, from, from.len() * 4), "cuMemcpyHtoD")?
+}
+
+pub fn Gpu.upload_bytes(gpu: Gpu, to: u64, from: [u8]) needs { Native } fails { Failure } {
+    check(Cuda.to_device_u8(gpu.table.to_device, to, from, from.len()), "cuMemcpyHtoD")?
+}
+
+pub fn Gpu.download(gpu: Gpu, from: u64, mut to: Vec<u8>) needs { Native } fails { Failure } {
+    let bytes = to.len()
+    check(Cuda.to_host(gpu.table.to_host, to.view_of_mut(), from, bytes), "cuMemcpyDtoH")?
+}
+
+pub fn Gpu.kernel(gpu: Gpu, name: str) -> u64 needs { Native } fails { Failure } {
+    let text = cstring(name)
+    let function: u64 = 0
+    check(Cuda.module_function(gpu.table.module_function, mut function, gpu.module, text.view_of()), name)?
+    function
+}
+
+pub fn Gpu.synchronize(gpu: Gpu) needs { Native } fails { Failure } {
+    check(Cuda.synchronize(gpu.table.synchronize), "cuCtxSynchronize")?
+}
+
+/// Runs `function` over a grid of at least `width` x `height` threads; the parameters are already uploaded.
+priv fn Gpu.run(gpu: Gpu, function: u64, width: u64, height: u64, bx: u64, by: u64) needs { Native } fails { Failure } {
+    if width == 0 || height == 0 { return }
+    let gx = ((width + bx - 1) / bx).to_u32()
+    let gy = ((height + by - 1) / by).to_u32()
+    check(Cuda.launch(gpu.table.launch, function, gx, gy, 1u32, bx.to_u32(), by.to_u32(), 1u32, 0u32, 0u64,
+        gpu.arguments_address, 0u64), "cuLaunchKernel")?
+}
+
+pub fn Gpu.land(gpu: Gpu, function: u64, p: Land, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_land(gpu.table.to_device, gpu.params, p, std.mem.size_of<Land>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.splat(gpu: Gpu, function: u64, p: Splat, count: u64, block: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_splat(gpu.table.to_device, gpu.params, p, std.mem.size_of<Splat>()), "params")?
+    gpu.run(function, count, 1u64, block, 1u64)?
+}
+
+pub fn Gpu.bloom(gpu: Gpu, function: u64, p: Bloom, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_bloom(gpu.table.to_device, gpu.params, p, std.mem.size_of<Bloom>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.grade(gpu: Gpu, function: u64, p: GradeParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_grade(gpu.table.to_device, gpu.params, p, std.mem.size_of<GradeParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.stamp(gpu: Gpu, function: u64, p: StampParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_stamp(gpu.table.to_device, gpu.params, p, std.mem.size_of<StampParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+pub fn Gpu.plate(gpu: Gpu, function: u64, p: PlateParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_plate(gpu.table.to_device, gpu.params, p, std.mem.size_of<PlateParams>()), "params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+/// Largest amount of physical memory this process has held, in bytes.
+pub fn peak_process_memory() -> u64 needs { Windows } {
+    // PROCESS_MEMORY_COUNTERS: two 32-bit words, then eight sizes; the first size is the peak working set.
+    let counters: Vec<u64> = Vec.filled<u64>(9, 0u64)
+    if Windows.memory_counters(Windows.current_process(), mut counters, 72u32) == 0 { return 0u64 }
+    counters[1]
+}

@@ -1,0 +1,255 @@
+/// Terrain module: height-field grids, stamped trees and buildings, and the lit, fogged landscape.
+namespace coldblood
+
+pub const MATERIAL_TREE: f32 = 1.0
+pub const MATERIAL_WALL: f32 = 2.0
+pub const MATERIAL_ROOF: f32 = 3.0
+
+/// A square grid of `res` x `res` cells covering [-half, half] metres in x (columns) and z (rows).
+pub struct Grid { pub res: u64, pub half: f32, pub height: Vec<f32>, pub material: Vec<f32> }
+
+pub fn Grid.cell(g: Grid) -> f32 { 2.0 * g.half / g.res.to_f32() }
+
+/// Bilinear resampling of a `rows` x `cols` array to `res` x `res`, pixel centres aligned.
+pub fn resample_bilinear(source: [f32], rows: u64, cols: u64, res: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(res * res)
+    let sy = rows.to_f32() / res.to_f32()
+    let sx = cols.to_f32() / res.to_f32()
+    for j in 0u64..res {
+        let y = std.f32.max((j.to_f32() + 0.5) * sy - 0.5, 0.0)
+        let y0 = y.to_u64()
+        let y1 = std.num.min(y0 + 1, rows - 1)
+        let fy = y - y0.to_f32()
+        for i in 0u64..res {
+            let x = std.f32.max((i.to_f32() + 0.5) * sx - 0.5, 0.0)
+            let x0 = x.to_u64()
+            let x1 = std.num.min(x0 + 1, cols - 1)
+            let fx = x - x0.to_f32()
+            let a = source[y0 * cols + x0] * (1.0 - fx) + source[y0 * cols + x1] * fx
+            let b = source[y1 * cols + x0] * (1.0 - fx) + source[y1 * cols + x1] * fx
+            out.push(a * (1.0 - fy) + b * fy)
+        }
+    }
+    out
+}
+
+priv fn cubic_near(x: f32) -> f32 { (1.25 * x - 2.25) * x * x + 1.0 }
+priv fn cubic_far(x: f32) -> f32 { ((-0.75 * x + 3.75) * x - 6.0) * x + 3.0 }
+priv fn cubic_weights(t: f32) -> [f32; 4] { [cubic_far(t + 1.0), cubic_near(t), cubic_near(1.0 - t), cubic_far(2.0 - t)] }
+
+/// Bicubic resampling (Keys, a = -0.75), pixel centres aligned, edges repeated.
+pub fn resample_bicubic(source: [f32], rows: u64, cols: u64, res: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(res * res)
+    let sy = rows.to_f32() / res.to_f32()
+    let sx = cols.to_f32() / res.to_f32()
+    let last_row = rows.to_i64() - 1
+    let last_col = cols.to_i64() - 1
+    for j in 0u64..res {
+        let y = (j.to_f32() + 0.5) * sy - 0.5
+        let yf = std.f32.floor(y)
+        let wy = cubic_weights(y - yf)
+        let y0 = yf.to_i64()
+        for i in 0u64..res {
+            let x = (i.to_f32() + 0.5) * sx - 0.5
+            let xf = std.f32.floor(x)
+            let wx = cubic_weights(x - xf)
+            let x0 = xf.to_i64()
+            let total: f32 = 0.0
+            for n in 0u64..4u64 {
+                let row = std.num.clamp(y0 + n.to_i64() - 1, 0i64, last_row).to_u64()
+                let line: f32 = 0.0
+                for m in 0u64..4u64 {
+                    let col = std.num.clamp(x0 + m.to_i64() - 1, 0i64, last_col).to_u64()
+                    line = line + source[row * cols + col] * wx[m]
+                }
+                total = total + line * wy[n]
+            }
+            out.push(total)
+        }
+    }
+    out
+}
+
+/// A jagged cone of `material` rising `top` metres over `ground`: one tree.
+pub fn Grid.stamp_cone(mut g: Grid, ground: [f32], tx: f32, tz: f32, radius: f32, top: f32, material: f32) {
+    let cell = g.cell()
+    let col = ((tx + g.half) / cell).to_i64()
+    let row = ((tz + g.half) / cell).to_i64()
+    let n = (radius / cell).to_i64() + 2
+    let res = g.res.to_i64()
+    let r0 = std.num.max(row - n, 0i64)
+    let r1 = std.num.min(row + n, res)
+    let c0 = std.num.max(col - n, 0i64)
+    let c1 = std.num.min(col + n, res)
+    for r in r0..r1 {
+        let z = (r.to_f32() + 0.5) * cell - g.half
+        for c in c0..c1 {
+            let x = (c.to_f32() + 0.5) * cell - g.half
+            let i = (r * res + c).to_u64()
+            let dx = x - tx
+            let dz = z - tz
+            let dist = std.f32.sqrt(dx * dx + dz * dz)
+            let angle = std.f32.atan2(dz, dx)
+            let jag = 1.0 + 0.22 * std.f32.sin(angle * 7.0 + tx) + 0.14 * std.f32.sin(angle * 13.0 + tz)
+            let k = std.f32.max(1.0 - dist / (radius * jag), 0.0)
+            if k > 0.0 {
+                let cone = ground[i] + top * std.f32.pow(k, 0.8)
+                if cone > g.height[i] {
+                    g.height[i] = cone
+                    g.material[i] = material
+                }
+            }
+        }
+    }
+}
+
+/// A box building with a gable roof along its longer side: centre, footing height and size in metres.
+@derive(Copy)
+pub struct House { pub x: f32, pub base: f32, pub z: f32, pub width: f32, pub depth: f32, pub wall: f32 }
+
+/// Raises `house` out of the height field over `ground`.
+pub fn Grid.stamp_house(mut g: Grid, house: House) {
+    let cell = g.cell()
+    let res = g.res
+    let long_x = house.width >= house.depth
+    for r in 0u64..res {
+        let z = (r.to_f32() + 0.5) * cell - g.half
+        if std.f32.abs(z - house.z) >= house.depth / 2.0 { continue }
+        for c in 0u64..res {
+            let x = (c.to_f32() + 0.5) * cell - g.half
+            if std.f32.abs(x - house.x) >= house.width / 2.0 { continue }
+            let across = if long_x { std.f32.abs(z - house.z) / (house.depth / 2.0) } else { std.f32.abs(x - house.x) / (house.width / 2.0) }
+            let i = r * res + c
+            g.height[i] = house.base + house.wall + (1.0 - across) * 2.8
+            let edge = std.f32.abs(x - house.x) > house.width / 2.0 - 0.5 || std.f32.abs(z - house.z) > house.depth / 2.0 - 0.5
+            g.material[i] = if edge { MATERIAL_WALL } else { MATERIAL_ROOF }
+        }
+    }
+}
+
+/// Bilinear height at a world point, zero outside the grid.
+pub fn sample_height(height: [f32], res: u64, half: f32, x: f32, z: f32) -> f32 {
+    let ix = ((x / half + 1.0) * res.to_f32() - 1.0) * 0.5
+    let iz = ((z / half + 1.0) * res.to_f32() - 1.0) * 0.5
+    let xf = std.f32.floor(ix)
+    let zf = std.f32.floor(iz)
+    let fx = ix - xf
+    let fz = iz - zf
+    let x0 = xf.to_i64()
+    let z0 = zf.to_i64()
+    let n = res.to_i64()
+    let total: f32 = 0.0
+    for dz in 0i64..2i64 {
+        for dx in 0i64..2i64 {
+            let cx = x0 + dx
+            let cz = z0 + dz
+            if cx >= 0 && cx < n && cz >= 0 && cz < n {
+                let wx = if dx == 0 { 1.0 - fx } else { fx }
+                let wz = if dz == 0 { 1.0 - fz } else { fz }
+                total = total + height[(cz * n + cx).to_u64()] * wx * wz
+            }
+        }
+    }
+    total
+}
+
+/// Sky, sun, haze and weather. Colours are linear light; `sun` points towards the sun or moon.
+pub struct Look {
+    pub sun: Vec3,
+    pub sun_color: Vec3,
+    pub zenith: Vec3,
+    pub horizon: Vec3,
+    pub fog: Vec3,
+    pub fog_density: f32 = 0.0008,
+    pub fog_falloff: f32 = 0.02,
+    pub clouds: f32 = 0.6,
+    pub ground_snow: f32 = 1.0,
+    pub ice: f32 = 0.0,
+    pub windows: f32 = 0.0,
+    pub wind_x: f32 = 2.0,
+    pub wind_z: f32 = 1.0,
+    /// Dry ground, bare rock and tree albedo. The defaults are an autumn palette.
+    pub ground: Vec3 = Vec3 { x: 0.086901252, y: 0.054592277, z: 0.020951132 },
+    pub rock: Vec3 = Vec3 { x: 0.038472746, y: 0.035614370, z: 0.034230207 },
+    pub foliage: Vec3 = Vec3 { x: 0.009021492, y: 0.020951132, z: 0.015175238 },
+    /// Frost growing in from the frame of lit window panes; 0 for a warm season.
+    pub rime: f32 = 1.0,
+}
+
+/// Small warm lights, people that darken the ground under them and footprints.
+pub struct Lamp { pub at: Vec3, pub color: Vec3, pub reach: f32 }
+pub struct Spot { pub x: f32, pub z: f32 }
+pub struct Marks { pub lamps: Vec<Lamp> = [], pub men: Vec<Spot> = [], pub prints: Vec<Spot> = [] }
+
+/// A near and a far grid in device memory, plus the buildings standing in the near one.
+pub struct Landscape {
+    priv near_height: u64, priv near_material: u64, priv far_height: u64, priv far_material: u64,
+    priv near_res: u64, priv far_res: u64, priv near_half: f32, priv far_half: f32,
+    pub houses: Vec<House>,
+}
+
+pub fn Engine.landscape(mut engine: Engine, near: Grid, far: Grid, move houses: Vec<House>) -> Landscape needs { Native } fails { Failure } {
+    let near_height = engine.gpu.alloc(near.res * near.res * 4)?
+    let near_material = engine.gpu.alloc(near.res * near.res * 4)?
+    let far_height = engine.gpu.alloc(far.res * far.res * 4)?
+    let far_material = engine.gpu.alloc(far.res * far.res * 4)?
+    engine.gpu.upload(near_height, near.height.view_of())?
+    engine.gpu.upload(near_material, near.material.view_of())?
+    engine.gpu.upload(far_height, far.height.view_of())?
+    engine.gpu.upload(far_material, far.material.view_of())?
+    Landscape { near_height, near_material, far_height, far_material, near_res: near.res, far_res: far.res,
+        near_half: near.half, far_half: far.half, houses }
+}
+
+/// Draws the landscape over the whole frame, colour and depth.
+pub fn Engine.draw_landscape(mut engine: Engine, land: Landscape, camera: Camera, look: Look, t: f64, marks: Marks) needs { Native } fails { Failure } {
+    let p = Land {
+        color: engine.color, depth: engine.depth,
+        near_height: land.near_height, near_material: land.near_material,
+        far_height: land.far_height, far_material: land.far_material, lattice: engine.lattice,
+        w: engine.width.to_i32(), h: engine.height.to_i32(), near_res: land.near_res.to_i32(), far_res: land.far_res.to_i32(),
+        near_half: land.near_half, far_half: land.far_half, t: t.to_f32(),
+        cam: camera.params(),
+        sun: look.sun.unit().array(), sun_color: look.sun_color.array(), zenith: look.zenith.array(),
+        horizon: look.horizon.array(), fog: look.fog.array(),
+        fog_density: look.fog_density, fog_falloff: look.fog_falloff, clouds: look.clouds, ground_snow: look.ground_snow,
+        ice: look.ice, windows: look.windows, wind: [look.wind_x, look.wind_z],
+        ground: look.ground.array(), rock: look.rock.array(), foliage: look.foliage.array(), rime: look.rime,
+    }
+    p.houses_n = std.num.min(land.houses.len(), 16u64).to_i32()
+    for i in 0u64..std.num.min(land.houses.len(), 16u64) {
+        let h = land.houses[i]
+        p.houses[6 * i] = h.x
+        p.houses[6 * i + 1] = h.base
+        p.houses[6 * i + 2] = h.z
+        p.houses[6 * i + 3] = h.width
+        p.houses[6 * i + 4] = h.depth
+        p.houses[6 * i + 5] = h.wall
+    }
+    let lamps = std.num.min(marks.lamps.len(), 24u64)
+    p.lamps_n = lamps.to_i32()
+    for i in 0u64..lamps {
+        let at = marks.lamps[i].at
+        let color = marks.lamps[i].color
+        p.lamps[7 * i] = at.x
+        p.lamps[7 * i + 1] = at.y
+        p.lamps[7 * i + 2] = at.z
+        p.lamps[7 * i + 3] = color.x
+        p.lamps[7 * i + 4] = color.y
+        p.lamps[7 * i + 5] = color.z
+        p.lamps[7 * i + 6] = marks.lamps[i].reach
+    }
+    let men = std.num.min(marks.men.len(), 16u64)
+    p.men_n = men.to_i32()
+    for i in 0u64..men {
+        p.men[2 * i] = marks.men[i].x
+        p.men[2 * i + 1] = marks.men[i].z
+    }
+    let prints = std.num.min(marks.prints.len(), 64u64)
+    p.prints_n = prints.to_i32()
+    for i in 0u64..prints {
+        p.prints[2 * i] = marks.prints[i].x
+        p.prints[2 * i + 1] = marks.prints[i].z
+    }
+    engine.gpu.land(engine.kernels.land, p, engine.width, engine.height)?
+}

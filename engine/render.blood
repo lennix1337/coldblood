@@ -1,0 +1,157 @@
+/// Timeline: shots, one video file per shot (so an interrupted render resumes), joined at the end.
+namespace coldblood
+
+/// A stretch of the film, in seconds.
+pub struct Shot { pub name: str, pub start: f64, pub end: f64 }
+
+pub struct Job {
+    pub out: str = "out",
+    /// Shot names to render; empty renders every shot and joins them.
+    pub only: Vec<str> = [],
+    /// Film times to save as PNG instead of rendering video.
+    pub stills: Vec<f64> = [],
+    /// Render shots again even when their files are complete.
+    pub force: bool = false,
+}
+
+priv fn shot_of(shots: [Shot], frame: u64, fps: u64) -> u64 {
+    let t = frame.to_f64() / fps.to_f64()
+    for i in 0u64..shots.len() {
+        if t < shots[i].end { return i }
+    }
+    shots.len() - 1
+}
+
+priv fn selected(only: [str], name: str) -> bool {
+    if only.len() == 0 { return true }
+    for n in only {
+        if n == name { return true }
+    }
+    false
+}
+
+priv fn milliseconds(from: u64) -> f64 { (std.perf.now_ns() - from).to_f64() / 1000000.0 }
+
+priv fn save_png(engine: Engine, path: str) needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let cmd = std.sys.command(engine.ffmpeg.clone())
+    for a in ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${engine.width}x${engine.height}", "-i", "-", "-frames:v", "1", path.clone()] {
+        cmd.args.push(a.clone())
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, options)?
+    let sent = try child.write_all(engine.frame_bytes())
+    child.close_stdin()
+    if child.wait()? != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "ffmpeg could not write $path" } }
+    sent?
+}
+
+/// One frame to draw: which shot, at what film time.
+@derive(Copy)
+pub struct Frame { pub shot: u64 = 0, pub t: f64 = 0.0, pub number: u64 = 0 }
+
+/// Renders `shots`. `draw` is called once per frame and must leave the finished image on the engine:
+///
+/// ```
+/// coldblood.render(mut engine, shots, job) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+///     try scene.draw(mut e, frame)
+/// }?
+/// ```
+/// Copies the finished frame off the card and returns the device memory in use.
+priv fn Engine.collect(mut engine: Engine) -> u64 needs { Native } fails { Failure } {
+    engine.read_frame()?
+    let (used, _) = engine.memory()?
+    used
+}
+
+pub fn render(mut engine: Engine, shots: [Shot], job: Job, draw: |mut Engine, Frame| -> Result<(), Failure>)
+    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
+    if shots.len() == 0 { return }
+    let fps = engine.fps
+    let frames = std.f64.round(shots[shots.len() - 1].end * fps.to_f64()).to_u64()
+    std.sys.Fs.make_dir_all("${job.out}/shots")?
+    if job.stills.len() > 0 {
+        std.sys.Fs.make_dir_all("${job.out}/stills")?
+        for t in job.stills {
+            let number = std.f64.round(t * fps.to_f64()).to_u64()
+            let shot = shot_of(shots, number, fps)
+            let begun = std.perf.now_ns()
+            draw(mut engine, Frame { shot, t: number.to_f64() / fps.to_f64(), number })?
+            engine.read_frame()?
+            std.sys.Stdio.eprintln("still $number ${shots[shot].name} ${milliseconds(begun)} ms")
+            save_png(engine, "${job.out}/stills/${number}_${shots[shot].name}.png")?
+        }
+        return
+    }
+    let log = std.bytes.Bytes.with_capacity(1 << 20)
+    log.push_str("shot,frame,draw_ms,frame_ms,vram_mib,peak_ram_mib\n")
+    for shot in 0u64..shots.len() {
+        let name = shots[shot].name.clone()
+        if !selected(job.only.view_of(), name.clone()) { continue }
+        let first = frames
+        let count: u64 = 0
+        for n in 0u64..frames {
+            if shot_of(shots, n, fps) == shot {
+                if count == 0 { first = n }
+                count += 1
+            }
+        }
+        if count == 0 { continue }
+        // A shot is finished when its note matches what it would be rendered with now.
+        let path = "${job.out}/shots/$name.mp4"
+        let note = "${job.out}/shots/$name.done"
+        let stamp = "$first $count ${engine.width}x${engine.height} $fps\n"
+        if std.sys.Fs.exists(note.clone())? {
+            if !job.force && std.sys.Fs.read_text(note.clone())? == stamp {
+                std.sys.Stdio.eprintln("$name: done, skipped")
+                continue
+            }
+            std.sys.Fs.remove(note.clone())?
+        }
+        let encoder = Encoder.open(engine.ffmpeg.clone(), "$path.part", engine.width, engine.height, fps)?
+        let started = std.perf.now_ns()
+        for number in first..(first + count) {
+            let begun = std.perf.now_ns()
+            // The encoder process must be closed on every way out, so each step hands its failure back here.
+            let painted = draw(mut engine, Frame { shot, t: number.to_f64() / fps.to_f64(), number })
+            match move painted {
+                .Err(error) => { encoder.abort(); fail error }
+                .Ok(_) => {}
+            }
+            let collected = try engine.collect()
+            let vram: u64 = 0
+            match move collected {
+                .Err(error) => { encoder.abort(); fail error }
+                .Ok(used) => { vram = used }
+            }
+            let drawn = milliseconds(begun)
+            let sent = try encoder.write(engine.frame_bytes())
+            match move sent {
+                .Err(error) => { encoder.abort(); fail error }
+                .Ok(_) => {}
+            }
+            log.push_str("$name,$number,$drawn,${milliseconds(begun)},${vram >> 20u32},${peak_process_memory() >> 20u32}\n")
+        }
+        encoder.close()?
+        std.sys.Fs.rename("$path.part", path.clone())?
+        std.sys.Fs.write_atomic(note, stamp)?
+        std.sys.Fs.write_atomic("${job.out}/timings.csv", log.view_of())?
+        std.sys.Stdio.eprintln("$name: $count frames in ${milliseconds(started) / 1000.0} s")
+    }
+    if job.only.len() > 0 { return }
+    let list = std.bytes.Bytes.with_capacity(4096)
+    for i in 0u64..shots.len() {
+        list.push_str("file 'shots/${shots[i].name}.mp4'\n")
+    }
+    std.sys.Fs.write_atomic("${job.out}/shots.txt", list.view_of())?
+    let cmd = std.sys.command(engine.ffmpeg.clone())
+    for a in ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "${job.out}/shots.txt", "-c", "copy", "${job.out}/picture.mp4"] {
+        cmd.args.push(a.clone())
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, options)?
+    if child.wait()? != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "ffmpeg could not join the shots" } }
+}

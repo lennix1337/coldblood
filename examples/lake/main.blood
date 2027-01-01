@@ -1,0 +1,159 @@
+/// A summer evening on a procedural lake, in a 1080x1920 vertical frame. It needs no data files:
+/// the ground is value noise. Copy this folder to start a scene of your own.
+namespace lake
+
+const NEAR_HALF: f32 = 300.0
+const FAR_HALF: f32 = 3000.0
+const RES: u64 = 1024
+
+/// Metres above the water: a wooded island, open water and a shore that rises into hills.
+fn height(lattice: [f32], x: f32, z: f32) -> f32 {
+    let r = std.f32.sqrt(x * x + z * z)
+    let island = 16.0 * std.f32.max(1.0 - (r / 110.0) * (r / 110.0), 0.0) - 3.0 +
+        6.0 * (coldblood.fbm(lattice, x / 55.0 + 3.0, z / 55.0, 4u32) - 0.5)
+    let shore = coldblood.step(210.0, 330.0, r + 90.0 * (coldblood.fbm(lattice, x / 180.0, z / 180.0, 4u32) - 0.5))
+    let relief = coldblood.fbm(lattice, x / 420.0 + 11.0, z / 420.0 + 7.0, 5u32)
+    let hills = -3.0 + shore * (5.0 + 240.0 * relief * relief * coldblood.step(280.0, 1100.0, r))
+    std.f32.max(island, hills)
+}
+
+fn grid(lattice: [f32], half: f32) -> coldblood.Grid {
+    let cell = 2.0 * half / RES.to_f32()
+    let heights: Vec<f32> = Vec.with_capacity<f32>(RES * RES)
+    let material: Vec<f32> = Vec.filled<f32>(RES * RES, 0.0)
+    for row in 0u64..RES {
+        let z = (row.to_f32() + 0.5) * cell - half
+        for col in 0u64..RES {
+            let x = (col.to_f32() + 0.5) * cell - half
+            heights.push(height(lattice, x, z))
+        }
+    }
+    coldblood.Grid { res: RES, half, height: heights, material }
+}
+
+fn cottages(lattice: [f32]) -> Vec<coldblood.House> {
+    let out: Vec<coldblood.House> = []
+    let sites: [(f32, f32); 2] = [(14.0, 82.0), (-6.0, 32.0)]
+    for (x, z) in sites {
+        out.push(coldblood.House { x, base: height(lattice, x, z), z, width: 9.0, depth: 6.0, wall: 3.0 })
+    }
+    out
+}
+
+/// One tree per random point of dry ground, leaving a clearing in front of each cottage.
+fn plant(mut near: coldblood.Grid, ground: [f32], lattice: [f32], houses: [coldblood.House]) {
+    let rng = coldblood.Pcg64.seeded(7u32)
+    for _ in 0u64..14000u64 {
+        let x = rng.uniform(-295.0, 295.0).to_f32()
+        let z = rng.uniform(-295.0, 295.0).to_f32()
+        let radius = rng.uniform(1.6, 3.2).to_f32()
+        let top = rng.uniform(5.0, 11.0).to_f32()
+        if height(lattice, x, z) < 1.2 { continue }
+        let clear = true
+        for h in houses {
+            if std.f32.abs(x - h.x) < 12.0 && z - h.z > -9.0 && z - h.z < 20.0 { clear = false }
+        }
+        if !clear { continue }
+        near.stamp_cone(ground, x, z, radius, top, coldblood.MATERIAL_TREE)
+    }
+}
+
+/// Forest on the distant hills: too far to show single trees, so a rough dark canopy.
+fn forest(mut far: coldblood.Grid, lattice: [f32]) {
+    let cell = far.cell()
+    for row in 0u64..RES {
+        let z = (row.to_f32() + 0.5) * cell - FAR_HALF
+        for col in 0u64..RES {
+            let x = (col.to_f32() + 0.5) * cell - FAR_HALF
+            let i = row * RES + col
+            if far.height[i] < 1.5 || coldblood.fbm(lattice, x / 140.0, z / 140.0, 4u32) < 0.46 { continue }
+            far.height[i] = far.height[i] + 9.0 * coldblood.noise(lattice, x / 11.0, z / 11.0)
+            far.material[i] = coldblood.MATERIAL_TREE
+        }
+    }
+}
+
+struct Scene { land: coldblood.Landscape, title: coldblood.Mark, caption: coldblood.Mark }
+
+fn Scene.draw(scene: Scene, mut engine: coldblood.Engine, frame: coldblood.Frame, shot: coldblood.Shot)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let u = coldblood.smooth((frame.t - shot.start) / (shot.end - shot.start))
+    // Shot 0 glides in low over the water; shot 1 circles the island.
+    let (eye, aim) = if frame.shot == 0 {
+        (coldblood.v3(coldblood.lerp(70.0, 30.0, u).to_f32(), coldblood.lerp(44.0, 17.0, u).to_f32(), coldblood.lerp(300.0, 180.0, u).to_f32()),
+            coldblood.v3(0.0, coldblood.lerp(20.0, 12.0, u).to_f32(), 0.0))
+    } else {
+        let angle = coldblood.lerp(0.15, 1.0, u)
+        (coldblood.v3((250.0 * std.f64.sin(angle)).to_f32(), coldblood.lerp(30.0, 62.0, u).to_f32(), (250.0 * std.f64.cos(angle)).to_f32()),
+            coldblood.v3(0.0, 10.0, 0.0))
+    }
+    let camera = coldblood.Camera.look(eye, aim, 38.0, engine.width)
+    let look = coldblood.Look {
+        sun: coldblood.v3(-0.5, 0.24, -0.83), sun_color: coldblood.v3(2.6, 1.7, 1.0), zenith: coldblood.rgb(62.0, 106.0, 176.0),
+        horizon: coldblood.rgb(226.0, 192.0, 158.0), fog: coldblood.rgb(172.0, 178.0, 190.0),
+        fog_density: 0.0006, fog_falloff: 0.012, clouds: 0.55, ground_snow: 0.0, ice: 0.0, windows: 0.0, rime: 0.0,
+        wind_x: 2.0, wind_z: 0.8,
+        ground: coldblood.rgb(92.0, 108.0, 46.0), rock: coldblood.rgb(112.0, 104.0, 92.0), foliage: coldblood.rgb(40.0, 72.0, 34.0),
+    }
+    engine.draw_landscape(scene.land, camera, look, frame.t, coldblood.Marks {})?
+    let grade = coldblood.Grade {
+        shadow: coldblood.v3(0.94, 0.99, 1.08), light: coldblood.v3(1.05, 1.0, 0.94), contrast: 1.08, saturation: 1.05,
+    }
+    engine.finish(grade, frame.number, coldblood.smooth(frame.t / 0.6).to_f32())?
+    let alpha = coldblood.smooth((frame.t - 0.5) / 0.8).to_f32()
+    let width = engine.width.to_i64()
+    engine.stamp(scene.title, (width - scene.title.width.to_i64()) / 2, 190, alpha)?
+    engine.stamp(scene.caption, (width - scene.caption.width.to_i64()) / 2, 320, alpha, coldblood.v3(255.0, 214.0, 160.0))?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let lattice = coldblood.uniform_table(21u32, 512u64 * 512u64)
+    let near = grid(lattice.view_of(), NEAR_HALF)
+    let far = grid(lattice.view_of(), FAR_HALF)
+    let ground = near.height.clone()
+    let houses = cottages(lattice.view_of())
+    for house in houses {
+        near.stamp_house(house)
+    }
+    plant(mut near, ground.view_of(), lattice.view_of(), houses.view_of())
+    forest(mut far, lattice.view_of())
+
+    let engine = coldblood.Engine.open(coldblood.Format { width: 1080, height: 1920, fps: 30 }, coldblood.Tools.from_args(args))?
+    let land = engine.landscape(near, far, houses)?
+    let font = coldblood.Font.load(coldblood.option(args, "--font", "C:/Windows/Fonts/georgia.ttf"))?
+    let scene = Scene {
+        land,
+        title: engine.label(font, "COLDBLOOD", 104u64, 16u64)?,
+        caption: engine.label(font, "a lake made of noise", 46u64, 3u64)?,
+    }
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "arrive", start: 0.0, end: 4.0 },
+        coldblood.Shot { name: "circle", start: 4.0, end: 8.0 },
+    ]
+    coldblood.render(mut engine, shots.view_of(), coldblood.Job.from_args(args)?) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try scene.draw(mut e, frame, shots[frame.shot])
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try {
+            run(std.os.args().view_of())?
+            0u8
+        } catch {
+            coldblood.Failure { what, code } => {
+                std.sys.Stdio.eprintln("lake: $what ($code)")
+                1u8
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("io: $kind $path")
+                1u8
+            }
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("malformed input at $at")
+                1u8
+            }
+        }
+    }
+}
