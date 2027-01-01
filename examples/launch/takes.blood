@@ -12,83 +12,102 @@ pub struct Take {
     sea: u32,
     /// Metres from the lens to the screen.
     distance: f32,
+    /// Hour of the meeting in the planner; the pitch gets the hour it leaves.
+    meeting: f32,
 }
 
 /// The seconds at which each take replaces the one before it.
-const AT: [f32; 8] = [0.0, 0.55, 1.75, 3.65, 5.2, 13.5, 15.1, 16.4]
+const AT: [f32; 9] = [0.0, 0.55, 1.75, 3.65, 5.2, 9.55, 12.2, 13.8, 15.1]
 
 /// The code in the picture is read from these lines.
-const TAKES: [Take; 8] = [
+const TAKES: [Take; 9] = [
     Take {
         lamp: 0.0,
         lid: 0.0,
         sea: 0x12A6B0,
         distance: 1.25,
+        meeting: 10.5,
     },
     Take {
         lamp: 1.0,
         lid: 0.0,
         sea: 0x12A6B0,
         distance: 1.25,
+        meeting: 10.5,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0x12A6B0,
         distance: 1.25,
+        meeting: 10.5,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0xFF5A3C,
         distance: 1.25,
+        meeting: 10.5,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0xFF5A3C,
         distance: 0.30,
+        meeting: 10.5,
+    },
+    Take {
+        lamp: 1.0,
+        lid: 108.0,
+        sea: 0xFF5A3C,
+        distance: 0.30,
+        meeting: 14.5,
     },
     Take {
         lamp: 1.0,
         lid: 108.0,
         sea: 0xFF5A3C,
         distance: 1.25,
+        meeting: 14.5,
     },
     Take {
         lamp: 1.0,
         lid: 0.0,
         sea: 0xFF5A3C,
         distance: 1.25,
+        meeting: 14.5,
     },
     Take {
         lamp: 0.0,
         lid: 0.0,
         sea: 0xFF5A3C,
         distance: 1.25,
+        meeting: 14.5,
     },
 ]
 
 /// Share of the way from take `i - 1` to take `i` at `t`: a lamp is quick, a lid and a camera have weight.
 fn arrival(i: u64, t: f32) -> f32 {
-    let length = [1.0f32, 0.35, 1.3, 0.7, 1.35, 1.5, 0.95, 0.45][i]
+    let length = [1.0f32, 0.35, 1.3, 0.7, 1.35, 1.15, 1.5, 0.95, 0.45][i]
     coldblood.smoother(((t - AT[i]) / length).to_f64()).to_f32()
 }
 
 /// Every value at `t`, moving to each take in turn.
-pub fn take_at(t: f32) -> (f32, f32, coldblood.Color, f32) {
+pub fn take_at(t: f32) -> (f32, f32, coldblood.Color, f32, f32) {
     let lamp = TAKES[0].lamp
     let lid = TAKES[0].lid
     let sea = coldblood.color(TAKES[0].sea)
     let distance = TAKES[0].distance
+    let meeting = TAKES[0].meeting
     for i in 1u64..TAKES.len() {
         let k = arrival(i, t)
         lamp = coldblood.mix(lamp, TAKES[i].lamp, k)
         lid = coldblood.mix(lid, TAKES[i].lid, k)
         sea = sea.mix(coldblood.color(TAKES[i].sea), k)
         distance = coldblood.mix(distance, TAKES[i].distance, k)
+        meeting = coldblood.mix(meeting, TAKES[i].meeting, k)
     }
-    (lamp, lid, sea, distance)
+    (lamp, lid, sea, distance, meeting)
 }
 
 /// The lines of every take, as they stand in this file.

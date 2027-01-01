@@ -6,7 +6,7 @@ const RATE: u64 = 48000
 const TAU: f64 = 6.283185307179586
 /// The first beat of the waltz and the length of a bar: one headline for each bar.
 const DOWNBEAT: f64 = 6.55
-const BAR: f64 = 1.8
+const BAR: f64 = 1.5
 
 fn swell(t: f64, a: f64, b: f64, c: f64, d: f64) -> f64 { coldblood.smoother((t - a) / (b - a)) * (1.0 - coldblood.smoother((t - c) / (d - c))) }
 
@@ -61,15 +61,13 @@ fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoEr
         }
         strike(mut close, noise, AT[i].to_f64(), 0.22, 620.0, 0.014)
     }
-    for at in [AT[1].to_f64() + 0.06, AT[7].to_f64() + 0.06] {
+    for at in [AT[1].to_f64() + 0.06, AT[8].to_f64() + 0.06] {
         strike(mut close, noise, at, 0.42, 1900.0, 0.010)
         strike(mut close, noise, at + 0.035, 0.30, 320.0, 0.022)
     }
     // The lid meets its base.
-    strike(mut close, noise, AT[6].to_f64() + 0.80, 0.60, 105.0, 0.050)
-    strike(mut close, noise, AT[6].to_f64() + 0.81, 0.20, 740.0, 0.018)
-    // The button of the planner.
-    strike(mut close, noise, 10.15, 0.24, 1250.0, 0.012)
+    strike(mut close, noise, AT[7].to_f64() + 0.80, 0.60, 105.0, 0.050)
+    strike(mut close, noise, AT[7].to_f64() + 0.81, 0.20, 740.0, 0.018)
 
     // Three notes when the colour turns; then the waltz they belong to.
     for (at, note) in [(3.70f64, 66.0f64), (4.30, 69.0), (4.90, 74.0)] { pluck(mut music, at, note, 0.16, 0.9) }
@@ -81,19 +79,19 @@ fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoEr
         let grow = 0.75 + 0.12 * bar.to_f64()
         pluck(mut music, at, roots[bar], 0.34 * grow, 1.3)
         pluck(mut music, at, roots[bar] + 12.0, 0.16 * grow, 1.1)
-        for k in 0u64..6u64 { pluck(mut music, at + 0.3 * k.to_f64(), chords[bar][k], 0.10 * grow, 0.7) }
-        for k in 0u64..3u64 { pluck(mut music, at + 0.6 * k.to_f64(), tune[bar][k], 0.10 * grow, 0.9) }
+        for k in 0u64..6u64 { pluck(mut music, at + BAR / 6.0 * k.to_f64(), chords[bar][k], 0.10 * grow, 0.7) }
+        for k in 0u64..3u64 { pluck(mut music, at + BAR / 3.0 * k.to_f64(), tune[bar][k], 0.10 * grow, 0.9) }
     }
     for note in [38.0f64, 50.0, 62.0, 66.0, 69.0, 74.0, 78.0] { pluck(mut music, DOWNBEAT + 4.0 * BAR, note, 0.14, 1.5) }
     // The same three notes, alone in the dark, one of them home.
-    for (at, note) in [(17.15f64, 66.0f64), (17.55, 69.0), (17.95, 74.0), (17.95, 50.0)] { pluck(mut music, at, note, 0.15, 1.2) }
+    for (at, note) in [(15.85f64, 66.0f64), (16.25, 69.0), (16.65, 74.0), (16.65, 50.0)] { pluck(mut music, at, note, 0.15, 1.2) }
 
     for i in 0u64..count {
         let t = i.to_f64() / 48000.0
         // The music comes from the laptop: shut it and the tune stops.
-        let shut = 1.0 - coldblood.smoother((t - 15.55) / 0.35) * (if t < 17.1 { 1.0 } else { 0.0 })
+        let shut = 1.0 - coldblood.smoother((t - 14.25) / 0.35) * (if t < 15.8 { 1.0 } else { 0.0 })
         music[i] = (music[i].to_f64() * shut).to_f32()
-        let surf = 0.10 * swell(t, 3.5, 4.1, 4.3, 5.8) + 0.07 * swell(t, 5.2, 6.3, 6.6, 8.0) + 0.17 * swell(t, 10.2, 10.9, 11.2, 12.0) + 0.30 * swell(t, 11.9, 12.7, 12.9, 14.6)
+        let surf = 0.10 * swell(t, 3.5, 4.1, 4.3, 5.8) + 0.07 * swell(t, 5.2, 6.3, 6.6, 8.0) + 0.17 * swell(t, 9.5, 10.1, 10.3, 11.1) + 0.30 * swell(t, 10.8, 11.6, 11.8, 13.4)
         close[i] += (wash[i].to_f64() * surf + rumble[i].to_f64() * 0.10 * swell(t, 0.0, 0.05, seconds - 0.8, seconds)).to_f32()
     }
     let sides: Vec<Vec<f32>> = []

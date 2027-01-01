@@ -83,12 +83,12 @@ fn headline(mut art: coldblood.Artboard, faces: Faces, text: str, from: f32, to:
 /// The screen of the laptop at `t` of the film. Until `PLAY` it is the planner at rest, then its launch video.
 const PLAY: f32 = 6.35
 
-fn ebb(mut art: coldblood.Artboard, faces: Faces, t: f32, sea: coldblood.Color) fails { coldblood.Failure } {
+fn ebb(mut art: coldblood.Artboard, faces: Faces, t: f32, sea: coldblood.Color, meeting: f32) fails { coldblood.Failure } {
     let white = coldblood.color(0xFFFFFFu32)
     let night = coldblood.color(0x0B1430u32)
     let plum = coldblood.color(0x5A1E6Eu32)
     let ink = sea.mix(night, 0.86)
-    let flood = coldblood.anim(t, 12.05, 0.95, .InOutCubic)
+    let flood = coldblood.anim(t, 10.95, 0.85, .InOutCubic)
     art.background(coldblood.Paint.linear3(coldblood.point(0.0, 0.0), coldblood.point(0.0, 900.0), sea.mix(white, 0.50), sea.mix(coldblood.color(0xFFE2B0u32), 0.62), white.mix(sea, 0.10), 0.55).with_grain(0.03))
     // A low sun, and its light on the water.
     let sun = coldblood.point(1330.0, 560.0 - 12.0 * (t - PLAY))
@@ -96,7 +96,7 @@ fn ebb(mut art: coldblood.Artboard, faces: Faces, t: f32, sea: coldblood.Color) 
     art.dot(sun.x, sun.y, 118.0, coldblood.solid(white.alpha(0.95)))
 
     // The swap: the meeting slides down to the slack water and the real work is carried up.
-    let k = coldblood.anim(t, 10.35, 1.25, .InOutCubic)
+    let k = (meeting - 10.5) / 4.0
     let jump = 195.0 * std.f32.sin(3.14159265 * k)
     let show = coldblood.anim(t, 4.3, 0.5, .OutCubic)
     for i in 0u64..3u64 {
@@ -123,7 +123,7 @@ fn ebb(mut art: coldblood.Artboard, faces: Faces, t: f32, sea: coldblood.Color) 
         let _ = art.label("${8 + 2 * i}:00", x, 1036.0, coldblood.style(faces.bold, 30.0, white.alpha(0.82)), .Center)?
     }
     // At rest the planner says what it knows.
-    let rest = 1.0 - coldblood.anim(t, PLAY + 0.03, 0.2, .InCubic)
+    let rest = 1.0 - coldblood.anim(t, PLAY + 0.03, 0.17, .InCubic)
     if rest > 0.0 {
         art.save()
         art.fade(rest)
@@ -133,33 +133,15 @@ fn ebb(mut art: coldblood.Artboard, faces: Faces, t: f32, sea: coldblood.Color) 
         art.restore()
     }
     art.restore()
-    headline(mut art, faces, "Your attention has a tide.", 6.55, 8.35, t, ink)?
-    headline(mut art, faces, "And a meeting is sitting on it.", 8.35, 10.05, t, ink)?
-    headline(mut art, faces, "Ebb moves the meeting.", 10.25, 12.2, t, ink)?
-    let button = coldblood.rect(1390.0, 880.0, 434.0, 104.0)
-    let pop = coldblood.sprung(t, 9.1, coldblood.Spring.smooth()) * (1.0 - coldblood.anim(t, 11.1, 0.3, .InCubic))
-    let press = coldblood.tap(t, 10.15)
-    if art.pop(button.center(), pop, 30.0) {
-        art.shadow(coldblood.pill(button), night.alpha(0.35), 40.0, 0.0, 16.0)
-        art.fill(coldblood.pill(button), coldblood.solid(white.mix(sea, 0.16 * press)))
-        let _ = art.label("Follow the tide", button.cx(), button.cy() + 14.0, coldblood.style(faces.bold, 42.0, ink), .Center)?
-        art.restore()
-    }
-    let away = coldblood.anim(t, 10.9, 0.35, .InCubic)
-    if t > 9.3 && away < 1.0 {
-        let hand = coldblood.travel(coldblood.point(1850.0, 1120.0), coldblood.point(1700.0, 946.0), 9.35, 0.6, t)
-        art.save()
-        art.fade(1.0 - away)
-        art.ripple(hand, 90.0, sea, t - 10.15)
-        art.cursor(hand, 64.0, press)
-        art.restore()
-    }
+    headline(mut art, faces, "Your attention has a tide.", 6.55, 8.05, t, ink)?
+    headline(mut art, faces, "And a meeting is sitting on it.", 8.05, 9.6, t, ink)?
+    headline(mut art, faces, "So move the meeting.", 9.6, 11.15, t, ink)?
     if flood > 0.3 {
         let runs: Vec<coldblood.Run> = [coldblood.run("Ebb", coldblood.style(faces.serif, 340.0, white, -0.04))]
         let block = art.set(runs.view_of())?
-        art.reveal(block, 1310.0 - block.width * 0.5, 290.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.07, length: 0.55 }, t - 12.45)
+        art.reveal(block, 1310.0 - block.width * 0.5, 290.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.07, length: 0.55 }, t - 11.35)
         art.save()
-        art.fade(coldblood.anim(t, 12.85, 0.4))
+        art.fade(coldblood.anim(t, 11.7, 0.35))
         let _ = art.label("Put your best work at high tide.", 1310.0, 780.0, coldblood.style(faces.regular, 54.0, white.alpha(0.92)), .Center)?
         art.restore()
     }

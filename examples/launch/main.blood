@@ -20,50 +20,65 @@ fn mono(mut art: coldblood.Artboard, text: str, x: f32, y: f32, style: coldblood
     art.text(block, x, y)
 }
 
-/// The take being typed, over the picture.
-fn editor(mut art: coldblood.Artboard, stage: Stage, t: f32) fails { coldblood.Failure } {
-    let gone = coldblood.anim(t, 5.35, 0.45, .InCubic) - coldblood.anim(t, 12.95, 0.4, .OutCubic) + coldblood.anim(t, 16.95, 0.3, .InCubic)
-    if gone >= 1.0 { return }
+/// Line `i` of the take in force, being typed when it is the one that changes.
+fn code_line(mut art: coldblood.Artboard, stage: Stage, t: f32, i: u64, x: f32, y: f32, left: f32, wide: f32) fails { coldblood.Failure } {
+    let style = coldblood.style(stage.faces.mono, 46.0, coldblood.color(0xFFFFFFu32))
+    let amber = coldblood.color(0xFFC46Bu32)
     let now = 0u64
-    for i in 1u64..AT.len() { if t >= AT[i] - 0.34 { now = i } }
-    let area = coldblood.rect(84.0 - 60.0 * gone, 262.0, 640.0, 520.0)
-    let white = coldblood.color(0xFFFFFFu32)
-    let style = coldblood.style(stage.faces.mono, 46.0, white)
-    art.save()
-    art.fade(1.0 - gone)
-    let shape = coldblood.box_path(area, 22.0)
-    art.backdrop(shape, coldblood.solid(coldblood.color(0x0B0D12u32, 0.80)), 40.0)
-    art.stroke(shape, coldblood.solid(white.alpha(0.10)), coldblood.Stroke { width: 1.5 })
-    let _ = art.label("takes.blood", area.x + 36.0, area.y + 50.0, coldblood.style(stage.faces.mono, 25.0, white.alpha(0.50)))?
-    let lines = stage.takes[now]
-    let wide = art.measure("0", style)?
-    for i in 0u64..lines.len() {
-        let x = area.x + 36.0
-        let y = area.y + 82.0 + 66.0 * i.to_f32()
-        let before = if now > 0 { stage.takes[now - 1][i].clone() } else { lines[i].clone() }
-        let marked = (now == 0 && i == 1) || before != lines[i]
-        if !marked { mono(mut art, lines[i], x, y, style)?; continue }
-        // The row glows from the change until its effect has settled.
-        let fresh = 1.0 - coldblood.anim(t, AT[now] + 0.9, 0.5, .InOutCubic)
-        art.block(coldblood.rect(area.x + 14.0, y - 4.0, area.w - 28.0, 62.0), 12.0, coldblood.solid(coldblood.color(0xFFC46Bu32, if now == 0 { 0.13 } else { 0.05 + 0.20 * fresh })))
-        let (start, old, new) = change(before, lines[i])
-        let typed = new.clone()
-        let u = (t - AT[now] + 0.34) / 0.34
-        if now > 0 && u < 1.0 {
-            let n = std.num.min((u * (new.len + 2).to_f32()).to_u64(), new.len)
-            typed = new[0u64..n].clone()
-        }
-        let caret = x + wide * (start.len + typed.len).to_f32()
-        mono(mut art, "$start$typed,", x, y, style)?
-        if fresh > 0.0 || now == 0 { art.block(coldblood.rect(caret - 2.0, y + 4.0, 4.0, 48.0), 2.0, coldblood.solid(coldblood.color(0xFFC46Bu32))) }
+    for k in 1u64..AT.len() { if t >= AT[k] - 0.34 { now = k } }
+    let line = stage.takes[now][i].clone()
+    let before = if now > 0 { stage.takes[now - 1][i].clone() } else { line.clone() }
+    if before == line && (now != 0 || i != 1) { mono(mut art, line, x, y, style)?; return }
+    // The row glows from the change until its effect has settled.
+    let fresh = if now == 0 { 0.4f32 } else { 1.0 - coldblood.anim(t, AT[now] + 0.9, 0.5, .InOutCubic) }
+    art.block(coldblood.rect(left, y - 4.0, wide, 62.0), 12.0, coldblood.solid(amber.alpha(0.05 + 0.20 * fresh)))
+    let (start, _, new) = change(before, line)
+    let typed = new.clone()
+    let u = (t - AT[now] + 0.34) / 0.34
+    if now > 0 && u < 1.0 {
+        let n = std.num.min((u * (new.len + 2).to_f32()).to_u64(), new.len)
+        typed = new[0u64..n].clone()
     }
-    let _ = art.label("Each change is a new render.", area.x + 36.0, area.bottom() + 44.0, coldblood.style(stage.faces.regular, 27.0, white.alpha(0.80)))?
-    let _ = art.label(stage.pace, area.x + 36.0, area.bottom() + 80.0, coldblood.style(stage.faces.regular, 27.0, white.alpha(0.80)))?
-    art.restore()
+    mono(mut art, "$start$typed,", x, y, style)?
+    let caret = x + art.measure("0", style)? * (start.len + typed.len).to_f32()
+    if fresh > 0.0 { art.block(coldblood.rect(caret - 2.0, y + 4.0, 4.0, 48.0), 2.0, coldblood.solid(amber)) }
+}
+
+/// The code beside the scene; inside the product only the line that moves it stays.
+fn editor(mut art: coldblood.Artboard, stage: Stage, t: f32) fails { coldblood.Failure } {
+    let white = coldblood.color(0xFFFFFFu32)
+    let ground = coldblood.solid(coldblood.color(0x0B0D12u32, 0.80))
+    let edge = coldblood.solid(white.alpha(0.10))
+    let small = coldblood.style(stage.faces.regular, 27.0, white.alpha(0.80))
+    let gone = coldblood.anim(t, 5.35, 0.45, .InCubic) - coldblood.anim(t, 11.65, 0.3, .OutCubic) + coldblood.anim(t, 15.6, 0.3, .InCubic)
+    if gone < 1.0 {
+        let area = coldblood.rect(84.0 - 60.0 * gone, 222.0, 640.0, 586.0)
+        art.save()
+        art.fade(1.0 - gone)
+        let shape = coldblood.box_path(area, 22.0)
+        art.backdrop(shape, ground, 40.0)
+        art.stroke(shape, edge, coldblood.Stroke { width: 1.5 })
+        let _ = art.label("takes.blood", area.x + 36.0, area.y + 50.0, coldblood.style(stage.faces.mono, 25.0, white.alpha(0.50)))?
+        for i in 0u64..stage.takes[0].len() { code_line(mut art, stage, t, i, area.x + 36.0, area.y + 82.0 + 66.0 * i.to_f32(), area.x + 14.0, area.w - 28.0)? }
+        let _ = art.label("Each change is a new render.", area.x + 36.0, area.bottom() + 44.0, small)?
+        let _ = art.label(stage.pace, area.x + 36.0, area.bottom() + 80.0, small)?
+        art.restore()
+    }
+    let strip = coldblood.anim(t, 6.5, 0.35, .OutCubic) - coldblood.anim(t, 11.1, 0.3, .InCubic)
+    if strip > 0.0 {
+        let area = coldblood.rect(84.0, 872.0 + 30.0 * (1.0 - strip), 460.0, 92.0)
+        art.save()
+        art.fade(strip)
+        let shape = coldblood.box_path(area, 22.0)
+        art.backdrop(shape, ground, 40.0)
+        art.stroke(shape, edge, coldblood.Stroke { width: 1.5 })
+        code_line(mut art, stage, t, 5, area.x - 50.0, area.y + 19.0, area.x + 14.0, area.w - 28.0)?
+        art.restore()
+    }
 }
 
 fn shot(t: f32, width: u64) -> (coldblood.Lens, coldblood.Camera) {
-    let (_, _, _, distance) = take_at(t)
+    let (_, _, _, distance, _) = take_at(t)
     let (middle, face) = screen_middle(108.0)
     let k = std.f32.clamp((1.25 - distance) / (1.25 - 0.30), 0.0, 1.0)
     // From the chair to square in front of the picture, which then fills the frame.
@@ -78,10 +93,10 @@ fn blend(a: coldblood.Vec3, b: coldblood.Vec3, k: f32) -> coldblood.Vec3 { a.sca
 
 fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage, frame: coldblood.Frame) needs { coldblood.Native } fails { coldblood.Failure } {
     let t = frame.t.to_f32()
-    let (lamp, lid, sea, _) = take_at(t)
+    let (lamp, lid, sea, _, meeting) = take_at(t)
     // The lens arrives on the picture and the picture takes over, then gives the room back.
-    let inside = coldblood.anim(t, 6.34, 0.16, .InOutCubic) - coldblood.anim(t, 13.5, 0.25, .InOutCubic)
-    ebb(mut art, stage.faces, t, sea)?
+    let inside = coldblood.anim(t, 6.34, 0.16, .InOutCubic) - coldblood.anim(t, AT[6], 0.25, .InOutCubic)
+    ebb(mut art, stage.faces, t, sea, meeting)?
     engine.paint(mut art)?
     if inside < 1.0 {
         engine.show_on(stage.models)?
@@ -107,22 +122,22 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage,
         engine.finish(coldblood.Grade { film: true, exposure: 1.3, bloom: 0.05, vignette: 0.30, grain: 0.022, fringe: 1.5, contrast: 1.10, saturation: 1.08 }, frame.number)?
         if inside > 0.0 {
             art.push_layer(inside)
-            ebb(mut art, stage.faces, t, sea)?
+            ebb(mut art, stage.faces, t, sea, meeting)?
             art.pop_layer()
         }
     }
     editor(mut art, stage, t)?
-    if t > 17.0 {
+    if t > 15.7 {
         let white = coldblood.color(0xFFFFFFu32)
         let runs: Vec<coldblood.Run> = [coldblood.run("Coldblood", coldblood.style(stage.faces.serif, 148.0, white, -0.03))]
         let block = art.set(runs.view_of())?
-        art.reveal(block, 92.0, 330.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.03, length: 0.5 }, t - 17.15)
+        art.reveal(block, 92.0, 330.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.03, length: 0.5 }, t - 15.85)
         art.save()
-        art.fade(coldblood.anim(t, 17.7, 0.4))
+        art.fade(coldblood.anim(t, 16.4, 0.4))
         let _ = art.label("Launch videos, written in code.", 98.0, 590.0, coldblood.style(stage.faces.regular, 46.0, white.alpha(0.92)))?
         art.restore()
         art.save()
-        art.fade(coldblood.anim(t, 18.0, 0.4))
+        art.fade(coldblood.anim(t, 16.7, 0.4))
         let _ = art.label(stage.facts, 98.0, 652.0, coldblood.style(stage.faces.regular, 29.0, white.alpha(0.66)))?
         art.restore()
     }
@@ -132,7 +147,7 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage,
 fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
     let wav = coldblood.option(args, "--sound", "")
     if wav.len > 0 {
-        soundtrack(wav.clone(), 19.6)?
+        soundtrack(wav.clone(), 18.3)?
         coldblood.loudness("ffmpeg", wav, "$wav.wav", -14.0, RATE)?
         return
     }
@@ -147,8 +162,8 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
         pace: coldblood.option(args, "--pace", "The waiting is cut out."), facts: coldblood.option(args, "--facts", " ") }
     let shots: Vec<coldblood.Shot> = [
         coldblood.Shot { name: "desk", start: 0.0, end: 6.5 },
-        coldblood.Shot { name: "ebb", start: 6.5, end: 13.5 },
-        coldblood.Shot { name: "back", start: 13.5, end: 19.6 },
+        coldblood.Shot { name: "ebb", start: 6.5, end: 12.2 },
+        coldblood.Shot { name: "back", start: 12.2, end: 18.3 },
     ]
     coldblood.render(mut engine, shots.view_of(), coldblood.Job.from_args(args)?) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
         try draw(mut e, mut art, stage, frame)
