@@ -1,0 +1,215 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Generic social pieces (a post, the overlay of a vertical video feed, a comment sheet) and the end card.
+namespace coldblood
+
+/// 950, 12.4K, 3.1M.
+pub fn compact(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let (unit, suffix) = if n < 1000000 { (1000u64, "K") } else { (1000000u64, "M") }
+    let whole = n / unit
+    let tenth = (n % unit) * 10 / unit
+    if whole >= 100 || tenth == 0 { "$whole$suffix" } else { "$whole.$tenth$suffix" }
+}
+
+/// The initial of `name` on a gradient disc.
+pub fn Artboard.avatar(mut art: Artboard, theme: Theme, centre: Point, radius: f32, name: str, tone: Color, tone2: Color) fails { Failure } {
+    art.dot(centre.x, centre.y, radius, Paint.linear(point(centre.x - radius, centre.y - radius), point(centre.x + radius, centre.y + radius), tone, tone2))
+    let initial: str = ""
+    for c in name.chars() {
+        std.text.push_char(mut initial, c)
+        break
+    }
+    let face = style(theme.bold, radius * 0.95, color(0xFFFFFFu32))
+    let _ = art.label(initial, centre.x, art.middle(face, centre.y), face, .Center)?
+}
+
+/// A heart that jumps out where a post was liked, `since` seconds ago.
+pub fn Artboard.heart_burst(mut art: Artboard, at: Point, size: f32, tone: Color, since: f32) {
+    if since < 0.0 || since > 1.0 { return }
+    let pop = Spring.bouncy().at(since)
+    art.save()
+    art.translate(at.x, at.y - since * size * 0.25)
+    art.fade(1.0 - std.f32.clamp((since - 0.65) / 0.35, 0.0, 1.0))
+    art.icon(.Heart, point(0.0, 0.0), size * pop, solid(tone))
+    for i in 0u64..8u64 {
+        let a = i.to_f32() * 0.7853982
+        let far = size * (0.55 + 0.55 * Ease.OutCubic.at(since / 0.5))
+        art.dot(std.f32.cos(a) * far, std.f32.sin(a) * far, size * 0.06 * std.f32.max(1.0 - since * 1.8, 0.0), solid(tone))
+    }
+    art.restore()
+}
+
+/// A post of a social timeline filling `r`: author, picture, actions, likes and caption.
+/// `liked` 0..1 turns the heart red with a bounce.
+pub fn Artboard.post(mut art: Artboard, theme: Theme, r: Rect, author: str, caption: str, picture: Paint, likes: u64, liked: f32) fails { Failure } {
+    art.card(theme, r)
+    art.avatar(theme, point(r.x + 32.0, r.y + 30.0), 17.0, author, theme.accent, theme.accent2)?
+    let _ = art.label(author, r.x + 58.0, r.y + 36.0, theme.strong(15.5), .Left)?
+    for i in 0u64..3u64 { art.dot(r.right() - 34.0 + i.to_f32() * 7.0, r.y + 30.0, 2.2, solid(theme.muted)) }
+    let words: Vec<Run> = [run("$author  ", theme.strong(14.5)), run(caption, theme.body(14.5))]
+    let block = art.set(words.view_of(), r.w - 32.0, .Left, 1.3)?
+    let foot = 82.0 + block.height
+    let photo = rect(r.x, r.y + 58.0, r.w, std.f32.max(r.h - 58.0 - foot, 20.0))
+    art.fill(box_path(photo, 0.0), picture)
+    let y = photo.bottom() + 28.0
+    let full = std.f32.clamp(liked, 0.0, 1.0)
+    let beat = if liked > 0.0 && liked < 1.0 { 1.0 + 0.35 * std.f32.sin(liked * 3.14159) } else { 1.0 }
+    art.icon(.Heart, point(r.x + 30.0, y), 27.0 * beat, solid(theme.ink.mix(theme.bad, full)))
+    art.icon(.Comment, point(r.x + 68.0, y), 27.0, solid(theme.ink))
+    art.icon(.Share, point(r.x + 106.0, y), 27.0, solid(theme.ink))
+    art.icon(.Bookmark, point(r.right() - 28.0, y), 25.0, solid(theme.ink))
+    let count = likes + if full > 0.5 { 1u64 } else { 0u64 }
+    let _ = art.label("${compact(count)} likes", r.x + 16.0, y + 34.0, theme.strong(14.5), .Left)?
+    art.text(block, r.x + 16.0, y + 44.0)
+}
+
+/// What a vertical video feed lays over the clip: action rail, author, caption, sound and progress.
+/// Draw the clip first, then this over `screen`.
+pub struct FeedInfo {
+    pub author: str,
+    pub caption: str,
+    pub sound: str,
+    pub likes: u64,
+    pub comments: u64,
+    pub shares: u64,
+    pub liked: f32 = 0.0,
+    /// How far the clip has played, 0..1.
+    pub played: f32 = 0.0,
+}
+
+pub fn Artboard.feed_overlay(mut art: Artboard, theme: Theme, screen: Rect, info: FeedInfo, t: f32) fails { Failure } {
+    let white = color(0xFFFFFFu32)
+    let shade = color(0x000000u32)
+    let low = rect(screen.x, screen.bottom() - 300.0, screen.w, 300.0)
+    art.fill(box_path(low, 0.0), Paint.linear(point(0.0, low.y), point(0.0, low.bottom()), shade.alpha(0.0), shade.alpha(0.72)))
+    let tabs = style(theme.bold, 16.0, white)
+    let _ = art.label("For you", screen.cx() + 38.0, screen.y + 82.0, tabs, .Center)?
+    let _ = art.label("Following", screen.cx() - 46.0, screen.y + 82.0, tabs.toned(white.alpha(0.6)), .Center)?
+    art.block(rect(screen.cx() + 24.0, screen.y + 91.0, 28.0, 3.0), 1.5, solid(white))
+    let x = screen.right() - 38.0
+    let y = screen.bottom() - 440.0
+    art.avatar(theme, point(x, y), 23.0, info.author, theme.accent, theme.accent2)?
+    art.stroke(disc(x, y, 23.0), solid(white), Stroke { width: 1.8 })
+    art.dot(x, y + 23.0, 9.0, solid(theme.bad))
+    art.icon(.Plus, point(x, y + 23.0), 13.0, solid(white), 3.4)
+    let small = style(theme.bold, 12.5, white)
+    let full = std.f32.clamp(info.liked, 0.0, 1.0)
+    let beat = if info.liked > 0.0 && info.liked < 1.0 { 1.0 + 0.4 * std.f32.sin(info.liked * 3.14159) } else { 1.0 }
+    let counts = [info.likes + if full > 0.5 { 1u64 } else { 0u64 }, info.comments, info.shares]
+    let icons: [Icon; 3] = [.Heart, .Comment, .Share]
+    for i in 0u64..3u64 {
+        let at = point(x, y + 78.0 + i.to_f32() * 66.0)
+        let tone = if i == 0 { white.mix(theme.bad, full) } else { white }
+        art.soft(disc(at.x, at.y + 2.0, 13.0), solid(shade.alpha(0.3)), 9.0)
+        art.icon(icons[i], at, 35.0 * if i == 0 { beat } else { 1.0 }, solid(tone))
+        let _ = art.label(compact(counts[i]), at.x, at.y + 33.0, small, .Center)?
+    }
+    let turn = disc(x, screen.bottom() - 122.0, 22.0)
+    art.fill(turn, Paint.conic(point(x, screen.bottom() - 122.0), t * 70.0, color(0x17181Du32), color(0x4A4D58u32), color(0x17181Du32)))
+    art.dot(x, screen.bottom() - 122.0, 8.0, theme.glow(rect(x - 8.0, screen.bottom() - 130.0, 16.0, 16.0)))
+    let left = screen.x + 16.0
+    let _ = art.label("@${info.author}", left, screen.bottom() - 162.0, style(theme.bold, 16.0, white), .Left)?
+    let words: Vec<Run> = [run(info.caption, style(theme.regular, 14.5, white))]
+    let block = art.set(words.view_of(), screen.w - 110.0, .Left, 1.28)?
+    art.text(block, left, screen.bottom() - 152.0)
+    art.icon(.Note, point(left + 7.0, screen.bottom() - 106.0), 14.0, solid(white), 2.6)
+    let _ = art.label(info.sound, left + 22.0, screen.bottom() - 101.0, style(theme.regular, 13.5, white), .Left)?
+    art.block(rect(screen.x, screen.bottom() - 82.0, screen.w, 2.5), 0.0, solid(white.alpha(0.3)))
+    art.block(rect(screen.x, screen.bottom() - 82.0, screen.w * std.f32.clamp(info.played, 0.0, 1.0), 2.5), 0.0, solid(white))
+    art.block(rect(screen.x, screen.bottom() - 79.5, screen.w, 79.5), 0.0, solid(color(0x000000u32)))
+    let nav: [Icon; 5] = [.Home, .Search, .Plus, .Bell, .User]
+    for i in 0u64..5u64 {
+        let at = point(screen.x + screen.w * (i.to_f32() + 0.5) / 5.0, screen.bottom() - 50.0)
+        if i == 2 {
+            art.block(rect(at.x - 24.0, at.y - 16.0, 48.0, 32.0), 10.0, solid(white))
+            art.icon(.Plus, at, 22.0, solid(shade), 3.0)
+        } else {
+            art.icon(nav[i], at, 26.0, solid(white.alpha(if i == 0 { 1.0 } else { 0.6 })))
+        }
+    }
+}
+
+pub struct Remark { pub author: str, pub text: str, pub likes: u64 = 0 }
+
+/// The sheet of comments that rises over the lower part of a screen as `appear` goes to 1; each one
+/// arrives after the one before, counted from `shown` seconds.
+pub fn Artboard.comments_sheet(mut art: Artboard, theme: Theme, screen: Rect, remarks: [Remark], appear: f32, shown: f32) fails { Failure } {
+    if appear <= 0.001 { return }
+    let r = rect(screen.x, screen.bottom() - screen.h * 0.6 * appear, screen.w, screen.h * 0.6 + 60.0)
+    let sheet = box_path(r, 28.0)
+    art.shadow(sheet, color(0x000000u32, 0.4), 40.0, 0.0, -8.0)
+    art.fill(sheet, solid(theme.surface))
+    art.block(rect(r.cx() - 20.0, r.y + 10.0, 40.0, 4.0), 2.0, solid(theme.line.alpha(3.0)))
+    let _ = art.label("${remarks.len()} comments", r.cx(), r.y + 40.0, theme.strong(15.0), .Center)?
+    let y = r.y + 62.0
+    for i in 0u64..remarks.len() {
+        let k = Spring.smooth().at(shown - i.to_f32() * 0.22)
+        let words: Vec<Run> = [run(remarks[i].text, theme.body(15.0))]
+        let block = art.set(words.view_of(), r.w - 130.0, .Left, 1.28)?
+        if k > 0.001 {
+            art.save()
+            art.translate(0.0, (1.0 - k) * 26.0)
+            art.fade(k)
+            art.avatar(theme, point(r.x + 36.0, y + 18.0), 18.0, remarks[i].author, theme.accent2, theme.accent)?
+            let _ = art.label(remarks[i].author, r.x + 66.0, y + 13.0, style(theme.bold, 13.0, theme.muted), .Left)?
+            art.text(block, r.x + 66.0, y + 20.0)
+            art.icon(.Heart, point(r.right() - 30.0, y + 16.0), 17.0, solid(theme.muted.alpha(0.6)))
+            let _ = art.label(compact(remarks[i].likes), r.right() - 30.0, y + 42.0, theme.soft(12.0), .Center)?
+            art.restore()
+        }
+        y += block.height + 44.0
+    }
+}
+
+/// The closing card of an ad.
+pub struct EndCard {
+    pub name: str,
+    pub tagline: str,
+    pub action: str,
+    pub note: str = "",
+    pub mark: Icon = .Star,
+}
+
+/// The card filling the frame in any shape, arriving from `at`: mark, name, tagline, button and small note.
+pub fn Artboard.end_card(mut art: Artboard, theme: Theme, card: EndCard, at: f32, t: f32) fails { Failure } {
+    let since = t - at
+    if since < 0.0 { return }
+    let w = art.width.to_f32()
+    let h = art.height.to_f32()
+    let u = std.f32.min(w, h) / 1080.0
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let k = Spring.bouncy().at(since)
+    let side = 240.0 * u
+    let tile = rect(cx - side * 0.5, cy - 390.0 * u, side, side)
+    if art.pop(tile.center(), k, 60.0 * u) {
+        art.shadow(box_path(tile, side * 0.26), theme.accent.alpha(0.5), 90.0 * u, 0.0, 30.0 * u)
+        art.badge(card.mark, tile, theme.glow(tile), color(0xFFFFFFu32), side * 0.26)
+        art.restore()
+    }
+    let big = art.fit(card.name, theme.title(150.0 * u), w * 0.86)?
+    let runs: Vec<Run> = [run(card.name, big)]
+    let block = art.set(runs.view_of())?
+    art.reveal(block, cx - block.width * 0.5, cy - 118.0 * u, Reveal { unit: .Letter, entrance: .Rise, at: 0.18, stagger: 0.035 }, since)
+    let words: Vec<Run> = [run(card.tagline, style(theme.regular, 50.0 * u, theme.muted))]
+    let line = art.set(words.view_of(), w * 0.8, .Center, 1.25)?
+    art.reveal(line, cx - w * 0.4, cy + 76.0 * u, Reveal { at: 0.45, stagger: 0.05 }, since)
+    let press = tap(since, 1.9)
+    let button = rect(cx - 270.0 * u, cy + 228.0 * u, 540.0 * u, 120.0 * u)
+    if art.pop(button.center(), Spring.bouncy().at(since - 0.75), 40.0 * u) {
+        art.button(theme, button, card.action, press)?
+        art.restore()
+    }
+    art.ripple(point(cx + 120.0 * u, button.cy() + 10.0 * u), 110.0 * u, theme.accent, since - 1.9)
+    if since > 1.0 {
+        art.save()
+        art.fade((since - 1.0) * 3.0)
+        let _ = art.label(card.note, cx, cy + 430.0 * u, style(theme.regular, 30.0 * u, theme.muted), .Center)?
+        art.restore()
+    }
+    let arrive = anim(since, 1.35, 0.5, .OutCubic)
+    if arrive > 0.0 {
+        let tip = travel(point(cx + 430.0 * u, cy + 520.0 * u), point(cx + 120.0 * u, button.cy() + 10.0 * u), 1.35, 0.5, since)
+        art.cursor(tip, 60.0 * u, press)
+    }
+}

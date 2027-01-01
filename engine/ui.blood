@@ -1,0 +1,503 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Ready pieces of app and motion-graphics interfaces: icons, devices, controls, cards, chat, charts,
+/// cursor and stickers. Sizes are in the caller's units; inside `begin_phone` those are the points of a
+/// phone screen 390 wide, so one design fits every output size.
+namespace coldblood
+
+/// The faces and colours every piece draws with.
+@derive(Copy)
+pub struct Theme {
+    pub heavy: FontFace,
+    pub bold: FontFace,
+    pub regular: FontFace,
+    pub page: Color = Color { r: 0.965, g: 0.969, b: 0.976 },
+    pub surface: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+    pub sunken: Color = Color { r: 0.93, g: 0.937, b: 0.95 },
+    pub ink: Color = Color { r: 0.067, g: 0.078, b: 0.11 },
+    pub muted: Color = Color { r: 0.43, g: 0.455, b: 0.52 },
+    pub line: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.07 },
+    pub accent: Color = Color { r: 0.39, g: 0.35, b: 0.98 },
+    pub accent2: Color = Color { r: 0.93, g: 0.33, b: 0.66 },
+    pub good: Color = Color { r: 0.09, g: 0.72, b: 0.48 },
+    pub bad: Color = Color { r: 0.95, g: 0.3, b: 0.33 },
+    pub radius: f32 = 18.0,
+}
+
+/// The same pieces on a dark ground.
+pub fn Theme.dark(t: Theme) -> Theme {
+    Theme {
+        heavy: t.heavy, bold: t.bold, regular: t.regular,
+        page: color(0x0B0C11u32), surface: color(0x171923u32), sunken: color(0x232635u32),
+        ink: color(0xF5F6FAu32), muted: color(0x9AA0B4u32), line: color(0xFFFFFFu32, 0.09),
+        accent: t.accent, accent2: t.accent2, good: t.good, bad: t.bad, radius: t.radius,
+    }
+}
+
+pub fn Theme.accented(t: Theme, accent: Color, accent2: Color) -> Theme {
+    Theme {
+        heavy: t.heavy, bold: t.bold, regular: t.regular, page: t.page, surface: t.surface, sunken: t.sunken,
+        ink: t.ink, muted: t.muted, line: t.line, accent, accent2, good: t.good, bad: t.bad, radius: t.radius,
+    }
+}
+
+pub fn Theme.title(t: Theme, size: f32) -> TextStyle { style(t.heavy, size, t.ink, -0.02) }
+pub fn Theme.strong(t: Theme, size: f32) -> TextStyle { style(t.bold, size, t.ink) }
+pub fn Theme.body(t: Theme, size: f32) -> TextStyle { style(t.regular, size, t.ink) }
+pub fn Theme.soft(t: Theme, size: f32) -> TextStyle { style(t.regular, size, t.muted) }
+
+/// The accent as a diagonal gradient across `r`.
+pub fn Theme.glow(t: Theme, r: Rect) -> Paint {
+    Paint.linear(point(r.x, r.y), point(r.right(), r.bottom()), t.accent, t.accent2)
+}
+
+// --- small shapes ---
+
+pub fn pill(r: Rect) -> Path {
+    let path = Path.new()
+    path.rounded(r, std.f32.min(r.w, r.h) * 0.5)
+    path
+}
+
+pub fn box_path(r: Rect, radius: f32) -> Path {
+    let path = Path.new()
+    path.rounded(r, radius)
+    path
+}
+
+pub fn disc(x: f32, y: f32, radius: f32) -> Path {
+    let path = Path.new()
+    path.circle(x, y, radius)
+    path
+}
+
+pub fn Artboard.block(mut art: Artboard, r: Rect, radius: f32, paint: Paint) { art.fill(box_path(r, radius), paint) }
+pub fn Artboard.dot(mut art: Artboard, x: f32, y: f32, radius: f32, paint: Paint) { art.fill(disc(x, y, radius), paint) }
+
+/// Grows a group from its centre as it fades in; `k` is a spring or an ease, 0 hidden and 1 in place.
+/// Returns false when there is nothing to draw; otherwise pair it with `restore`.
+pub fn Artboard.pop(mut art: Artboard, centre: Point, k: f32, rise: f32 = 0.0) -> bool {
+    if k <= 0.001 { return false }
+    art.save()
+    art.translate(0.0, rise * (1.0 - k))
+    art.around(centre, 0.6 + 0.4 * k)
+    art.fade(k * 1.6)
+    true
+}
+
+// --- icons, on a 24 unit grid ---
+
+@derive(Copy)
+pub enum Icon {
+    Heart, Comment, Share, Bookmark, Search, Home, User, Bell, Check, Plus, Play, Chevron, Flame, Star, Lock,
+    Chart, Clock, Bolt, Camera, Note, Menu, Arrow, Send, Drop, Leaf, Moon, Sun, Back, Cross, Mic,
+}
+
+/// SVG path of an icon and whether it is filled (otherwise stroked).
+priv fn icon_data(icon: Icon) -> (str, bool) {
+    match icon {
+        .Heart => ("M12 21 C4 15.5 2 12 2 8.5 C2 5.4 4.4 3 7.3 3 C9.3 3 11.1 4.2 12 6 C12.9 4.2 14.7 3 16.7 3 C19.6 3 22 5.4 22 8.5 C22 12 20 15.5 12 21 Z", true),
+        .Comment => ("M12 3 C6.5 3 2.5 6.6 2.5 11.2 C2.5 13.5 3.5 15.5 5.2 17 L4 21.5 L9 19 C10 19.3 11 19.4 12 19.4 C17.5 19.4 21.5 15.8 21.5 11.2 C21.5 6.6 17.5 3 12 3 Z", true),
+        .Share => ("M13 4 L22 12 L13 20 L13 15 C7 15 4 17 2 20 C2.5 13 6 9 13 8.5 Z", true),
+        .Bookmark => ("M6 3 L18 3 L18 21 L12 16.5 L6 21 Z", true),
+        .Search => ("M10.5 3.5 C6.6 3.5 3.5 6.6 3.5 10.5 C3.5 14.4 6.6 17.5 10.5 17.5 C14.4 17.5 17.5 14.4 17.5 10.5 C17.5 6.6 14.4 3.5 10.5 3.5 M15.8 15.8 L21 21", false),
+        .Home => ("M3 11 L12 3.5 L21 11 L21 21 L15 21 L15 14.5 L9 14.5 L9 21 L3 21 Z", true),
+        .User => ("M12 3 C9.2 3 7.2 5.2 7.2 7.8 C7.2 10.5 9.2 12.7 12 12.7 C14.8 12.7 16.8 10.5 16.8 7.8 C16.8 5.2 14.8 3 12 3 Z M3.5 21 C3.5 16.8 7.3 14.5 12 14.5 C16.7 14.5 20.5 16.8 20.5 21 Z", true),
+        .Bell => ("M12 2.5 C8.4 2.5 6 5.4 6 9 L6 14 L3.8 17.5 L20.2 17.5 L18 14 L18 9 C18 5.4 15.6 2.5 12 2.5 Z M9.5 19.5 C10 20.8 10.9 21.5 12 21.5 C13.1 21.5 14 20.8 14.5 19.5 Z", true),
+        .Check => ("M4.5 12.5 L9.8 17.8 L19.8 6.8", false),
+        .Plus => ("M12 5 L12 19 M5 12 L19 12", false),
+        .Play => ("M7 4.5 L20 12 L7 19.5 Z", true),
+        .Chevron => ("M9 5 L16 12 L9 19", false),
+        .Flame => ("M12.5 2 C13.5 6 18.5 8.5 18.5 14 C18.5 18.4 15.6 21.5 12 21.5 C8.4 21.5 5.5 18.6 5.5 14.8 C5.5 12.2 6.8 10.4 8.2 9 C8.3 11 9.2 12.3 10.4 12.8 C9.8 8.6 10.6 4.6 12.5 2 Z", true),
+        .Star => ("M12 2.5 L14.9 8.6 L21.5 9.4 L16.6 14 L17.9 20.6 L12 17.3 L6.1 20.6 L7.4 14 L2.5 9.4 L9.1 8.6 Z", true),
+        .Lock => ("M6 10.5 L18 10.5 L18 21 L6 21 Z M8.5 10.5 L8.5 7.5 C8.5 5.3 10 3.5 12 3.5 C14 3.5 15.5 5.3 15.5 7.5 L15.5 10.5", false),
+        .Chart => ("M4 20 L4 13 M10 20 L10 5 M16 20 L16 9.5 M22 20 L2 20", false),
+        .Clock => ("M12 3 C7 3 3 7 3 12 C3 17 7 21 12 21 C17 21 21 17 21 12 C21 7 17 3 12 3 M12 7 L12 12 L15.5 14", false),
+        .Bolt => ("M13.5 2 L4.5 13.5 L11 13.5 L10 22 L19.5 10 L12.8 10 Z", true),
+        .Camera => ("M3 7.5 L7.5 7.5 L9 5 L15 5 L16.5 7.5 L21 7.5 L21 19 L3 19 Z M12 9.5 C10 9.5 8.5 11 8.5 13 C8.5 15 10 16.5 12 16.5 C14 16.5 15.5 15 15.5 13 C15.5 11 14 9.5 12 9.5", false),
+        .Note => ("M9 18 L9 5 L20 3 L20 16 M9 18 C9 19.7 7.7 21 6 21 C4.3 21 3 19.9 3 18.5 C3 17.1 4.3 16 6 16 C7.7 16 9 16.6 9 18 M20 16 C20 17.7 18.7 19 17 19 C15.3 19 14 17.9 14 16.5 C14 15.1 15.3 14 17 14 C18.7 14 20 14.6 20 16", false),
+        .Menu => ("M4 7 L20 7 M4 12 L20 12 M4 17 L20 17", false),
+        .Arrow => ("M4 12 L20 12 M13.5 5.5 L20 12 L13.5 18.5", false),
+        .Send => ("M3 11 L21.5 3 L14.5 21.5 L11 13.5 Z", true),
+        .Drop => ("M12 2.5 C16 8 18.5 11.5 18.5 15 C18.5 18.7 15.6 21.5 12 21.5 C8.4 21.5 5.5 18.7 5.5 15 C5.5 11.5 8 8 12 2.5 Z", true),
+        .Leaf => ("M4 20 C3 10 9 3.5 21 3 C21.5 14 15 20.5 6 19 M4 21 C7 15 11 11.5 16 9", false),
+        .Moon => ("M20 14.5 C18.7 15.1 17.4 15.4 16 15.4 C10.8 15.4 8.6 11.6 8.6 8 C8.6 6.2 9 4.6 10 3.2 C5.8 4.2 3 7.9 3 12.2 C3 17.1 7 21 12 21 C15.7 21 18.8 18.4 20 14.5 Z", true),
+        .Sun => ("M12 8 C9.8 8 8 9.8 8 12 C8 14.2 9.8 16 12 16 C14.2 16 16 14.2 16 12 C16 9.8 14.2 8 12 8 M12 2 L12 4.5 M12 19.5 L12 22 M2 12 L4.5 12 M19.5 12 L22 12 M5 5 L6.8 6.8 M17.2 17.2 L19 19 M19 5 L17.2 6.8 M6.8 17.2 L5 19", false),
+        .Back => ("M15 5 L8 12 L15 19", false),
+        .Cross => ("M6 6 L18 18 M18 6 L6 18", false),
+        .Mic => ("M12 3 C10.3 3 9 4.3 9 6 L9 11.5 C9 13.2 10.3 14.5 12 14.5 C13.7 14.5 15 13.2 15 11.5 L15 6 C15 4.3 13.7 3 12 3 M5.5 11 C5.5 15 8.4 17.7 12 17.7 C15.6 17.7 18.5 15 18.5 11 M12 17.7 L12 21", false),
+    }
+}
+
+/// An icon centred at `centre`, `size` across.
+pub fn Artboard.icon(mut art: Artboard, icon: Icon, centre: Point, size: f32, paint: Paint, weight: f32 = 2.0) {
+    let (data, filled) = icon_data(icon)
+    let k = size / 24.0
+    let path = Path.new()
+    path.append(Path.svg(data), Affine.translate(centre.x - size * 0.5, centre.y - size * 0.5).then(Affine.scale(k, k)))
+    if filled { art.fill(path, paint) } else { art.stroke(path, paint, Stroke { width: weight * k }) }
+}
+
+/// An icon on a rounded tile of one colour: the mark of an app or of a list row.
+pub fn Artboard.badge(mut art: Artboard, icon: Icon, r: Rect, ground: Paint, ink: Color, radius: f32 = -1.0) {
+    art.block(r, if radius < 0.0 { r.w * 0.28 } else { radius }, ground)
+    art.icon(icon, r.center(), r.w * 0.58, solid(ink), 2.4)
+}
+
+// --- devices ---
+
+/// A phone standing at `centre`, `height` tall, leaning `tilt` degrees. What follows is drawn on its screen,
+/// in points: the returned rect is (0, 0, 390, 844), already clipped. Close it with `end_phone`.
+pub fn Artboard.begin_phone(mut art: Artboard, theme: Theme, centre: Point, height: f32, tilt: f32 = 0.0) -> Rect {
+    art.save()
+    let k = height / 868.0
+    art.translate(centre.x, centre.y)
+    art.rotate(tilt)
+    art.scale(k)
+    art.translate(-195.0, -422.0)
+    let body = rect(-12.0, -12.0, 414.0, 868.0)
+    art.shadow(box_path(body, 66.0), color(0x000000u32, 0.34), 90.0, 0.0, 38.0)
+    art.shadow(box_path(body, 66.0), color(0x000000u32, 0.3), 16.0, 0.0, 6.0)
+    // Side buttons.
+    let buttons: [Rect; 4] = [rect(-15.5, 150.0, 4.0, 34.0), rect(-15.5, 205.0, 4.0, 62.0), rect(-15.5, 280.0, 4.0, 62.0), rect(401.5, 230.0, 4.0, 96.0)]
+    for button in buttons { art.block(button, 2.0, solid(color(0x2B2D33u32))) }
+    art.block(body, 66.0, Paint.linear3(point(-12.0, -12.0), point(402.0, 856.0), color(0x7A7D88u32), color(0x23252Cu32), color(0x5B5E68u32)))
+    art.block(body.inset(2.6), 63.4, solid(color(0x08090Bu32)))
+    let screen = rect(0.0, 0.0, 390.0, 844.0)
+    art.push_clip(box_path(screen, 54.0))
+    art.fill(box_path(screen, 0.0), solid(theme.page))
+    screen
+}
+
+/// Draws the notch and the home bar over the screen, then leaves the phone.
+pub fn Artboard.end_phone(mut art: Artboard, theme: Theme) {
+    art.block(rect(134.0, 11.0, 122.0, 36.0), 18.0, solid(color(0x000000u32)))
+    art.block(rect(128.0, 826.0, 134.0, 5.0), 2.5, solid(theme.ink.alpha(0.85)))
+    art.pop_clip()
+    art.restore()
+}
+
+/// Clock, signal and battery across the top of a phone screen.
+pub fn Artboard.status_bar(mut art: Artboard, theme: Theme, clock: str, ink: Color) fails { Failure } {
+    let _ = art.label(clock, 52.0, 35.0, style(theme.bold, 17.0, ink), .Center)?
+    for i in 0u64..4u64 {
+        let h = 4.0 + i.to_f32() * 2.6
+        art.block(rect(294.0 + i.to_f32() * 5.0, 35.0 - h, 3.4, h), 1.0, solid(ink))
+    }
+    art.stroke(box_path(rect(328.0, 23.0, 25.0, 12.5), 3.6), solid(ink.alpha(0.45)), Stroke { width: 1.2 })
+    art.block(rect(330.0, 25.0, 19.0, 8.5), 2.2, solid(ink))
+    art.block(rect(354.5, 27.0, 2.0, 4.5), 1.0, solid(ink.alpha(0.5)))
+}
+
+/// A browser window filling `area`; what follows is clipped to the returned page rect. Close with `end_browser`.
+pub fn Artboard.begin_browser(mut art: Artboard, theme: Theme, area: Rect, address: str) -> Rect fails { Failure } {
+    let radius = theme.radius
+    let frame = box_path(area, radius)
+    art.shadow(frame, color(0x000000u32, 0.35), 80.0, 0.0, 30.0)
+    art.fill(frame, solid(theme.surface))
+    let bar = std.f32.clamp(area.h * 0.09, 44.0, 70.0)
+    for (i, hex) in [(0u64, 0xFF5F57u32), (1u64, 0xFEBC2Eu32), (2u64, 0x28C840u32)] {
+        art.dot(area.x + bar * 0.5 + i.to_f32() * bar * 0.4, area.y + bar * 0.5, bar * 0.11, solid(color(hex)))
+    }
+    let field = rect(area.x + bar * 2.0, area.y + bar * 0.19, area.w - bar * 2.6, bar * 0.62)
+    art.fill(pill(field), solid(theme.sunken))
+    let small = style(theme.regular, bar * 0.3, theme.muted)
+    art.icon(.Lock, point(field.x + bar * 0.4, field.cy()), bar * 0.32, solid(theme.muted), 2.2)
+    let _ = art.label(address, field.x + bar * 0.68, art.middle(small, field.cy()), small)?
+    art.block(rect(area.x, area.y + bar - 1.0, area.w, 1.0), 0.0, solid(theme.line))
+    let page = rect(area.x, area.y + bar, area.w, area.h - bar)
+    let window = Path.new()
+    window.corners(page, [0.0, 0.0, radius, radius])
+    art.push_clip(window)
+    art.fill(window, solid(theme.page))
+    page
+}
+
+pub fn Artboard.end_browser(mut art: Artboard) { art.pop_clip() }
+
+// --- controls ---
+
+pub fn Artboard.card(mut art: Artboard, theme: Theme, r: Rect, lift: f32 = 1.0) {
+    let shape = box_path(r, theme.radius)
+    art.shadow(shape, color(0x101430u32, 0.10 * lift), 28.0 * lift, 0.0, 10.0 * lift)
+    art.fill(shape, solid(theme.surface))
+    art.stroke(shape, solid(theme.line), Stroke { width: 1.0 })
+}
+
+/// A pill button; `press` 0..1 pushes it in (drive it with `tap`).
+pub fn Artboard.button(mut art: Artboard, theme: Theme, r: Rect, text: str, press: f32 = 0.0, primary: bool = true) fails { Failure } {
+    art.save()
+    art.around(r.center(), 1.0 - 0.06 * press)
+    let shape = pill(r)
+    if primary {
+        art.shadow(shape, theme.accent.alpha(0.45 * (1.0 - press)), 24.0, 0.0, 10.0)
+        art.fill(shape, theme.glow(r))
+    } else {
+        art.fill(shape, solid(theme.sunken))
+    }
+    let face = style(theme.bold, r.h * 0.36, if primary { color(0xFFFFFFu32) } else { theme.ink })
+    let face = art.fit(text, face, r.w * 0.86)?
+    let _ = art.label(text, r.cx(), art.middle(face, r.cy()), face, .Center)?
+    art.restore()
+}
+
+/// How far a button is pushed at time `t` by a click at `at`.
+pub fn tap(t: f32, at: f32) -> f32 {
+    let u = t - at
+    if u < -0.08 || u > 0.3 { 0.0 } else if u < 0.06 { Ease.OutQuad.at((u + 0.08) / 0.14) } else { 1.0 - Ease.OutCubic.at((u - 0.06) / 0.24) }
+}
+
+/// A switch 52 by 32; `on` may travel between 0 and 1.
+pub fn Artboard.toggle(mut art: Artboard, theme: Theme, x: f32, y: f32, on: f32) {
+    let r = rect(x, y, 52.0, 32.0)
+    art.fill(pill(r), solid(theme.sunken.mix(theme.good, std.f32.clamp(on, 0.0, 1.0))))
+    let knob = disc(x + 16.0 + 20.0 * on, y + 16.0, 13.0)
+    art.shadow(knob, color(0x000000u32, 0.25), 8.0, 0.0, 3.0)
+    art.fill(knob, solid(color(0xFFFFFFu32)))
+}
+
+/// A slider along the middle of `r` with its knob at `value` 0..1.
+pub fn Artboard.slider(mut art: Artboard, theme: Theme, r: Rect, value: f32) {
+    let v = std.f32.clamp(value, 0.0, 1.0)
+    art.fill(pill(rect(r.x, r.cy() - 4.0, r.w, 8.0)), solid(theme.sunken))
+    art.fill(pill(rect(r.x, r.cy() - 4.0, std.f32.max(r.w * v, 8.0), 8.0)), theme.glow(r))
+    let knob = disc(r.x + r.w * v, r.cy(), 13.0)
+    art.shadow(knob, color(0x000000u32, 0.25), 10.0, 0.0, 4.0)
+    art.fill(knob, solid(color(0xFFFFFFu32)))
+    art.stroke(knob, solid(theme.accent), Stroke { width: 3.0 })
+}
+
+/// A progress bar filled to `value` 0..1.
+pub fn Artboard.progress(mut art: Artboard, theme: Theme, r: Rect, value: f32) {
+    art.fill(pill(r), solid(theme.sunken))
+    let v = std.f32.clamp(value, 0.0, 1.0)
+    if v > 0.0 { art.fill(pill(rect(r.x, r.y, std.f32.max(r.w * v, r.h), r.h)), theme.glow(r)) }
+}
+
+/// A round check box that fills and draws its tick as `on` goes to 1.
+pub fn Artboard.check_mark(mut art: Artboard, theme: Theme, centre: Point, radius: f32, on: f32) {
+    let ring = disc(centre.x, centre.y, radius)
+    art.stroke(ring, solid(theme.muted.alpha(0.4 * (1.0 - on))), Stroke { width: radius * 0.16 })
+    if on <= 0.0 { return }
+    art.save()
+    art.around(centre, 0.7 + 0.3 * std.f32.min(Ease.OutBack.at(on), 1.2))
+    art.fade(on * 3.0)
+    art.fill(ring, solid(theme.good))
+    let tick = Path.new()
+    tick.move_to(centre.x - radius * 0.46, centre.y + radius * 0.04)
+    tick.line_to(centre.x - radius * 0.1, centre.y + radius * 0.38)
+    tick.line_to(centre.x + radius * 0.48, centre.y - radius * 0.32)
+    art.stroke(tick, solid(color(0xFFFFFFu32)), Stroke { width: radius * 0.22, to: std.f32.clamp(on * 1.6 - 0.3, 0.0, 1.0) })
+    art.restore()
+}
+
+/// One row of a list: icon tile, title and subtitle, and room on the right for the caller.
+pub fn Artboard.row(mut art: Artboard, theme: Theme, r: Rect, icon: Icon, tone: Color, title: str, subtitle: str) fails { Failure } {
+    art.card(theme, r, 0.7)
+    let side = r.h * 0.62
+    art.badge(icon, rect(r.x + r.h * 0.19, r.cy() - side * 0.5, side, side), solid(tone.alpha(0.15)), tone)
+    let x = r.x + r.h * 0.19 + side + 14.0
+    let _ = art.label(title, x, r.cy() - 3.0, theme.strong(17.0), .Left)?
+    let _ = art.label(subtitle, x, r.cy() + 18.0, theme.soft(13.5), .Left)?
+}
+
+/// A chat message up to `width` wide, its top at `y`, on the right when `mine`. `appear` is 0..1.
+/// Returns the height it takes, which does not change with `appear`.
+pub fn Artboard.bubble(mut art: Artboard, theme: Theme, x: f32, y: f32, width: f32, text: str, mine: bool, appear: f32) -> f32 fails { Failure } {
+    let face = style(theme.regular, 17.0, if mine { color(0xFFFFFFu32) } else { theme.ink })
+    let runs: Vec<Run> = [run(text, face)]
+    let block = art.set(runs.view_of(), width * 0.78 - 32.0, .Left, 1.25)?
+    let widest: f32 = 0.0
+    for line in block.lines { widest = std.f32.max(widest, line.width) }
+    let r = rect(if mine { x + width - widest - 32.0 } else { x }, y, widest + 32.0, block.height + 22.0)
+    let corner = point(if mine { r.right() } else { r.x }, r.bottom())
+    if appear > 0.001 {
+        art.save()
+        art.around(corner, 0.7 + 0.3 * appear)
+        art.fade(appear * 1.8)
+        let shape = Path.new()
+        shape.corners(r, if mine { [20.0, 20.0, 6.0, 20.0] } else { [20.0, 20.0, 20.0, 6.0] })
+        if mine { art.fill(shape, theme.glow(r)) } else { art.fill(shape, solid(theme.sunken)) }
+        art.text(block, r.x + 16.0, r.y + 11.0)
+        art.restore()
+    }
+    r.h
+}
+
+/// The three bouncing dots of someone writing.
+pub fn Artboard.typing_dots(mut art: Artboard, theme: Theme, x: f32, y: f32, t: f32) {
+    art.block(rect(x, y, 70.0, 40.0), 20.0, solid(theme.sunken))
+    for i in 0u64..3u64 {
+        let up = std.f32.max(std.f32.sin(t * 7.0 - i.to_f32() * 0.9), 0.0)
+        art.dot(x + 21.0 + i.to_f32() * 14.0, y + 21.0 - up * 5.0, 4.5, solid(theme.muted.alpha(0.5 + 0.5 * up)))
+    }
+}
+
+/// A notification banner sliding down into `r` as `appear` goes to 1.
+pub fn Artboard.notification(mut art: Artboard, theme: Theme, r: Rect, icon: Icon, title: str, text: str, appear: f32) fails { Failure } {
+    if appear <= 0.001 { return }
+    art.save()
+    art.translate(0.0, (1.0 - appear) * (0.0 - r.h - 40.0))
+    art.fade(appear * 2.0)
+    let shape = box_path(r, 24.0)
+    art.shadow(shape, color(0x000000u32, 0.28), 40.0, 0.0, 14.0)
+    art.backdrop(shape, solid(theme.surface.alpha(0.86)), 30.0)
+    let side = r.h - 30.0
+    art.badge(icon, rect(r.x + 15.0, r.y + 15.0, side, side), theme.glow(rect(r.x + 15.0, r.y + 15.0, side, side)), color(0xFFFFFFu32))
+    let x = r.x + side + 27.0
+    let head = art.fit(title, theme.strong(16.0), r.right() - x - 58.0)?
+    let _ = art.label(title, x, r.cy() - 3.0, head, .Left)?
+    let line = art.fit(text, theme.body(14.5), r.right() - x - 14.0)?
+    let _ = art.label(text, x, r.cy() + 18.0, line, .Left)?
+    let _ = art.label("now", r.right() - 16.0, r.cy() - 4.0, theme.soft(12.5), .Right)?
+    art.restore()
+}
+
+// --- charts ---
+
+/// Rounded bars that grow one after another; `shown` 0..1. The tallest value fills the height.
+pub fn Artboard.bar_chart(mut art: Artboard, theme: Theme, r: Rect, values: [f32], names: [str], shown: f32, highlight: u64 = 0u64) fails { Failure } {
+    let n = values.len()
+    if n == 0 { return }
+    let top: f32 = 0.0001
+    for v in values { top = std.f32.max(top, v) }
+    let slot = r.w / n.to_f32()
+    let floor = r.bottom() - if names.len() > 0 { 24.0 } else { 0.0 }
+    let small = theme.soft(13.0)
+    for i in 0u64..n {
+        let k = Ease.OutBack.at(shown * (1.0 + 0.08 * n.to_f32()) - 0.08 * i.to_f32())
+        let h = std.f32.max((floor - r.y) * values[i] / top * k, 0.0)
+        let bar = rect(r.x + slot * i.to_f32() + slot * 0.2, floor - h, slot * 0.6, h)
+        if h > 0.5 {
+            art.block(bar, std.f32.min(slot * 0.18, h * 0.5), if i == highlight { theme.glow(bar) } else { solid(theme.accent.alpha(0.22)) })
+        }
+        if i < names.len() {
+            let _ = art.label(names[i], bar.cx(), r.bottom() - 6.0, small, .Center)?
+        }
+    }
+}
+
+/// A smooth line with an area below it, drawn from the left as `shown` goes to 1.
+pub fn Artboard.line_chart(mut art: Artboard, theme: Theme, r: Rect, values: [f32], shown: f32) {
+    let n = values.len()
+    if n < 2 { return }
+    let low = values[0]
+    let high = values[0]
+    for v in values {
+        low = std.f32.min(low, v)
+        high = std.f32.max(high, v)
+    }
+    for i in 0u64..4u64 { art.block(rect(r.x, r.y + r.h * i.to_f32() / 3.0, r.w, 1.0), 0.0, solid(theme.line)) }
+    let points: Vec<Point> = []
+    for i in 0u64..n {
+        points.push(point(r.x + r.w * i.to_f32() / (n - 1).to_f32(), r.bottom() - r.h * (0.1 + 0.82 * (values[i] - low) / std.f32.max(high - low, 0.0001))))
+    }
+    let path = Path.new()
+    path.spline(points.view_of())
+    let k = std.f32.clamp(shown, 0.0, 1.0)
+    if k <= 0.0 { return }
+    let flat = Polys.new()
+    path.flatten(Affine {}, mut flat, 0.1)
+    let tip = flat.at(flat.length() * k)
+    let area = Path.new()
+    area.append(path)
+    area.line_to(r.right(), r.bottom())
+    area.line_to(r.x, r.bottom())
+    area.close()
+    art.push_clip(box_path(rect(r.x, r.y - 20.0, tip.x - r.x, r.h + 40.0), 0.0))
+    art.fill(area, Paint.linear(point(0.0, r.y), point(0.0, r.bottom()), theme.accent.alpha(0.28), theme.accent.alpha(0.0)))
+    art.pop_clip()
+    art.stroke(path, Paint.linear(point(r.x, 0.0), point(r.right(), 0.0), theme.accent, theme.accent2), Stroke { width: 4.0, to: k })
+    art.soft(disc(tip.x, tip.y, 10.0), solid(theme.accent2.alpha(0.6)), 8.0)
+    art.dot(tip.x, tip.y, 7.0, solid(theme.surface))
+    art.dot(tip.x, tip.y, 4.5, solid(theme.accent2))
+}
+
+/// A donut of `shares` (any scale), swept clockwise from the top as `shown` goes to 1.
+pub fn Artboard.donut(mut art: Artboard, centre: Point, radius: f32, thickness: f32, shares: [f32], tones: [Color], shown: f32) {
+    let total: f32 = 0.0
+    for v in shares { total += v }
+    if total <= 0.0 || tones.len() == 0 { return }
+    let reached = 360.0 * std.f32.clamp(shown, 0.0, 1.0)
+    let from: f32 = 0.0
+    for i in 0u64..shares.len() {
+        let sweep = 360.0 * shares[i] / total
+        let a = from
+        let b = std.f32.min(from + sweep - 2.0, reached)
+        from += sweep
+        if b <= a { continue }
+        let slice = Path.new()
+        slice.sector(centre.x, centre.y, radius - thickness, radius, a - 90.0, b - 90.0)
+        art.fill(slice, solid(tones[i % tones.len()]))
+    }
+}
+
+// --- pointer, touch and stickers ---
+
+/// The mouse arrow with its tip at `at`; `press` 0..1 shrinks it while clicking.
+pub fn Artboard.cursor(mut art: Artboard, at: Point, size: f32, press: f32 = 0.0) {
+    let k = size / 24.0 * (1.0 - 0.18 * press)
+    let arrow = Path.new()
+    arrow.append(Path.svg("M0 0 L0 19 L4.6 14.8 L7.8 22 L11.4 20.4 L8.2 13.4 L14.4 13 Z"), Affine.translate(at.x, at.y).then(Affine.scale(k, k)))
+    art.shadow(arrow, color(0x000000u32, 0.4), size * 0.25, 0.0, size * 0.08)
+    art.stroke(arrow, solid(color(0xFFFFFFu32)), Stroke { width: size * 0.13 })
+    art.fill(arrow, solid(color(0x101114u32)))
+}
+
+/// A ring that spreads from a click or a touch `since` seconds ago.
+pub fn Artboard.ripple(mut art: Artboard, at: Point, radius: f32, tone: Color, since: f32) {
+    if since < 0.0 || since > 0.7 { return }
+    let k = Ease.OutCubic.at(since / 0.7)
+    art.dot(at.x, at.y, radius * (0.25 + 0.75 * k), solid(tone.alpha(0.28 * (1.0 - k))))
+    art.stroke(disc(at.x, at.y, radius * (0.3 + 0.95 * k)), solid(tone.alpha(1.0 - k)), Stroke { width: radius * 0.1 * (1.0 - k) + 0.5 })
+}
+
+/// A fingertip: the translucent dot of a screen recording.
+pub fn Artboard.fingertip(mut art: Artboard, at: Point, radius: f32, press: f32 = 0.0) {
+    let r = radius * (1.0 - 0.2 * press)
+    art.soft(disc(at.x, at.y + 4.0, r), solid(color(0x000000u32, 0.22)), 6.0)
+    art.dot(at.x, at.y, r, solid(color(0xFFFFFFu32, 0.55)))
+    art.stroke(disc(at.x, at.y, r), solid(color(0x3A3D46u32, 0.55)), Stroke { width: radius * 0.1 })
+}
+
+/// A point that travels a curved path from `a` to `b` between `start` and `start + length`.
+pub fn travel(a: Point, b: Point, start: f32, length: f32, t: f32, bend: f32 = 0.18) -> Point {
+    let k = anim(t, start, length, .InOutCubic)
+    let d = b.sub(a)
+    let control = a.mix(b, 0.5).add(point(0.0 - d.y * bend, d.x * bend))
+    a.mix(control, k).mix(control.mix(b, k), k)
+}
+
+/// A slanted label with a white edge, like a sticker put on the video.
+pub fn Artboard.sticker(mut art: Artboard, theme: Theme, text: str, centre: Point, size: f32, tone: Color, angle: f32, appear: f32) fails { Failure } {
+    if appear <= 0.001 { return }
+    let face = style(theme.heavy, size, color(0xFFFFFFu32), -0.01)
+    let width = art.measure(text, face)?
+    art.save()
+    art.around(centre, appear, angle + (1.0 - appear) * 18.0)
+    let r = rect(centre.x - width * 0.5 - size * 0.55, centre.y - size * 0.85, width + size * 1.1, size * 1.7)
+    let shape = box_path(r, size * 0.42)
+    art.shadow(shape, color(0x000000u32, 0.3), size * 0.7, 0.0, size * 0.22)
+    art.stroke(shape, solid(color(0xFFFFFFu32)), Stroke { width: size * 0.22 })
+    art.fill(shape, solid(tone))
+    let _ = art.label(text, centre.x, art.middle(face, centre.y), face, .Center)?
+    art.restore()
+}
+
+/// Confetti bursting from `at`, `since` seconds ago; `spread` is how far it flies.
+pub fn Artboard.confetti(mut art: Artboard, at: Point, spread: f32, count: u64, since: f32, tones: [Color]) {
+    if since < 0.0 || since > 2.2 || tones.len() == 0 { return }
+    for i in 0u64..count {
+        let a = i.to_f32() * 2.399963
+        let reach = spread * (0.35 + 0.65 * ((i * 37) % 101).to_f32() / 101.0)
+        let k = 1.0 - std.f32.exp(-3.2 * since)
+        let p = point(at.x + std.f32.cos(a) * reach * k, at.y + std.f32.sin(a) * reach * k * 0.75 + spread * 0.32 * since * since)
+        let size = spread * (0.018 + 0.012 * ((i * 13) % 7).to_f32() / 7.0)
+        art.save()
+        art.translate(p.x, p.y)
+        art.rotate(since * 220.0 * (((i % 5).to_f32()) - 2.0) + a * 57.3)
+        art.fade(1.0 - std.f32.clamp((since - 1.4) / 0.8, 0.0, 1.0))
+        let flip = std.f32.abs(std.f32.cos(since * 7.0 + a))
+        art.block(rect(0.0 - size, 0.0 - size * 0.55 * flip, size * 2.0, size * 1.1 * flip + 0.5), size * 0.25, solid(tones[i % tones.len()]))
+        art.restore()
+    }
+}
