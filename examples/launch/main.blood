@@ -49,7 +49,7 @@ fn editor(mut art: coldblood.Artboard, stage: Stage, t: f32) fails { coldblood.F
     let white = coldblood.color(0xFFFFFFu32)
     let ground = coldblood.solid(coldblood.color(0x0B0D12u32, 0.80))
     let edge = coldblood.solid(white.alpha(0.10))
-    let small = coldblood.style(stage.faces.regular, 27.0, white.alpha(0.80))
+    let small = coldblood.style(stage.faces.regular, 31.0, white.alpha(0.92))
     let gone = coldblood.anim(t, 5.35, 0.45, .InCubic) - coldblood.anim(t, 11.65, 0.3, .OutCubic) + coldblood.anim(t, 15.6, 0.3, .InCubic)
     if gone < 1.0 {
         let area = coldblood.rect(84.0 - 60.0 * gone, 222.0, 640.0, 586.0)
@@ -60,8 +60,8 @@ fn editor(mut art: coldblood.Artboard, stage: Stage, t: f32) fails { coldblood.F
         art.stroke(shape, edge, coldblood.Stroke { width: 1.5 })
         let _ = art.label("takes.blood", area.x + 36.0, area.y + 50.0, coldblood.style(stage.faces.mono, 25.0, white.alpha(0.50)))?
         for i in 0u64..stage.takes[0].len() { code_line(mut art, stage, t, i, area.x + 36.0, area.y + 82.0 + 66.0 * i.to_f32(), area.x + 14.0, area.w - 28.0)? }
-        let _ = art.label("Each change is a new render.", area.x + 36.0, area.bottom() + 44.0, small)?
-        let _ = art.label(stage.pace, area.x + 36.0, area.bottom() + 80.0, small)?
+        let _ = art.label("Not live: each change is a new render.", area.x + 36.0, area.bottom() + 44.0, small)?
+        let _ = art.label(stage.pace, area.x + 36.0, area.bottom() + 86.0, small)?
         art.restore()
     }
     let strip = coldblood.anim(t, 6.5, 0.35, .OutCubic) - coldblood.anim(t, 11.1, 0.3, .InCubic)
@@ -131,7 +131,7 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage,
         let white = coldblood.color(0xFFFFFFu32)
         let runs: Vec<coldblood.Run> = [coldblood.run("Coldblood", coldblood.style(stage.faces.serif, 148.0, white, -0.03))]
         let block = art.set(runs.view_of())?
-        art.reveal(block, 92.0, 330.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.03, length: 0.5 }, t - 15.85)
+        art.reveal(block, 92.0, 330.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.03, length: 0.5 }, t - 15.95)
         art.save()
         art.fade(coldblood.anim(t, 16.4, 0.4))
         let _ = art.label("Launch videos, written in code.", 98.0, 590.0, coldblood.style(stage.faces.regular, 46.0, white.alpha(0.92)))?
