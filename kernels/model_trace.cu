@@ -16,7 +16,7 @@ struct Params {
     int env_w, env_h, root, lights, emitter_count;
     float emitter_total, env_total, env_turn, env_gain, sun_radius, emission, env_tint[3];
     float haze[8];    // density, forward scattering, drift time, unevenness, colour, nearest distance
-    float reveal[8];  // pivot, clay front, wire front, code front, width, opacity of the lines
+    float reveal[8];  // pivot, clay front, wire front, code front, width, spare
     float motes[10];  // corner and size of their box, how many, their radius, brightness, shutter time
     float lamps[320];
     float dust;       // settled on what faces up, 0 to 1

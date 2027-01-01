@@ -46,8 +46,9 @@ This is a first version. The list of what is missing is below.
 
 ## What runs
 
-- **[3D models](examples/stage):** glTF and GLB, skeletal and morph animation, ray-traced lighting,
-  shadows and reflections, a thin lens and shutter blur, with or without the landscape.
+- **[3D models](examples/stage):** glTF and GLB, skeletal and morph animation, path-traced light that
+  bounces, glass, clear coat and thin cloth, lamps and projectors in haze and dust, a real lens with shaped
+  blur, and a guided denoiser, with or without the landscape. See the [showpiece film](examples/showpiece).
 - **Landscape:** height fields (a detailed one near, a coarse one far), stamped trees and box houses,
   sky and clouds, sun shadows, water with waves and reflections, height fog. The scene chooses the
   colours of ground, rock and foliage, and can lay snow.
