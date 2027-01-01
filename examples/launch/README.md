@@ -6,7 +6,8 @@ product on the screen. Then the lens enters the laptop, which plays three films 
 of its own code changed: an island of blocks, a phone in a real hand, and an app ad. The code undoes itself to end.
 
 The code in the picture is read from `takes.blood`, which drives the desk, and from the `main.blood` of the other
-examples.
+examples. Each of those films is rendered twice, with the old and the new value of its `Edit` in `takes.blood`, and the
+picture passes from one render to the other when the value changes.
 
 | Time | What changes | Picture | Sound |
 |---|---|---|---|
@@ -24,10 +25,11 @@ examples.
 
 ```
 ../showpiece/fetch.ps1 -Out assets                          # models, surfaces and light from Poly Haven, all CC0
-./scenes.ps1 -Nvrtc <nvrtc64_*.dll> -Accent 0xFF7A1A -Out scenes   # renders the films that play in the laptop
+./scenes.ps1 -Nvrtc <nvrtc64_*.dll> -Out scenes        # renders the films that play in the laptop, each before and after its change
 launch --assets assets --scenes scenes --code .. --at 1.3,10.5     # stills
 launch --sound mix.wav                                      # writes mix.wav and, at -14 LUFS, mix.wav.wav
-launch --assets assets --scenes scenes --code .. --out out  # the film; --rough takes fewer samples
+launch --assets assets --scenes scenes --code .. --out out  # the picture; --rough takes fewer samples
+ffmpeg -i out/picture.mp4 -i mix.wav.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 256k -movflags +faststart film.mp4
 ```
 
 `--code` is the folder of the examples; `--pace` and `--facts` are the line under the code and the last lines of the

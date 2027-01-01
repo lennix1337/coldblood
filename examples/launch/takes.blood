@@ -69,8 +69,8 @@ const TAKES: [Take; 8] = [
     },
 ]
 
-/// One value changed in the code of another example. Its film is rendered with the new value, and until the change
-/// is due the old value would have drawn the same.
+/// One value changed in the code of another example. `scenes.ps1` reads these rows and renders each film twice, with
+/// the old value and with the new one.
 pub struct Edit {
     file: str,
     /// When its code appears beside the picture, and when the value changes.

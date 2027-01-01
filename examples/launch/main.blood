@@ -10,15 +10,33 @@ const HAND: f32 = 260.0
 /// When the blocks leave for the hand.
 const WHIP: f32 = 8.95
 
+/// One film rendered twice: with the old value of its code, and with the new one from `at` on.
+struct Change { old: coldblood.Clip, new: coldblood.Clip, at: f64 }
+
+fn change(mut engine: coldblood.Engine, scenes: str, edit: Edit, start: f64) -> Change needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure, std.sys.IoError } {
+    Change { old: engine.clip("$scenes/${edit.file}-old/picture.mp4", coldblood.ClipTime { start })?,
+        new: engine.clip("$scenes/${edit.file}-new/picture.mp4", coldblood.ClipTime { start })?, at: edit.at.to_f64() }
+}
+
+fn Change.close(mut engine: coldblood.Engine, move both: Change) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
+    let Change { old, new, .. } = move both
+    defer engine.close_clip(move old)?
+    engine.close_clip(move new)?
+}
+
+/// The render that the code shows at `now`.
+fn Change.frame(mut both: Change, mut engine: coldblood.Engine, now: f64) -> coldblood.LayerSource needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
+    if now + 0.001 < both.at { engine.clip_frame(mut both.old, now)? } else { engine.clip_frame(mut both.new, now)? }
+}
+
 /// The films that play inside the laptop, and the frame that one of them hands to the next.
-struct Films { blocks: coldblood.Clip, phone: coldblood.Clip, ad: coldblood.Clip, accent: coldblood.Clip, last: coldblood.Canvas }
+struct Films { blocks: Change, phone: Change, ad: Change, last: coldblood.Canvas }
 
 fn close(mut engine: coldblood.Engine, move films: Films) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
-    let Films { blocks, phone, ad, accent, last } = move films
-    defer engine.close_clip(move blocks)?
-    defer engine.close_clip(move phone)?
-    defer engine.close_clip(move ad)?
-    defer engine.close_clip(move accent)?
+    let Films { blocks, phone, ad, last } = move films
+    defer Change.close(mut engine, move blocks)?
+    defer Change.close(mut engine, move phone)?
+    defer Change.close(mut engine, move ad)?
     engine.free_canvas(last)?
 }
 
@@ -35,10 +53,10 @@ fn project(mut engine: coldblood.Engine, source: coldblood.LayerSource, x: f32, 
 fn play(mut engine: coldblood.Engine, mut films: Films, now: f64, x: f32) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
     let t = now.to_f32()
     let swap = coldblood.anim(t, 12.1, 0.2, .InOutCubic)
-    if t < WHIP + 0.7 { let clip = engine.clip_frame(mut films.blocks, now)?; project(mut engine, clip, x, 1.0)? }
+    if t < WHIP + 0.7 { let clip = films.blocks.frame(mut engine, now)?; project(mut engine, clip, x, 1.0)? }
     if t > WHIP && swap < 1.0 {
         // The next film pushes this one out, as fast as a whipped camera; the blur is the mean of its way in this frame.
-        let clip = engine.clip_frame(mut films.phone, now)?
+        let clip = films.phone.frame(mut engine, now)?
         let steps = if t < WHIP + 0.7 { 16u64 } else { 1u64 }
         let far = 1920.0 - x - HAND
         if steps > 1 { engine.capture(films.last)? }
@@ -50,10 +68,10 @@ fn play(mut engine: coldblood.Engine, mut films: Films, now: f64, x: f32) needs 
         }
     }
     if swap > 0.0 {
-        let clip = engine.clip_frame(mut films.ad, now)?
+        let clip = engine.clip_frame(mut films.ad.old, now)?
         project(mut engine, clip, x, swap)?
-        let accent = coldblood.anim(t, 13.2, 0.2, .InOutCubic)
-        if accent > 0.0 { let new = engine.clip_frame(mut films.accent, now)?; project(mut engine, new, x, accent)? }
+        let accent = coldblood.anim(t, films.ad.at.to_f32(), 0.2, .InOutCubic)
+        if accent > 0.0 { let new = engine.clip_frame(mut films.ad.new, now)?; project(mut engine, new, x, accent)? }
     }
 }
 
@@ -166,11 +184,11 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
         pace: coldblood.option(args, "--pace", "The waiting is cut out."), facts: coldblood.option(args, "--facts", " ") }
     // Each film runs on its own clock, set so that its change falls on the beat.
     let scenes = coldblood.option(args, "--scenes", "scenes")
+    let changes = edits()
     let films = Films {
-        blocks: engine.clip("$scenes/blocks/picture.mp4", coldblood.ClipTime { start: 0.85 })?,
-        phone: engine.clip("$scenes/phone/picture.mp4", coldblood.ClipTime { start: 4.0 })?,
-        ad: engine.clip("$scenes/ad/picture.mp4", coldblood.ClipTime { start: 7.7 })?,
-        accent: engine.clip("$scenes/ad-accent/picture.mp4", coldblood.ClipTime { start: 7.7 })?,
+        blocks: change(mut engine, scenes, changes[0], 0.85)?,
+        phone: change(mut engine, scenes, changes[1], 4.0)?,
+        ad: change(mut engine, scenes, changes[2], 7.7)?,
         last: engine.canvas()?,
     }
     defer close(mut engine, move films)?
