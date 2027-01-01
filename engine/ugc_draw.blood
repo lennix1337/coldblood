@@ -1,0 +1,109 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Draws on the finished frame: a stretch of a picture into a rounded rectangle, and caption words.
+namespace coldblood
+
+/// A rectangle in pixels.
+@derive(Copy)
+pub struct Box2 { pub x0: f32 = 0.0, pub y0: f32 = 0.0, pub x1: f32 = 0.0, pub y1: f32 = 0.0 }
+
+pub fn Box2.width(b: Box2) -> f32 { b.x1 - b.x0 }
+pub fn Box2.height(b: Box2) -> f32 { b.y1 - b.y0 }
+pub fn Box2.touches(a: Box2, b: Box2) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 }
+pub fn Box2.mix(a: Box2, b: Box2, k: f32) -> Box2 {
+    Box2 { x0: a.x0 + (b.x0 - a.x0) * k, y0: a.y0 + (b.y0 - a.y0) * k, x1: a.x1 + (b.x1 - a.x1) * k, y1: a.y1 + (b.y1 - a.y1) * k }
+}
+
+/// How a picture or a plain colour lands on the frame. `source` is in the picture's pixels; `colour` is
+/// 0 to 255 and paints a plain rectangle, or the border of a picture.
+@derive(Copy)
+pub struct Placing {
+    pub to: Box2,
+    pub source: Box2 = Box2 {},
+    pub radius: f32 = 0.0,
+    pub opacity: f32 = 1.0,
+    pub border: f32 = 0.0,
+    pub shadow: f32 = 0.0,
+    pub gain: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    pub colour: Vec3 = Vec3 { x: 255.0, y: 255.0, z: 255.0 },
+    pub grain: f32 = 0.0,
+    pub seed: f32 = 0.0,
+    pub blur: f32 = 0.0,
+    pub dim: f32 = 0.0,
+}
+
+@repr(C)
+priv struct PictureParams {
+    frame: u64 = 0, wide: u64 = 0, src: u64 = 0,
+    w: i32 = 0, h: i32 = 0, sw: i32 = 0, sh: i32 = 0,
+    source: [f32; 4] = [0.0; 4], to: [f32; 4] = [0.0; 4],
+    radius: f32 = 0.0, opacity: f32 = 0.0, border: f32 = 0.0, shadow: f32 = 0.0,
+    gain: [f32; 3] = [0.0; 3], colour: [f32; 3] = [0.0; 3],
+    grain: f32 = 0.0, seed: f32 = 0.0, blur: f32 = 0.0, dim: f32 = 0.0,
+}
+
+/// One caption word: its mark scaled about `x`, `y` (top-left corner).
+@derive(Copy)
+pub struct Lettering {
+    pub x: f32, pub y: f32,
+    pub scale: f32 = 1.0,
+    pub alpha: f32 = 1.0,
+    pub ink: Vec3 = Vec3 { x: 255.0, y: 255.0, z: 255.0 },
+    /// The second ink, filled from the left as `wipe` goes from 0 to 1.
+    pub ink2: Vec3 = Vec3 { x: 255.0, y: 220.0, z: 40.0 },
+    pub wipe: f32 = 0.0,
+    pub outline: f32 = 0.0,
+    pub edge: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+    pub shadow: f32 = 0.0,
+}
+
+@repr(C)
+priv struct WordParams {
+    frame: u64 = 0, wide: u64 = 0, mark: u64 = 0,
+    w: i32 = 0, h: i32 = 0, mw: i32 = 0, mh: i32 = 0,
+    x: f32 = 0.0, y: f32 = 0.0, scale: f32 = 0.0, alpha: f32 = 0.0,
+    ink: [f32; 3] = [0.0; 3], ink2: [f32; 3] = [0.0; 3], edge: [f32; 3] = [0.0; 3],
+    wipe: f32 = 0.0, outline: f32 = 0.0, shadow: f32 = 0.0,
+}
+
+extern service Draw {
+    @indirect fn picture_params(fp: u64, to: u64, from: PictureParams, bytes: u64) -> i32
+    @indirect fn word_params(fp: u64, to: u64, from: WordParams, bytes: u64) -> i32
+}
+
+/// No picture: `place` paints its colour.
+pub fn blank() -> LayerSource { LayerSource {} }
+
+/// Draws `picture` (an empty source paints `colour`) on the finished frame.
+pub fn Engine.place(mut engine: Engine, picture: LayerSource, how: Placing) needs { Native } fails { Failure } {
+    if how.opacity <= 0.0 || how.to.width() < 1.0 || how.to.height() < 1.0 { return }
+    let solid = picture.address == 0 || picture.kind != 1i32
+    let p = PictureParams {
+        frame: engine.frame, wide: engine.wide_frame(), src: if solid { 0u64 } else { picture.address },
+        w: engine.width.to_i32(), h: engine.height.to_i32(), sw: picture.width.to_i32(), sh: picture.height.to_i32(),
+        source: [how.source.x0, how.source.y0, how.source.x1, how.source.y1], to: [how.to.x0, how.to.y0, how.to.x1, how.to.y1],
+        radius: how.radius, opacity: how.opacity, border: how.border, shadow: how.shadow,
+        gain: how.gain.array(), colour: how.colour.array(), grain: how.grain, seed: how.seed, blur: how.blur, dim: how.dim,
+    }
+    check(Draw.picture_params(engine.gpu.table.to_device, engine.gpu.params, p, std.mem.size_of<PictureParams>()), "picture parameters")?
+    let reach: f32 = if how.shadow > 0.0 { 62.0 } else { 3.0 }
+    // The kernel starts at the box's own corner, which may lie off the frame, so the grid spans the whole box.
+    let w = std.f32.min(how.to.width() + 2.0 * reach, 8.0 * engine.width.to_f32()).to_u64()
+    let h = std.f32.min(how.to.height() + 2.0 * reach, 8.0 * engine.height.to_f32()).to_u64()
+    engine.gpu.run(engine.kernels.ugc_picture, w, h, 16u64, 8u64)?
+}
+
+/// Draws one word of a caption, with its outline and soft shadow.
+pub fn Engine.letter(mut engine: Engine, mark: Mark, how: Lettering) needs { Native } fails { Failure } {
+    if how.alpha <= 0.0 { return }
+    let p = WordParams {
+        frame: engine.frame, wide: engine.wide_frame(), mark: mark.buffer,
+        w: engine.width.to_i32(), h: engine.height.to_i32(), mw: mark.width.to_i32(), mh: mark.height.to_i32(),
+        x: how.x, y: how.y, scale: how.scale, alpha: how.alpha, ink: how.ink.array(), ink2: how.ink2.array(), edge: how.edge.array(),
+        wipe: how.wipe, outline: how.outline, shadow: how.shadow,
+    }
+    check(Draw.word_params(engine.gpu.table.to_device, engine.gpu.params, p, std.mem.size_of<WordParams>()), "caption parameters")?
+    let pad = how.outline + 16.0
+    let w = (mark.width.to_f32() * how.scale + 2.0 * pad).to_u64()
+    let h = (mark.height.to_f32() * how.scale + 2.0 * pad).to_u64()
+    engine.gpu.run(engine.kernels.ugc_word, w, h, 16u64, 8u64)?
+}

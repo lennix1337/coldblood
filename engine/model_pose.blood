@@ -2,34 +2,6 @@
 /// Evaluate the node hierarchy twice per shutter. Each vertex follows the chord between poses.
 namespace coldblood
 
-priv fn animate_nodes(mut doc: gltf.Document, buffers: [Vec<u8>], clip: u64, time: f32) fails { gltf.Error } {
-    let limits = gltf.Limits.default()
-    let anim = doc.animations[clip]
-    for channel in anim.channels {
-        let .Some(n) = channel.target_node else { continue }
-        let s = anim.samplers[channel.sampler]
-        let times = gltf.accessor_scalar_f32_in(doc, buffers, s.input, limits)?
-        let path = channel.target_path
-        if path == .Rotation {
-            let values = gltf.accessor_vec4_in(doc, buffers, s.output, limits)?
-            let q = gltf.sample_quat(times.view_of(), values.view_of(), s.interpolation, time)?
-            doc.nodes[n].rotation = [q[0].to_f64(), q[1].to_f64(), q[2].to_f64(), q[3].to_f64()]
-        } else if path == .Weights {
-            let .Some(mesh) = doc.nodes[n].mesh else { continue }
-            let count = doc.meshes[mesh].primitives[0].targets.len()
-            let values = gltf.accessor_scalar_f32_in(doc, buffers, s.output, limits)?
-            let w = gltf.sample_weights(times.view_of(), values.view_of(), s.interpolation, count, time)?
-            doc.nodes[n].weights.clear()
-            for x in w { doc.nodes[n].weights.push(x.to_f64()) }
-        } else if path == .Translation || path == .Scale {
-            let values = gltf.accessor_vec3_in(doc, buffers, s.output, limits)?
-            let v = gltf.sample_vec3(times.view_of(), values.view_of(), s.interpolation, time)?
-            let xyz = [v[0].to_f64(), v[1].to_f64(), v[2].to_f64()]
-            if path == .Translation { doc.nodes[n].translation = xyz } else { doc.nodes[n].scale = xyz }
-        }
-    }
-}
-
 priv fn vector3(a: [f32; 3]) -> Vec3 { v3(a[0], a[1], a[2]) }
 priv fn column(m: [f64; 16], i: u64) -> Vec3 { v3(m[i].to_f32(), m[i + 1].to_f32(), m[i + 2].to_f32()) }
 
@@ -69,13 +41,14 @@ priv fn quaternion_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 
 /// The node tree of an instance at one moment: its clip, then the turns asked for by name.
 priv fn posed_document(asset: MeshAsset, actor: Instance, index: u64, turns: [Turn], dt: f32) -> gltf.Document fails { gltf.Error, Failure } {
+    validate_animation(asset, actor)?
     let doc = asset.doc.clone()
     if actor.clip >= 0 {
-        if actor.clip.to_u64() >= doc.animations.len() { fail Failure { what: "unknown animation clip" } }
-        animate_nodes(mut doc, asset.buffers.view_of(), actor.clip.to_u64(), actor.time + dt * actor.speed)?
+        stride.sample(mut doc, asset.buffers.view_of(), actor.clip.to_u64(), actor.time + dt * actor.speed)?
     }
     for t in turns {
         if t.actor != index { continue }
+        if actor.track >= 0 { fail Failure { what: "a node of an actor on a motion track cannot be turned" } }
         let found = false
         for n in 0u64..doc.nodes.len() {
             if (doc.nodes[n].name ?? "") == t.node {
@@ -88,15 +61,20 @@ priv fn posed_document(asset: MeshAsset, actor: Instance, index: u64, turns: [Tu
     doc
 }
 
+/// Node matrices of an instance: from its motion track, or from its posed document.
+priv fn posed_world(asset: MeshAsset, actor: Instance, doc: gltf.Document, dt: f32) -> Vec<[f64; 16]> fails { gltf.Error } {
+    if actor.track >= 0 { return asset.tracks[actor.track.to_u64()].pose((actor.time + dt * actor.speed).to_f64())? }
+    gltf.world_matrices(doc)?
+}
+
 /// Skinned and morphed surfaces in world space.
-priv fn pose(asset: MeshAsset, doc: gltf.Document, place: [f64; 16], mut shape: Triangles, closing: bool) fails { gltf.Error, Failure } {
-    let world = gltf.world_matrices(doc)?
+priv fn pose(asset: MeshAsset, doc: gltf.Document, world: [[f64; 16]], place: [f64; 16], mut shape: Triangles, closing: bool) fails { gltf.Error, Failure } {
     for s in asset.surfaces {
         let node = doc.nodes[s.node]
         let transform = gltf.mat4_mul(place, world[s.node])
         let joints: Vec<[f64; 16]> = []
         if node.skin is .Some(skin) {
-            let matrices = gltf.skin_matrices(doc, world.view_of(), asset.buffers.view_of(), skin, gltf.Limits.default())?
+            let matrices = gltf.skin_matrices(doc, world, asset.buffers.view_of(), skin, gltf.Limits.default())?
             for m in matrices { joints.push(gltf.mat4_mul(place, m)) }
             if s.joints.len() != s.position.len() || s.weights.len() != s.position.len() { fail Failure { what: "missing skin attributes" } }
         }

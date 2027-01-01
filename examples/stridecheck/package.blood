@@ -1,0 +1,10 @@
+Package {
+    name: "stridecheck"
+    version: "0.1.0"
+    entry: "stridecheck.main"
+    deps: [
+        Dep { name: "rigs", source: .Path { path: "../../rigs" } },
+        Dep { name: "stride", source: .Path { path: "../../stride" } },
+        Dep { name: "gltf", source: .Git { url: "https://github.com/TON14/blood-gltf.git", tag: "v0.7.0" } }
+    ]
+}

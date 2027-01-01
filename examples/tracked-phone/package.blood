@@ -1,0 +1,7 @@
+Package {
+    name: "tracked_phone"
+    version: "0.1.0"
+    entry: "tracked_phone.main"
+    deps: [Dep { name: "coldblood", source: .Path { path: "../../engine" }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["@indirect"] }
+}

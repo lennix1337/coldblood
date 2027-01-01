@@ -1,0 +1,562 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The hand-drawn look: wobbly outlines and hatching, and a single-stroke alphabet that writes itself, with
+/// formulas laid out by `math.tex` (fractions, roots, exponents, sums). Chalk is the grain of a paint.
+namespace coldblood
+
+// --- wobbly shapes ---
+
+priv fn hash(n: u32) -> f32 {
+    let x = (n ^ (n >> 15u32)).wrapping_mul(0x2C1B3C6Du32)
+    let y = (x ^ (x >> 12u32)).wrapping_mul(0x297A2D39u32)
+    ((y ^ (y >> 15u32)) >> 8u32).to_f32() / 16777216.0
+}
+
+/// Smooth noise in -1..1 along a line.
+priv fn wave(at: f32, seed: u32) -> f32 {
+    let k = std.f32.floor(at)
+    let f = at - k
+    let s = f * f * (3.0 - 2.0 * f)
+    let i = std.f32.max(k, 0.0).to_u32()
+    let a = hash(seed.wrapping_mul(7919u32).wrapping_add(i))
+    let b = hash(seed.wrapping_mul(7919u32).wrapping_add(i).wrapping_add(1u32))
+    (a + (b - a) * s) * 2.0 - 1.0
+}
+
+/// The outline redrawn by an unsteady hand: pushed sideways by up to `amount`, slower wobble for larger `step`.
+pub fn wobbly(path: Path, seed: u32, amount: f32 = 2.0, step: f32 = 40.0) -> Path {
+    let flat = Polys.new()
+    path.flatten(Affine {}, mut flat, 0.1)
+    let out = Path.new()
+    let piece = std.f32.max(step / 5.0, 1.0)
+    for ci in 0u64..flat.contours.len() {
+        let c = flat.contours[ci]
+        let n = c.end - c.start
+        let steps = if c.closed { n } else { n - 1 }
+        let walked: f32 = 0.0
+        let started = false
+        let s = seed.wrapping_add(ci.to_u32().wrapping_mul(131u32))
+        for k in 0u64..steps {
+            let a = flat.points[c.start + k]
+            let b = flat.points[c.start + (k + 1) % n]
+            let d = b.sub(a)
+            let l = d.length()
+            if l <= 0.0 { continue }
+            let normal = point(0.0 - d.y / l, d.x / l)
+            let parts = std.num.max(std.f32.ceil(l / piece).to_u64(), 1u64)
+            for j in (if started { 1u64 } else { 0u64 })..=parts {
+                let f = j.to_f32() / parts.to_f32()
+                let shift = wave((walked + l * f) / std.f32.max(step, 0.001), s) * amount
+                let p = a.mix(b, f).add(normal.scale(shift))
+                if started { out.line_to(p.x, p.y) } else { out.move_to(p.x, p.y); started = true }
+            }
+            walked += l
+        }
+    }
+    out
+}
+
+/// A pencil or chalk outline: two passes that do not quite agree, drawn up to `progress`.
+pub fn Artboard.doodle(mut art: Artboard, path: Path, paint: Paint, width: f32, progress: f32 = 1.0, seed: u32 = 1u32) {
+    if progress <= 0.0 || width <= 0.0 { return }
+    art.stroke(wobbly(path, seed, width * 0.45, width * 9.0), paint, Stroke { width, to: progress })
+    art.save()
+    art.fade(0.55)
+    art.stroke(wobbly(path, seed.wrapping_add(977u32), width * 0.8, width * 13.0), paint, Stroke { width: width * 0.6, to: progress })
+    art.restore()
+}
+
+/// Parallel hand-drawn lines filling the shape, appearing one after another.
+pub fn Artboard.hatch(mut art: Artboard, path: Path, paint: Paint, spacing: f32, angle: f32, width: f32, progress: f32 = 1.0, seed: u32 = 5u32) {
+    if progress <= 0.0 || spacing <= 0.0 { return }
+    let flat = Polys.new()
+    path.flatten(Affine {}, mut flat, 0.25)
+    if flat.points.len() == 0 { return }
+    let turn = Affine.rotate(angle)
+    let back = turn.inverse()
+    let x0: f32 = 1.0e9
+    let y0: f32 = 1.0e9
+    let x1: f32 = -1.0e9
+    let y1: f32 = -1.0e9
+    for p in flat.points {
+        let q = back.apply(p)
+        x0 = std.f32.min(x0, q.x)
+        y0 = std.f32.min(y0, q.y)
+        x1 = std.f32.max(x1, q.x)
+        y1 = std.f32.max(y1, q.y)
+    }
+    let lines = Path.new()
+    let y = y0 + spacing * 0.5
+    let i = 0u32
+    while y < y1 {
+        let jitter = wave(i.to_f32() * 1.7, seed) * spacing * 0.2
+        let a = turn.apply(point(x0 - 4.0, y + jitter))
+        let b = turn.apply(point(x1 + 4.0, y - jitter))
+        lines.move_to(a.x, a.y)
+        lines.line_to(b.x, b.y)
+        y += spacing
+        i += 1u32
+    }
+    art.push_clip(path)
+    art.stroke(wobbly(lines, seed, width * 0.5, spacing * 3.0), paint, Stroke { width, to: progress })
+    art.pop_clip()
+}
+
+// --- the single-stroke alphabet ---
+
+/// Advance and strokes of a character, on a grid with the baseline at 0, capitals 22 high, x-height 15, em 32.
+priv fn letter(c: u32) -> (f32, str) {
+    match c {
+        97u32 => (18.0, "M13 -12 C12 -14 10 -15 8 -15 C4 -15 2 -11 2 -7 C2 -3 4 0 7 0 C10 0 13 -3 13 -8 M13 -15 L13 -3 C13 -1 14 0 16 0"),
+        98u32 => (18.0, "M3 -23 L3 0 M3 -9 C4 -13 7 -15 9 -15 C13 -15 15 -12 15 -8 C15 -3 12 0 8 0 C6 0 4 -1 3 -3"),
+        99u32 => (16.0, "M13 -13 C12 -14 10 -15 8 -15 C4 -15 2 -11 2 -7 C2 -3 4 0 8 0 C10 0 12 -1 13 -2"),
+        100u32 => (17.0, "M13 -9 C12 -13 10 -15 7 -15 C4 -15 2 -12 2 -7 C2 -3 4 0 7 0 C10 0 12 -2 13 -5 M13 -23 L13 0"),
+        101u32 => (16.0, "M2 -8 L13 -8 C13 -12 11 -15 8 -15 C4 -15 2 -11 2 -7 C2 -3 5 0 8 0 C10 0 12 -1 13 -2"),
+        102u32 => (12.0, "M11 -22 C10 -23 9 -23 8 -23 C6 -23 5 -21 5 -18 L5 0 M2 -14 L10 -14"),
+        103u32 => (17.0, "M13 -12 C12 -14 10 -15 7 -15 C4 -15 2 -12 2 -8 C2 -4 4 -1 7 -1 C10 -1 13 -4 13 -8 M13 -15 L13 2 C13 6 11 8 7 8 C5 8 4 7 3 6"),
+        104u32 => (17.0, "M3 -23 L3 0 M3 -9 C4 -13 7 -15 9 -15 C12 -15 13 -13 13 -10 L13 0"),
+        105u32 => (7.0, "M3 -15 L3 0 M3 -21 L3 -20"),
+        106u32 => (10.0, "M7 -15 L7 3 C7 6 5 8 2 7 M7 -21 L7 -20"),
+        107u32 => (15.0, "M3 -23 L3 0 M12 -15 L3 -6 M6 -9 L13 0"),
+        108u32 => (8.0, "M3 -23 L3 -4 C3 -1 4 0 6 0"),
+        109u32 => (23.0, "M3 -15 L3 0 M3 -10 C4 -13 6 -15 8 -15 C10 -15 11 -13 11 -10 L11 0 M11 -10 C12 -13 14 -15 16 -15 C18 -15 19 -13 19 -10 L19 0"),
+        110u32 => (17.0, "M3 -15 L3 0 M3 -9 C4 -13 7 -15 9 -15 C12 -15 13 -13 13 -10 L13 0"),
+        111u32 => (17.0, "M8 -15 C4 -15 2 -11 2 -7 C2 -3 4 0 8 0 C12 0 14 -3 14 -8 C14 -12 12 -15 8 -15"),
+        112u32 => (17.0, "M3 -15 L3 8 M3 -9 C4 -13 7 -15 9 -15 C13 -15 15 -12 15 -8 C15 -3 12 0 8 0 C6 0 4 -1 3 -3"),
+        113u32 => (17.0, "M13 -9 C12 -13 10 -15 7 -15 C4 -15 2 -12 2 -7 C2 -3 4 0 7 0 C10 0 12 -2 13 -5 M13 -15 L13 8 L16 5"),
+        114u32 => (12.0, "M3 -15 L3 0 M3 -9 C4 -13 7 -16 11 -14"),
+        115u32 => (14.0, "M11 -13 C10 -15 8 -15 7 -15 C4 -15 3 -13 3 -11 C3 -9 5 -8 7 -8 C10 -7 12 -6 12 -4 C12 -1 10 0 7 0 C5 0 3 -1 2 -2"),
+        116u32 => (12.0, "M5 -21 L5 -4 C5 -1 7 0 10 -1 M2 -15 L10 -15"),
+        117u32 => (17.0, "M3 -15 L3 -5 C3 -2 5 0 7 0 C10 0 12 -2 13 -6 M13 -15 L13 0"),
+        118u32 => (16.0, "M2 -15 L8 0 L14 -15"),
+        119u32 => (22.0, "M2 -15 L6 0 L11 -12 L16 0 L20 -15"),
+        120u32 => (15.0, "M2 -15 L13 0 M13 -15 L2 0"),
+        121u32 => (16.0, "M2 -15 L8 -1 M14 -15 L7 3 C6 6 4 8 2 7"),
+        122u32 => (15.0, "M2 -15 L13 -15 L2 0 L13 0"),
+        65u32 => (19.0, "M1 0 L9 -22 L17 0 M4 -8 L14 -8"),
+        66u32 => (18.0, "M3 0 L3 -22 L9 -22 C13 -22 14 -19 14 -17 C14 -14 12 -12 9 -12 L3 -12 M9 -12 C13 -12 15 -9 15 -6 C15 -2 12 0 9 0 L3 0"),
+        67u32 => (19.0, "M17 -18 C15 -21 13 -22 10 -22 C5 -22 2 -17 2 -11 C2 -5 5 0 10 0 C13 0 15 -1 17 -4"),
+        68u32 => (20.0, "M3 0 L3 -22 L8 -22 C14 -22 17 -17 17 -11 C17 -5 14 0 8 0 L3 0"),
+        69u32 => (17.0, "M14 -22 L3 -22 L3 0 L14 0 M3 -12 L12 -12"),
+        70u32 => (16.0, "M14 -22 L3 -22 L3 0 M3 -12 L12 -12"),
+        71u32 => (20.0, "M17 -18 C15 -21 13 -22 10 -22 C5 -22 2 -17 2 -11 C2 -5 5 0 10 0 C14 0 17 -2 17 -6 L17 -10 L11 -10"),
+        72u32 => (19.0, "M3 -22 L3 0 M15 -22 L15 0 M3 -11 L15 -11"),
+        73u32 => (7.0, "M3 -22 L3 0"),
+        74u32 => (13.0, "M10 -22 L10 -6 C10 -2 8 0 5 0 C3 0 2 -1 2 -3"),
+        75u32 => (18.0, "M3 -22 L3 0 M15 -22 L3 -9 M7 -13 L16 0"),
+        76u32 => (15.0, "M3 -22 L3 0 L13 0"),
+        77u32 => (22.0, "M3 0 L3 -22 L11 -6 L19 -22 L19 0"),
+        78u32 => (19.0, "M3 0 L3 -22 L15 0 L15 -22"),
+        79u32 => (21.0, "M10 -22 C5 -22 2 -17 2 -11 C2 -5 5 0 10 0 C15 0 18 -5 18 -11 C18 -17 15 -22 10 -22"),
+        80u32 => (17.0, "M3 0 L3 -22 L9 -22 C13 -22 15 -19 15 -16 C15 -13 13 -10 9 -10 L3 -10"),
+        81u32 => (21.0, "M10 -22 C5 -22 2 -17 2 -11 C2 -5 5 0 10 0 C15 0 18 -5 18 -11 C18 -17 15 -22 10 -22 M12 -6 L18 1"),
+        82u32 => (18.0, "M3 0 L3 -22 L9 -22 C13 -22 15 -19 15 -16 C15 -13 13 -10 9 -10 L3 -10 M9 -10 L15 0"),
+        83u32 => (17.0, "M14 -19 C12 -21 11 -22 9 -22 C5 -22 3 -20 3 -17 C3 -13 6 -12 9 -11 C13 -10 15 -8 15 -5 C15 -2 12 0 8 0 C6 0 4 -1 2 -3"),
+        84u32 => (18.0, "M2 -22 L16 -22 M9 -22 L9 0"),
+        85u32 => (19.0, "M3 -22 L3 -7 C3 -2 6 0 9 0 C12 0 15 -2 15 -7 L15 -22"),
+        86u32 => (18.0, "M2 -22 L9 0 L16 -22"),
+        87u32 => (24.0, "M2 -22 L7 0 L12 -18 L17 0 L22 -22"),
+        88u32 => (17.0, "M2 -22 L15 0 M15 -22 L2 0"),
+        89u32 => (18.0, "M2 -22 L9 -11 L16 -22 M9 -11 L9 0"),
+        90u32 => (17.0, "M2 -22 L15 -22 L2 0 L15 0"),
+        48u32 => (17.0, "M8 -22 C4 -22 2 -17 2 -11 C2 -5 4 0 8 0 C12 0 14 -5 14 -11 C14 -17 12 -22 8 -22"),
+        49u32 => (15.0, "M4 -18 L9 -22 L9 0"),
+        50u32 => (17.0, "M3 -17 C3 -20 5 -22 8 -22 C11 -22 13 -20 13 -17 C13 -14 11 -12 8 -8 L2 0 L14 0"),
+        51u32 => (17.0, "M3 -20 C4 -21 6 -22 8 -22 C11 -22 13 -20 13 -17 C13 -14 11 -12 7 -12 C11 -12 14 -10 14 -6 C14 -2 11 0 8 0 C5 0 3 -1 2 -3"),
+        52u32 => (17.0, "M11 0 L11 -22 L2 -7 L15 -7"),
+        53u32 => (17.0, "M13 -22 L4 -22 L3 -12 C5 -14 7 -14 8 -14 C12 -14 14 -11 14 -7 C14 -3 11 0 7 0 C5 0 3 -1 2 -2"),
+        54u32 => (17.0, "M12 -21 C7 -20 3 -15 3 -8 C3 -3 5 0 8 0 C11 0 14 -3 14 -7 C14 -11 12 -13 9 -13 C6 -13 4 -11 3 -8"),
+        55u32 => (16.0, "M2 -22 L14 -22 L6 0"),
+        56u32 => (17.0, "M8 -12 C5 -12 3 -14 3 -17 C3 -20 5 -22 8 -22 C11 -22 13 -20 13 -17 C13 -14 11 -12 8 -12 C4 -12 2 -9 2 -6 C2 -2 5 0 8 0 C11 0 14 -2 14 -6 C14 -9 12 -12 8 -12"),
+        57u32 => (17.0, "M13 -14 C12 -11 10 -9 7 -9 C4 -9 2 -12 2 -15 C2 -19 5 -22 8 -22 C11 -22 13 -19 13 -14 C13 -7 9 -1 4 0"),
+        32u32 | 160u32 | 8239u32 => (10.0, ""),
+        46u32 => (7.0, "M3 -1 L3 0"),
+        44u32 => (7.0, "M4 -1 L2 4"),
+        58u32 => (7.0, "M3 -12 L3 -11 M3 -1 L3 0"),
+        59u32 => (8.0, "M4 -12 L4 -11 M4 -1 L2 4"),
+        33u32 => (8.0, "M3 -22 L3 -7 M3 -1 L3 0"),
+        63u32 => (14.0, "M2 -18 C2 -21 5 -22 7 -22 C10 -22 12 -20 12 -17 C12 -13 7 -12 7 -7 M7 -1 L7 0"),
+        45u32 => (13.0, "M2 -9 L10 -9"),
+        43u32 => (20.0, "M2 -10 L16 -10 M9 -17 L9 -3"),
+        61u32 => (20.0, "M2 -13 L16 -13 M2 -7 L16 -7"),
+        40u32 => (9.0, "M7 -23 C3 -17 2 -12 2 -9 C2 -5 3 0 7 6"),
+        41u32 => (10.0, "M2 -23 C6 -17 7 -12 7 -9 C7 -5 6 0 2 6"),
+        47u32 => (13.0, "M2 3 L11 -23"),
+        39u32 | 8216u32 | 8217u32 => (6.0, "M3 -23 L3 -17"),
+        34u32 | 8220u32 | 8221u32 => (11.0, "M3 -23 L3 -17 M8 -23 L8 -17"),
+        42u32 | 8727u32 => (14.0, "M7 -20 L7 -10 M3 -18 L11 -12 M11 -18 L3 -12"),
+        91u32 => (9.0, "M7 -23 L3 -23 L3 5 L7 5"),
+        93u32 => (9.0, "M2 -23 L6 -23 L6 5 L2 5"),
+        123u32 => (11.0, "M9 -23 C6 -23 5 -21 5 -18 L5 -13 C5 -11 4 -9 2 -9 C4 -9 5 -7 5 -5 L5 1 C5 4 6 5 9 5"),
+        125u32 => (11.0, "M2 -23 C5 -23 6 -21 6 -18 L6 -13 C6 -11 7 -9 9 -9 C7 -9 6 -7 6 -5 L6 1 C6 4 5 5 2 5"),
+        124u32 | 8739u32 => (7.0, "M3 -23 L3 5"),
+        8214u32 | 8741u32 => (11.0, "M3 -23 L3 5 M8 -23 L8 5"),
+        10216u32 => (10.0, "M7 -23 L2 -9 L7 5"),
+        10217u32 => (10.0, "M2 -23 L7 -9 L2 5"),
+        8242u32 => (7.0, "M5 -23 L3 -16"),
+        8243u32 => (12.0, "M5 -23 L3 -16 M10 -23 L8 -16"),
+        8230u32 => (21.0, "M3 -1 L3 0 M10 -1 L10 0 M17 -1 L17 0"),
+        8943u32 => (21.0, "M3 -10 L3 -9 M10 -10 L10 -9 M17 -10 L17 -9"),
+        8211u32 => (17.0, "M2 -9 L14 -9"),
+        8212u32 => (24.0, "M2 -9 L21 -9"),
+        186u32 => (11.0, "M5 -22 C2 -22 2 -14 5 -14 C8 -14 8 -22 5 -22 M2 -10 L8 -10"),
+        170u32 => (13.0, "M8 -21 C7 -22 5 -22 4 -21 C2 -19 2 -15 5 -15 C6 -15 8 -16 8 -18 M8 -22 L8 -17 C8 -15 9 -15 10 -15 M2 -10 L9 -10"),
+        8218u32 => (7.0, "M4 -1 L2 4"),
+        8222u32 => (12.0, "M4 -1 L2 4 M9 -1 L7 4"),
+        171u32 => (15.0, "M7 -13 L3 -8 L7 -3 M12 -13 L8 -8 L12 -3"),
+        187u32 => (15.0, "M3 -13 L7 -8 L3 -3 M8 -13 L12 -8 L8 -3"),
+        161u32 => (8.0, "M3 -15 L3 -14 M3 -9 L3 6"),
+        191u32 => (14.0, "M7 -15 L7 -14 M7 -10 C7 -5 2 -4 2 1 C2 4 4 6 7 6 C9 6 11 5 12 2"),
+        8364u32 => (19.0, "M16 -19 C14 -21 13 -22 11 -22 C7 -22 4 -17 4 -11 C4 -5 7 0 11 0 C13 0 15 -1 16 -3 M1 -14 L12 -14 M1 -9 L11 -9"),
+        38u32 => (19.0, "M16 0 L6 -14 C3 -18 4 -22 8 -22 C11 -22 12 -19 11 -17 C9 -13 2 -11 2 -6 C2 -2 5 0 8 0 C12 0 14 -4 15 -9"),
+        64u32 => (24.0, "M15 -13 C14 -15 12 -15 11 -15 C8 -15 7 -12 7 -9 C7 -6 9 -5 10 -5 C13 -5 15 -8 15 -12 L15 -15 L15 -8 C15 -5 17 -5 18 -6 C20 -7 21 -10 21 -12 C21 -18 17 -22 12 -22 C6 -22 2 -17 2 -10 C2 -3 6 2 12 2 C15 2 17 1 19 0"),
+        92u32 => (13.0, "M2 -23 L11 3"),
+        94u32 => (14.0, "M2 -16 L7 -23 L12 -16"),
+        96u32 => (8.0, "M2 -23 L5 -19"),
+        126u32 | 8764u32 => (18.0, "M2 -8 C4 -12 7 -11 9 -10 C11 -9 13 -8 15 -12"),
+        37u32 => (20.0, "M3 0 L17 -22 M5 -22 C1 -22 1 -14 5 -14 C9 -14 9 -22 5 -22 M15 -8 C11 -8 11 0 15 0 C19 0 19 -8 15 -8"),
+        36u32 => (17.0, "M14 -19 C12 -21 11 -22 9 -22 C5 -22 3 -20 3 -17 C3 -13 6 -12 9 -11 C13 -10 15 -8 15 -5 C15 -2 12 0 8 0 C6 0 4 -1 2 -3 M9 -25 L9 3"),
+        60u32 => (18.0, "M14 -16 L3 -10 L14 -4"),
+        62u32 => (18.0, "M3 -16 L14 -10 L3 -4"),
+        95u32 => (16.0, "M1 3 L14 3"),
+        35u32 => (19.0, "M7 -20 L5 0 M14 -20 L12 0 M3 -14 L17 -14 M2 -7 L16 -7"),
+        8594u32 => (26.0, "M2 -10 L22 -10 M16 -15 L22 -10 L16 -5"),
+        8592u32 => (26.0, "M22 -10 L2 -10 M8 -15 L2 -10 L8 -5"),
+        8776u32 => (20.0, "M2 -13 C5 -17 9 -9 16 -13 M2 -7 C5 -11 9 -3 16 -7"),
+        8800u32 => (20.0, "M2 -13 L16 -13 M2 -7 L16 -7 M13 -18 L5 -2"),
+        8804u32 => (20.0, "M15 -17 L3 -12 L15 -7 M3 -3 L15 -3"),
+        8805u32 => (20.0, "M3 -17 L15 -12 L3 -7 M3 -3 L15 -3"),
+        215u32 => (18.0, "M3 -15 L13 -5 M13 -15 L3 -5"),
+        247u32 => (20.0, "M2 -10 L16 -10 M9 -16 L9 -15 M9 -5 L9 -4"),
+        177u32 => (20.0, "M2 -12 L16 -12 M9 -19 L9 -5 M2 -1 L16 -1"),
+        8722u32 => (20.0, "M2 -10 L16 -10"),
+        183u32 | 8901u32 => (8.0, "M3 -10 L3 -9"),
+        176u32 => (11.0, "M5 -22 C1 -22 1 -15 5 -15 C9 -15 9 -22 5 -22"),
+        8734u32 => (22.0, "M10 -10 C7 -15 2 -15 2 -10 C2 -5 7 -5 10 -10 C13 -15 18 -15 18 -10 C18 -5 13 -5 10 -10"),
+        8721u32 => (20.0, "M16 -18 L16 -22 L3 -22 L10 -11 L3 0 L16 0 L16 -4"),
+        8747u32 => (16.0, "M14 -26 C11 -28 10 -24 10 -18 L9 -4 C9 2 8 6 4 4"),
+        960u32 => (20.0, "M2 -12 C3 -15 5 -15 7 -15 L18 -15 M7 -15 L5 0 M13 -15 L13 -4 C13 -1 15 0 17 -1"),
+        945u32 => (18.0, "M15 -15 C12 -4 9 0 6 0 C3 0 2 -3 2 -7 C2 -12 4 -15 7 -15 C10 -15 12 -8 15 0"),
+        946u32 => (18.0, "M3 8 L3 -17 C3 -21 6 -23 8 -23 C11 -23 12 -21 12 -18 C12 -15 10 -13 6 -12 C11 -12 14 -10 14 -6 C14 -2 11 0 8 0 C6 0 4 -1 3 -3"),
+        952u32 => (17.0, "M8 -22 C4 -22 2 -16 2 -11 C2 -6 4 0 8 0 C12 0 14 -6 14 -11 C14 -16 12 -22 8 -22 M3 -11 L13 -11"),
+        916u32 => (21.0, "M2 0 L10 -22 L18 0 L2 0"),
+        955u32 => (17.0, "M3 -22 C6 -23 8 -20 9 -16 L15 0 M9 -14 L2 0"),
+        956u32 => (19.0, "M3 -15 L3 8 M3 -5 C3 -2 5 0 7 0 C10 0 12 -2 13 -6 M13 -15 L13 -3 C13 -1 14 0 16 0"),
+        223u32 => (17.0, "M3 8 L3 -17 C3 -21 5 -23 8 -23 C11 -23 12 -21 12 -18 C12 -15 9 -14 8 -12 C12 -11 14 -9 14 -5 C14 -1 11 0 7 1"),
+        _ => (14.0, "M3 0 L3 -15 L11 -15 L11 0 L3 0"),
+    }
+}
+
+/// Combining marks, centred on x = 0, for a lower-case letter.
+priv fn mark(c: u32) -> str {
+    match c {
+        768u32 => "M-2 -22 L2 -18",
+        769u32 => "M-2 -18 L2 -22",
+        770u32 => "M-4 -18 L0 -22 L4 -18",
+        771u32 => "M-5 -18 C-3 -22 -1 -21 0 -20 C2 -19 3 -19 5 -22",
+        772u32 => "M-4 -20 L4 -20",
+        774u32 => "M-4 -22 C-3 -17 3 -17 4 -22",
+        775u32 => "M0 -21 L0 -20",
+        779u32 => "M-4 -18 L-1 -22 M1 -18 L4 -22",
+        780u32 => "M-4 -22 L0 -18 L4 -22",
+        806u32 => "M1 3 L-1 8",
+        808u32 => "M2 0 C0 2 -2 4 0 6 C1 7 3 7 4 6",
+        776u32 => "M-3 -20 L-3 -19 M3 -20 L3 -19",
+        778u32 => "M0 -23 C-3 -23 -3 -18 0 -18 C3 -18 3 -23 0 -23",
+        807u32 => "M1 0 C0 2 0 3 2 3 C4 4 3 7 -1 7",
+        _ => "",
+    }
+}
+
+/// The letter and the combining mark of `code`. A letter with a mark the alphabet lacks stays whole, so it
+/// is drawn as the box of an unsupported character.
+priv fn split(code: u32) -> (u32, u32) {
+    if code > 127u32 {
+        if std.text.decompose(std.text.Char(code)) is .Some(.Pair(first, second)) {
+            let head: u32 = first
+            let accent: u32 = second
+            if mark(accent).len > 0 { return (head, accent) }
+        }
+    }
+    (code, 0u32)
+}
+
+/// Whether a character reaches the height of a capital.
+priv fn tall(code: u32) -> bool {
+    (code >= 65u32 && code <= 90u32) || (code >= 48u32 && code <= 57u32) || code == 98u32 || code == 100u32 ||
+        code == 102u32 || code == 104u32 || code == 107u32 || code == 108u32 || code == 116u32
+}
+
+/// Strokes ready to be written: in drawing order, with their lengths.
+pub struct Ink {
+    priv strokes: Vec<Path>,
+    priv ends: Vec<f32>,
+    /// Box of the writing: x from 0 to `width`, y from `top` (negative) to `bottom`, baseline at 0.
+    pub width: f32,
+    pub top: f32,
+    pub bottom: f32,
+    priv seed: u32,
+}
+
+pub fn Ink.new(seed: u32 = 1u32) -> Ink { Ink { strokes: [], ends: [], width: 0.0, top: 0.0, bottom: 0.0, seed } }
+
+pub fn Ink.length(ink: Ink) -> f32 { if ink.ends.len() == 0 { 0.0 } else { ink.ends[ink.ends.len() - 1] } }
+
+/// Appends one outline as pen strokes: each of its contours is a stroke.
+pub fn Ink.add(mut ink: Ink, path: Path, m: Affine = Affine {}) {
+    let flat = Polys.new()
+    path.flatten(m, mut flat, 0.15)
+    for c in flat.contours {
+        let stroke = Path.new()
+        let length: f32 = 0.0
+        for i in c.start..c.end {
+            let p = flat.points[i]
+            if i == c.start {
+                stroke.move_to(p.x, p.y)
+            } else {
+                stroke.line_to(p.x, p.y)
+                length += p.sub(flat.points[i - 1]).length()
+            }
+        }
+        if c.closed {
+            stroke.close()
+            length += flat.points[c.start].sub(flat.points[c.end - 1]).length()
+        }
+        // Lifting the pen takes a moment too.
+        ink.ends.push(ink.length() + length + 6.0)
+        ink.strokes.push(stroke)
+    }
+}
+
+/// Writes one character with its left edge at x on the baseline y; returns its advance.
+priv fn Ink.put(mut ink: Ink, c: std.text.Char, x: f32, y: f32, size: f32) -> f32 {
+    let scale = size / 32.0
+    let code: u32 = c
+    let (base, accent) = split(code)
+    // Marks under the letter (comma, cedilla, ogonek) leave its dot and its height alone.
+    let below = accent >= 806u32
+    let (advance, data) = letter(base)
+    // A hand never repeats itself: each letter leans and sits a little differently.
+    ink.seed = ink.seed.wrapping_mul(1103515245u32).wrapping_add(12345u32)
+    let lean = (hash(ink.seed) - 0.5) * 2.4
+    let drop = (hash(ink.seed.wrapping_add(7u32)) - 0.5) * 1.2
+    let m = Affine.translate(x, y + drop * scale).then(Affine.scale(scale, scale)).then(Affine.rotate(lean))
+    if data.len > 0 {
+        let shape = Path.svg(data)
+        // An accented i loses its dot.
+        if accent != 0u32 && !below && base == 105u32 { shape = Path.svg("M3 -15 L3 0") }
+        ink.add(wobbly(shape, ink.seed, 0.35, 9.0), m)
+    }
+    if accent != 0u32 {
+        let lift: f32 = if tall(base) && !below { -7.0 } else { 0.0 }
+        let middle = if base == 105u32 { 3.0 } else { advance * 0.5 - 0.5 }
+        ink.add(Path.svg(mark(accent)), m.then(Affine.translate(middle, lift)))
+    }
+    advance * scale
+}
+
+/// Hand lettering of `value`, `size` being the em; `\n` starts a new line `leading` ems below.
+pub fn handwriting(value: str, size: f32, leading: f32 = 1.25, seed: u32 = 3u32) -> Ink {
+    let ink = Ink.new(seed)
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    for c in value.chars() {
+        if c == '\n' {
+            x = 0.0
+            y += size * leading
+            continue
+        }
+        if c == '\r' { continue }
+        // A tab is four spaces.
+        x += if c == '\t' { 4.0 * ink.put(std.text.Char(32u32), x, y, size) } else { ink.put(c, x, y, size) }
+        ink.width = std.f32.max(ink.width, x)
+    }
+    ink.top = 0.0 - size * 0.75
+    ink.bottom = y + size * 0.25
+    ink
+}
+
+/// Widths of the hand alphabet, for the formula layout.
+priv struct HandMetrics {}
+
+/// The plain letter behind a mathematical italic one.
+priv fn plain(c: u32) -> u32 {
+    if c >= 119860u32 && c <= 119885u32 { c - 119860u32 + 65u32 }
+    else if c >= 119886u32 && c <= 119911u32 { c - 119886u32 + 97u32 }
+    else if c == 8462u32 { 104u32 }
+    else if c == 120587u32 { 960u32 }
+    else if c == 120572u32 { 945u32 }
+    else if c == 120573u32 { 946u32 }
+    else if c == 120579u32 { 952u32 }
+    else if c == 120582u32 { 955u32 }
+    else if c == 120583u32 { 956u32 }
+    else { c }
+}
+
+priv fn metrics_of(c: u32) -> math.tex.GlyphMetrics {
+    let (code, accent) = split(plain(c))
+    let (advance, _) = letter(code)
+    // Brackets, braces and bars run from above a capital to below the baseline.
+    let fence = code == 91u32 || code == 93u32 || code == 123u32 || code == 124u32 || code == 125u32 || code == 8739u32 ||
+        code == 8741u32 || code == 10216u32 || code == 10217u32
+    let high = tall(code) || fence || accent != 0u32 || code == 40u32 || code == 41u32 || code == 8721u32 || code == 8242u32
+    let deep = fence || code == 103u32 || code == 106u32 || code == 112u32 || code == 113u32 || code == 121u32 || code == 946u32 || code == 956u32
+    math.tex.GlyphMetrics {
+        glyph_id: 0u16, advance: advance / 32.0, ascent: if high { 0.72 } else { 0.5 }, descent: if deep { 0.25 } else { 0.0 },
+        italic_correction: 0.0, accent_attachment: advance / 64.0, has_exact_extents: true,
+    }
+}
+
+impl math.tex.MathMetrics for HandMetrics {
+    fn constants(m: HandMetrics) -> math.tex.MathConstants { math.tex.MathConstants.default() }
+    fn glyph_metrics(m: HandMetrics, codepoint: u32) -> math.tex.GlyphMetrics { metrics_of(codepoint) }
+    fn glyph_metrics_by_id(m: HandMetrics, glyph_id: u16, fallback_cp: u32) -> math.tex.GlyphMetrics { metrics_of(fallback_cp) }
+    fn text_metrics(m: HandMetrics, text: str) -> math.tex.TextMetrics {
+        let width: f32 = 0.0
+        for c in text.chars() {
+            let code: u32 = c
+            let (base, _) = split(code)
+            let (advance, _) = letter(base)
+            width += advance / 32.0
+        }
+        math.tex.TextMetrics { width, ascent: 0.72, descent: 0.25 }
+    }
+    fn min_connector_overlap(m: HandMetrics) -> f32 { 0.0 }
+    fn variant_count(m: HandMetrics, axis: math.tex.MathMetrics.Axis, glyph_id: u16) -> u64 { 0u64 }
+    fn variant(m: HandMetrics, axis: math.tex.MathMetrics.Axis, glyph_id: u16, index: u64) -> Option<math.tex.GlyphVariantRecord> { .None }
+    fn assembly_info(m: HandMetrics, axis: math.tex.MathMetrics.Axis, glyph_id: u16) -> Option<math.tex.AssemblyInfo> { .None }
+    fn assembly_part(m: HandMetrics, axis: math.tex.MathMetrics.Axis, glyph_id: u16, index: u64) -> Option<math.tex.GlyphPartRecord> { .None }
+}
+
+const RADICAL: u32 = 8730
+
+/// A TeX formula as hand-written strokes: `\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}`, sums, Greek letters, `\text{}`.
+pub fn formula(tex: str, size: f32, seed: u32 = 3u32) -> Ink fails { Failure } {
+    let laid = try {
+        math.tex.typeset_with(tex, math.tex.LayoutOptions { mode: .Display, font_size: size }, HandMetrics {})?
+    } catch { e => fail Failure { what: "cannot lay out the formula $tex" } }
+    // Left to right, as a person writes: the order of each item is its left edge.
+    let order: Vec<(f32, u64)> = []
+    let used: Vec<bool> = []
+    for i in 0u64..laid.items.len() {
+        let x = match laid.items[i] {
+            .Glyph { x, y, size, codepoint, glyph_id } => x,
+            .Rule { x, y, width, height } => x,
+            .Line { x0, y0, x1, y1, thickness } => std.f32.min(x0, x1),
+            .Text { x, y, size, byte_off, byte_len } => x,
+        }
+        let at = order.len()
+        order.push((x, i))
+        while at > 0 {
+            let (before, _) = order[at - 1]
+            if before <= x { break }
+            order[at] = order[at - 1]
+            at -= 1
+        }
+        order[at] = (x, i)
+        used.push(false)
+    }
+    let ink = Ink.new(seed)
+    for (_, i) in order {
+        if used[i] { continue }
+        match laid.items[i] {
+            .Glyph { x, y, size: em, codepoint, glyph_id } => {
+                if codepoint == RADICAL {
+                    // The radical and its bar are one stroke: tick, down, up, across.
+                    let right = x + em * 0.6
+                    let top = y + em * 0.75
+                    let end = right + em * 0.4
+                    let found = false
+                    for k in 0u64..laid.items.len() {
+                        if used[k] { continue }
+                        if laid.items[k] is .Rule { x: rx, y: ry, width, height } {
+                            if !found && std.f32.abs(rx - right) < em * 0.3 && ry > y {
+                                top = ry + height * 0.5
+                                end = rx + width
+                                right = rx
+                                used[k] = true
+                                found = true
+                            }
+                        }
+                    }
+                    // The layout's y goes up. The foot of the sign sits just under the lowest line it covers.
+                    let lowest = top
+                    for k in 0u64..laid.items.len() {
+                        if laid.items[k] is .Glyph { x: gx, y: gy, size: gsize, codepoint: gcode, glyph_id } {
+                            // Not the denominator of a fraction the root sits on: it lies far below the sign.
+                            if gcode != RADICAL && gx >= right - 1.0 && gx < end && gy > y - em * 0.7 { lowest = std.f32.min(lowest, gy) }
+                        }
+                    }
+                    let bottom = 0.0 - lowest + em * 0.14
+                    let above = 0.0 - top
+                    let sign = Path.new()
+                    sign.move_to(x + em * 0.04, bottom - em * 0.3)
+                    sign.line_to(x + em * 0.16, bottom - em * 0.38)
+                    sign.line_to(x + em * 0.3, bottom)
+                    sign.line_to(right - em * 0.04, above)
+                    sign.line_to(end, above)
+                    ink.add(wobbly(sign, ink.seed, em * 0.008, em * 0.3))
+                } else {
+                    let code = plain(codepoint)
+                    let _ = ink.put(std.text.Char(code), x, 0.0 - y, em)
+                }
+            }
+            .Rule { x, y, width, height } => {
+                let line = Path.new()
+                line.move_to(x, 0.0 - y - height * 0.5)
+                line.line_to(x + width, 0.0 - y - height * 0.5)
+                ink.add(wobbly(line, ink.seed, size * 0.008, size * 0.4))
+            }
+            .Line { x0, y0, x1, y1, thickness } => {
+                let line = Path.new()
+                line.move_to(x0, 0.0 - y0)
+                line.line_to(x1, 0.0 - y1)
+                ink.add(line)
+            }
+            .Text { x, y, size: em, byte_off, byte_len } => {
+                if laid.text_at(byte_off, byte_len) is .Some(words) {
+                    let at = x
+                    for c in words.chars() { at += ink.put(c, at, 0.0 - y, em) }
+                }
+            }
+        }
+    }
+    ink.width = laid.width
+    ink.top = 0.0 - laid.height
+    ink.bottom = laid.depth
+    ink
+}
+
+/// Writes the first `progress` (0..1) of the ink with its origin at x, y; returns where the pen is.
+pub fn Artboard.write(mut art: Artboard, ink: Ink, x: f32, y: f32, paint: Paint, width: f32, progress: f32 = 1.0) -> Point {
+    let goal = std.f32.clamp(progress, 0.0, 1.0) * ink.length()
+    let tip = point(x, y)
+    if goal <= 0.0 { return tip }
+    let whole = Path.new()
+    let started: f32 = 0.0
+    let move_to = Affine.translate(x, y)
+    for i in 0u64..ink.strokes.len() {
+        let end = ink.ends[i]
+        if end <= goal {
+            whole.append(ink.strokes[i], move_to)
+            started = end
+            continue
+        }
+        let part = std.f32.clamp((goal - started) / std.f32.max(end - started - 6.0, 0.001), 0.0, 1.0)
+        let stroke = Path.new()
+        stroke.append(ink.strokes[i], move_to)
+        art.stroke(stroke, paint, Stroke { width, to: part })
+        let flat = Polys.new()
+        stroke.flatten(Affine {}, mut flat, 0.2)
+        tip = flat.at(flat.length() * part)
+        break
+    }
+    if whole.verbs.len() > 0 {
+        art.stroke(whole, paint, Stroke { width })
+        if goal >= ink.length() {
+            let flat = Polys.new()
+            whole.flatten(Affine {}, mut flat, 0.2)
+            if flat.points.len() > 0 { tip = flat.points[flat.points.len() - 1] }
+        }
+    }
+    tip
+}

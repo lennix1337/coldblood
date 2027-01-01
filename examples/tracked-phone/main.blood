@@ -1,0 +1,470 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Fernway, an invented walking app: it plays on the screen of a filmed phone, its route pins stand up from the
+/// glass, then the phone leaves the footage and turns in space.
+namespace tracked_phone
+
+const SCREEN_W: u64 = 720
+const SCREEN_H: u64 = 1500
+/// The screen in scene units.
+const WIDE: f32 = 4.6
+const TALL: f32 = 9.58
+const FRAMES: u64 = 240
+/// When the phone starts to leave the footage, in seconds.
+const LIFT: f64 = 6.0
+
+priv struct Fonts { bold: coldblood.Font, plain: coldblood.Font }
+
+@derive(Copy)
+priv struct Labels {
+    time: coldblood.Mark, title: coldblood.Mark, place: coldblood.Mark, unit: coldblood.Mark, pace: coldblood.Mark,
+    heart: coldblood.Mark, clock: coldblood.Mark, pause: coldblood.Mark, brand: coldblood.Mark, pace_value: coldblood.Mark,
+    chip: coldblood.Mark, chip_value: coldblood.Mark, word: coldblood.Mark, line: coldblood.Mark,
+}
+
+priv struct Art {
+    labels: Labels, screen: coldblood.Texture, sheet: coldblood.Texture, chip: coldblood.Texture, back: coldblood.Texture,
+    rule: coldblood.Texture,
+    body: coldblood.Stencil, mark: coldblood.Stencil,
+}
+
+/// Where everything goes for the shape of the film.
+@derive(Copy)
+priv struct Layout {
+    scale: f32, focal: f32, at_x: f64,
+    /// Height of the phone's screen in the last act and where its centre lands, as shares of the picture.
+    rest_height: f32, rest_x: f32, rest_y: f32,
+    word_x: f32, word_y: f32, centred: bool, word_size: f32,
+    /// Where the note sits, in the units of the screen's plane, from its top left corner.
+    chip_x: f32, chip_y: f32,
+    /// How far the footage behind the lifted phone is enlarged.
+    push: f32,
+}
+
+priv fn layout(width: u64, height: u64) -> Layout {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let scale = std.f32.max(w / 1920.0, h / 1080.0)
+    let focal = 1500.0 * scale
+    if w > h * 1.2 {
+        Layout { scale, focal, at_x: 0.5, rest_height: 0.8, rest_x: 0.33, rest_y: 0.5, word_x: 0.53, word_y: 0.42, centred: false,
+            word_size: 150.0 * scale, chip_x: WIDE + 2.75, chip_y: 2.4, push: 2.4 }
+    } else if h > w * 1.2 {
+        // No room beside the phone: the note pops up over its top edge.
+        Layout { scale, focal, at_x: 0.33, rest_height: 0.56, rest_x: 0.5, rest_y: 0.38, word_x: 0.5, word_y: 0.81, centred: true,
+            word_size: w * 0.17, chip_x: WIDE - 1.1, chip_y: -0.1, push: 1.2 }
+    } else {
+        Layout { scale, focal, at_x: 0.25, rest_height: 0.6, rest_x: 0.5, rest_y: 0.36, word_x: 0.5, word_y: 0.81, centred: true,
+            word_size: w * 0.12, chip_x: WIDE + 2.75, chip_y: 2.4, push: 1.6 }
+    }
+}
+
+// ---- the app -----------------------------------------------------------------------------------------------
+
+priv fn ink(mut e: coldblood.Engine, t: coldblood.Texture, mark: coldblood.Mark, x: f32, y: f32, colour: coldblood.Vec3,
+    anchor: f32 = 0.0, alpha: f32 = 1.0) needs { coldblood.Native } fails { coldblood.Failure } {
+    e.ink(t, mark, x - anchor * mark.width.to_f32(), y, colour, alpha)?
+}
+
+priv fn box(mut e: coldblood.Engine, t: coldblood.Texture, x: f32, y: f32, w: f32, h: f32, radius: f32, color: coldblood.Vec3,
+    alpha: f32 = 1.0, soft: f32 = 0.0) needs { coldblood.Native } fails { coldblood.Failure } {
+    e.panel(t, coldblood.Panel { x, y, w, h, radius, color, alpha, soft })?
+}
+
+priv fn dot(mut e: coldblood.Engine, t: coldblood.Texture, x: f32, y: f32, r: f32, color: coldblood.Vec3, alpha: f32 = 1.0)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    box(mut e, t, x - r, y - r, 2.0 * r, 2.0 * r, r, color, alpha)?
+}
+
+/// The walk, in texels of the screen.
+const ROUTE: [f32; 22] = [150.0, 860.0, 150.0, 690.0, 262.0, 620.0, 236.0, 470.0, 330.0, 356.0, 470.0, 372.0, 520.0, 500.0,
+    420.0, 585.0, 452.0, 708.0, 570.0, 742.0, 598.0, 880.0]
+
+priv fn stop(j: u64) -> coldblood.Point { coldblood.point(ROUTE[j * 2], ROUTE[j * 2 + 1]) }
+
+priv fn curve(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
+}
+
+priv fn on_route(k: f32) -> coldblood.Point {
+    // A smooth curve through the points (Catmull-Rom).
+    let pieces: u64 = 10
+    let at = std.f32.clamp(k, 0.0, 1.0) * pieces.to_f32()
+    let i = std.num.min(at.to_u64(), pieces - 1)
+    let t = at - i.to_f32()
+        let a = stop(if i == 0 { 0u64 } else { i - 1 })
+    let b = stop(i)
+    let c = stop(i + 1)
+    let d = stop(std.num.min(i + 2, pieces))
+    coldblood.point(curve(a.x, b.x, c.x, d.x, t), curve(a.y, b.y, c.y, d.y, t))
+}
+
+priv fn stroke(mut e: coldblood.Engine, t: coldblood.Texture, until: f32, r: f32, color: coldblood.Vec3)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let steps = (until * 220.0).to_u64()
+    for i in 0u64..=steps {
+        let p = on_route(if steps == 0 { 0.0 } else { until * i.to_f32() / steps.to_f32() })
+        dot(mut e, t, p.x, p.y, r, color)?
+    }
+}
+
+/// The map and what never changes, painted once.
+priv fn paint_sheet(mut e: coldblood.Engine, art: Art) needs { coldblood.Native } fails { coldblood.Failure } {
+    let t = art.sheet
+    let l = art.labels
+    let dark = coldblood.rgb(28.0, 42.0, 34.0)
+    let grey = coldblood.rgb(112.0, 122.0, 114.0)
+    let white = coldblood.rgb(255.0, 255.0, 255.0)
+    box(mut e, t, -4.0, -4.0, 728.0, 1508.0, 0.0, coldblood.rgb(244.0, 242.0, 235.0))?
+    ink(mut e, t, l.time, 44.0, 34.0, dark)?
+    box(mut e, t, 612.0, 52.0, 58.0, 28.0, 9.0, dark)?
+    box(mut e, t, 672.0, 60.0, 6.0, 12.0, 3.0, dark)?
+    ink(mut e, t, l.title, 38.0, 120.0, dark)?
+    ink(mut e, t, l.place, 40.0, 196.0, grey)?
+    // The map.
+    box(mut e, t, 30.0, 272.0, 660.0, 668.0, 44.0, coldblood.rgb(30.0, 60.0, 40.0), 0.18, 26.0)?
+    box(mut e, t, 32.0, 260.0, 656.0, 664.0, 40.0, coldblood.rgb(214.0, 229.0, 199.0))?
+    box(mut e, t, 470.0, 570.0, 190.0, 120.0, 60.0, coldblood.rgb(168.0, 210.0, 228.0))?
+    box(mut e, t, 520.0, 530.0, 120.0, 90.0, 45.0, coldblood.rgb(168.0, 210.0, 228.0))?
+    for park in [[70.0f32, 300.0, 170.0, 130.0], [300.0, 420.0, 150.0, 120.0], [80.0, 720.0, 250.0, 100.0], [430.0, 780.0, 130.0, 110.0]] {
+        box(mut e, t, park[0], park[1], park[2], park[3], 34.0, coldblood.rgb(186.0, 214.0, 165.0))?
+    }
+    let street = coldblood.rgb(250.0, 249.0, 244.0)
+    for y in [340.0f32, 540.0, 660.0, 838.0] { box(mut e, t, 32.0, y, 656.0, 14.0, 0.0, street, 0.85)? }
+    for x in [112.0f32, 206.0, 390.0, 545.0] { box(mut e, t, x, 260.0, 14.0, 664.0, 0.0, street, 0.85)? }
+    stroke(mut e, t, 1.0, 7.0, coldblood.rgb(176.0, 190.0, 170.0))?
+    // The figures under the map.
+    ink(mut e, t, l.unit, 360.0, 1118.0, grey, 0.5)?
+    box(mut e, t, 44.0, 1170.0, 632.0, 2.0, 1.0, grey, 0.3)?
+    ink(mut e, t, l.pace, 140.0, 1270.0, grey, 0.5)?
+    ink(mut e, t, l.heart, 360.0, 1270.0, grey, 0.5)?
+    ink(mut e, t, l.clock, 580.0, 1270.0, grey, 0.5)?
+    ink(mut e, t, l.pace_value, 140.0, 1200.0, dark, 0.5)?
+    box(mut e, t, 190.0, 1346.0, 340.0, 104.0, 52.0, dark)?
+    ink(mut e, t, l.pause, 360.0, 1370.0, white, 0.5)?
+    e.mips(t)?
+}
+
+/// The screen at time `t` of the film.
+priv fn paint_screen(mut e: coldblood.Engine, art: Art, fonts: Fonts, t: f64, notch: bool)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let s = art.screen
+    let dark = coldblood.rgb(28.0, 42.0, 34.0)
+    let orange = coldblood.rgb(244.0, 110.0, 40.0)
+    let white = coldblood.rgb(255.0, 255.0, 255.0)
+    e.paste(s, art.sheet, coldblood.Paste { x: 0.0, y: 0.0, w: SCREEN_W.to_f32(), h: SCREEN_H.to_f32() })?
+    let walked = coldblood.smooth((t - 1.1) / 4.4).to_f32()
+    if walked > 0.001 {
+        stroke(mut e, s, walked, 12.0, white)?
+        stroke(mut e, s, walked, 8.0, orange)?
+    }
+    let start = on_route(0.0)
+    let head = on_route(walked)
+    dot(mut e, s, start.x, start.y, 19.0, white)?
+    dot(mut e, s, start.x, start.y, 12.0, coldblood.rgb(40.0, 150.0, 84.0))?
+    let beat = ((t * 1.3) - std.f64.floor(t * 1.3)).to_f32()
+    dot(mut e, s, head.x, head.y, 20.0 + beat * 34.0, orange, 0.34 * (1.0 - beat))?
+    dot(mut e, s, head.x, head.y, 22.0, white)?
+    dot(mut e, s, head.x, head.y, 14.0, orange)?
+    let km = 1.86 + 1.56 * walked.to_f64() + 0.03 * std.f64.max(t - 5.5, 0.0)
+    let whole = km.to_u64()
+    let cents = ((km - whole.to_f64()) * 100.0).to_u64()
+    let pad = if cents < 10 { "0" } else { "" }
+    let seconds = 1068 + t.to_u64()
+    let minutes = seconds / 60
+    let rest = seconds % 60
+    let zero = if rest < 10 { "0" } else { "" }
+    let bpm = 141 + ((std.f64.sin(t * 1.7) + 1.0) * 4.0).to_u64()
+    let distance = e.label(fonts.bold, "$whole.$pad$cents", 156)?
+    let heart = e.label(fonts.bold, "$bpm", 50)?
+    let clock = e.label(fonts.bold, "$minutes:$zero$rest", 50)?
+    ink(mut e, s, distance, 360.0, 946.0, dark, 0.5)?
+    ink(mut e, s, heart, 360.0, 1200.0, dark, 0.5)?
+    ink(mut e, s, clock, 580.0, 1200.0, dark, 0.5)?
+    e.free_mark(distance)?
+    e.free_mark(heart)?
+    e.free_mark(clock)?
+    // The opening card slides away.
+    let gone = coldblood.smoother((t - 0.65) / 0.55).to_f32()
+    if gone < 1.0 {
+        let green = coldblood.rgb(22.0, 56.0, 40.0)
+        let y = -1520.0 * gone
+        box(mut e, s, -4.0, y - 4.0, 728.0, 1508.0, 60.0 * gone, green)?
+        let pop = coldblood.overshoot(t / 0.6).to_f32()
+        dot(mut e, s, 360.0, y + 660.0, 118.0 * pop, coldblood.rgb(244.0, 178.0, 84.0))?
+        dot(mut e, s, 392.0, y + 632.0, 86.0 * pop, green)?
+        dot(mut e, s, 346.0, y + 678.0, 34.0 * pop, coldblood.rgb(244.0, 242.0, 235.0))?
+        ink(mut e, s, art.labels.brand, 360.0, y + 830.0, coldblood.rgb(244.0, 242.0, 235.0), 0.5)?
+    }
+    // The notch of the filmed phone, which the 3D one takes over where it was.
+    if notch { box(mut e, s, 221.0, -40.0, 274.0, 96.0, 34.0, coldblood.v3(0.012, 0.012, 0.014))? }
+    e.mips(s)?
+}
+
+// ---- drawing -----------------------------------------------------------------------------------------------
+
+/// Route pins that stand up from the map on the filmed screen.
+priv fn pins(mut e: coldblood.Engine, mut workshop: coldblood.Workshop, quad: coldblood.Quad, look: Layout, t: f64)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let items: Vec<coldblood.Item> = []
+    let materials: Vec<coldblood.Material> = [
+        coldblood.Material.plastic(coldblood.rgb(244.0, 110.0, 40.0)),
+        coldblood.Material.plastic(coldblood.rgb(40.0, 150.0, 84.0)),
+        coldblood.Material.plastic(coldblood.rgb(250.0, 190.0, 60.0)),
+        coldblood.Material.plastic(coldblood.rgb(252.0, 250.0, 244.0), 0.3),
+    ]
+    let marks: [(f32, f64, u64); 3] = [(0.0, 2.3, 1u64), (0.4, 2.9, 2u64), (1.0, 3.5, 0u64)]
+    // The pins stand obliquely out of the glass, leaning towards the top of the screen.
+    let lean = coldblood.Rotation.about(coldblood.v3(1.0, 0.0, 0.0), 138.0)
+    let along = coldblood.v3(0.0, 0.743, -0.669)
+    for mark in marks {
+        let p = on_route(mark.0)
+        let up = coldblood.overshoot((t - mark.1) / 0.55).to_f32() * (1.0 - coldblood.smoother((t - 5.35 - mark.1 * 0.08) / 0.4).to_f32())
+        if up <= 0.02 { continue }
+        let foot = coldblood.v3((p.x / SCREEN_W.to_f32() - 0.5) * WIDE, 0.0, (p.y / SCREEN_H.to_f32() - 0.5) * TALL)
+        let stem = coldblood.Item.cone(foot.add(along.scale(0.62 * up)), 0.34 * up, 1.24 * up, mark.2)
+        stem.turn = lean
+        let head = foot.add(along.scale(1.34 * up))
+        items.push(stem)
+        items.push(coldblood.Item.ball(head, 0.46 * up, mark.2))
+        items.push(coldblood.Item.ball(head.add(coldblood.v3(0.0, 0.4 * up, 0.0)), 0.16 * up, 3u64))
+    }
+    if items.len() == 0 { return }
+    let camera = quad.camera(WIDE, TALL, e.width, e.height, look.focal)
+    let studio = coldblood.Backdrop { sun: coldblood.v3(-0.55, 0.72, -0.42), softness: 0.14, over_footage: true, shadow: 0.6, contact: 0.5 }
+    e.draw_objects(mut workshop, items.view_of(), materials.view_of(), camera, studio, coldblood.Shoot { samples: 64, seed: (t * 30.0).to_u64() })?
+}
+
+/// A note beside the phone that moves with it.
+priv fn chip(mut e: coldblood.Engine, art: Art, quad: coldblood.Quad, look: Layout, t: f64) needs { coldblood.Native } fails { coldblood.Failure } {
+    let show = coldblood.overshoot((t - 3.9) / 0.5).to_f32()
+    let keep = 1.0 - coldblood.smooth((t - 5.6) / 0.3).to_f32()
+    if show <= 0.0 || keep <= 0.0 { return }
+    let plane = quad.plane(WIDE, TALL)
+    let w = 4.1 * show
+    let h = 1.5 * show
+    let cx = look.chip_x
+    let cy = look.chip_y
+    e.draw_quad(art.chip, plane.corners(cx - w * 0.5, cy - h * 0.5, w, h), coldblood.QuadStyle { opacity: keep })?
+    // A line from the note to the screen.
+    let from = coldblood.smoother((t - 4.1) / 0.35).to_f32()
+    if from > 0.0 && cx - w * 0.5 > WIDE {
+        let right = cx - w * 0.5
+        let reach = (right - WIDE - 0.12) * from
+        e.draw_quad(art.rule, plane.corners(right - reach, cy - 0.025, reach, 0.05), coldblood.QuadStyle { opacity: keep })?
+    }
+}
+
+/// Between the filmed pose and the pose at rest.
+priv fn settle(a: coldblood.Rotation, b: coldblood.Rotation, k: f32) -> coldblood.Rotation {
+    let x = a.x.add(b.x.sub(a.x).scale(k)).unit()
+    let y0 = a.y.add(b.y.sub(a.y).scale(k))
+    let y = y0.sub(x.scale(x.dot(y0))).unit()
+    coldblood.Rotation { x, y, z: x.cross(y) }
+}
+
+@derive(Copy)
+priv struct Pose { centre: coldblood.Vec3, turn: coldblood.Rotation }
+
+priv fn pose(e: coldblood.Engine, quad: coldblood.Quad, look: Layout, t: f64) -> Pose {
+    let (centre, turn) = quad.pose(WIDE, TALL, e.width, e.height, look.focal)
+    let w = e.width.to_f32()
+    let h = e.height.to_f32()
+    // It waits a moment, for the footage behind to fall out of focus before the two part.
+    let k = coldblood.smoother((t - LIFT - 0.32) / 1.4).to_f32()
+    let depth = look.focal * TALL / (look.rest_height * h)
+    let rest = coldblood.v3((look.rest_x - 0.5) * w * depth / look.focal, (0.5 - look.rest_y) * h * depth / look.focal, -depth)
+    let drift = coldblood.smooth((t - 7.4) / 2.6).to_f32()
+    let aim = coldblood.Rotation.euler(-24.0 + 12.0 * drift, 4.0, -3.0)
+    let spin = coldblood.Rotation.about(coldblood.v3(0.0, 1.0, 0.0), 360.0 * coldblood.smoother((t - LIFT - 0.35) / 2.3).to_f32())
+    let at = centre.add(rest.sub(centre).scale(k))
+    // The phone swings a little towards the camera on the way.
+    let near = coldblood.v3(0.0, 0.0, 2.2 * k * (1.0 - k) * 4.0 * 0.5)
+    Pose { centre: at.add(near), turn: spin.then(settle(turn, aim, k)) }
+}
+
+priv fn phone_items(art: Art, p: Pose) -> Vec<coldblood.Item> {
+    let z = p.turn.z
+    let body = coldblood.Item.art(art.body, p.centre.sub(z.scale(0.24)), TALL * 1.05, 0.44, 0u64, 0.14)
+    body.turn = p.turn
+    body.face = 1
+    let mark = coldblood.Item.art(art.mark, p.centre.sub(z.scale(0.5)), 1.5, 0.1, 2u64, 0.035)
+    // The mark faces backwards.
+    mark.turn = coldblood.Rotation.about(coldblood.v3(0.0, 1.0, 0.0), 180.0).then(p.turn)
+    let items: Vec<coldblood.Item> = [body, mark]
+    let lay = coldblood.Rotation.about(coldblood.v3(1.0, 0.0, 0.0), 90.0).then(p.turn)
+    for lens in [(1.35f32, 3.75f32), (1.35, 2.75)] {
+        let at = p.centre.sub(z.scale(0.5)).add(p.turn.x.scale(lens.0)).add(p.turn.y.scale(lens.1))
+        let ring = coldblood.Item.cylinder(at, 0.42, 0.14, 3u64, 0.04)
+        ring.turn = lay
+        let glass = coldblood.Item.cylinder(at.sub(z.scale(0.05)), 0.29, 0.1, 4u64, 0.04)
+        glass.turn = lay
+        items.push(ring)
+        items.push(glass)
+    }
+    items
+}
+
+priv fn screen_card(art: Art, p: Pose) -> coldblood.Card {
+    coldblood.Card { texture: art.screen, at: p.centre.add(p.turn.z.scale(0.012)), right: p.turn.x.scale(WIDE * 0.5),
+        down: p.turn.y.scale(-TALL * 0.5), radius: 78.0 }
+}
+
+/// The phone on its own, turning in front of the blurred footage.
+priv fn fly(mut e: coldblood.Engine, mut workshop: coldblood.Workshop, mut deck: coldblood.Deck, art: Art,
+    quad: coldblood.Quad, look: Layout, t: f64) needs { coldblood.Native } fails { coldblood.Failure } {
+    let open = pose(e, quad, look, t)
+    let close = pose(e, quad, look, t + 0.5 / 30.0)
+    let camera = coldblood.Camera.viewer(look.focal)
+    let black = coldblood.Material.metal(coldblood.rgb(70.0, 74.0, 78.0), 0.28)
+    let face = coldblood.Material { color: coldblood.rgb(8.0, 10.0, 11.0), roughness: 0.3, coat: 0.6, picture: .Some(art.back) }
+    let materials: Vec<coldblood.Material> = [black, face, coldblood.Material.metal(coldblood.rgb(244.0, 184.0, 96.0), 0.24),
+        coldblood.Material.metal(coldblood.rgb(190.0, 192.0, 198.0), 0.18),
+        coldblood.Material { color: coldblood.rgb(12.0, 16.0, 30.0), roughness: 0.04, coat: 1.0 }]
+    let studio = coldblood.Backdrop { sun: coldblood.v3(-0.5, 0.6, 0.62), floor: .None, over_footage: true, softboxes: 1.7 }
+    let items = phone_items(art, open)
+    let after = phone_items(art, close)
+    e.draw_objects(mut workshop, items.view_of(), materials.view_of(), camera, studio,
+        coldblood.Shoot { samples: 40, seed: (t * 30.0).to_u64() }, after.view_of())?
+    if open.turn.z.dot(open.centre.scale(-1.0)) > 0.0 {
+        let cards: Vec<coldblood.Card> = [screen_card(art, open)]
+        let ends: Vec<coldblood.Card> = [screen_card(art, close)]
+        e.draw_cards(mut deck, cards.view_of(), camera, coldblood.Focus {}, ends.view_of())?
+    }
+}
+
+priv fn titles(mut e: coldblood.Engine, art: Art, look: Layout, t: f64) needs { coldblood.Native } fails { coldblood.Failure } {
+    let marks = [(art.labels.word, 8.1f64, 0.0f32, coldblood.v3(255.0, 252.0, 244.0)),
+        (art.labels.line, 8.45, 0.96, coldblood.v3(244.0, 196.0, 120.0))]
+    for m in marks {
+        let k = coldblood.smoother((t - m.1) / 0.6).to_f32()
+        if k <= 0.0 { continue }
+        let anchor: f32 = if look.centred { 0.5 } else { 0.0 }
+        let x = look.word_x * e.width.to_f32() - anchor * m.0.width.to_f32()
+        let y = look.word_y * e.height.to_f32() - art.labels.word.height.to_f32() * 0.6 + m.2 * art.labels.word.height.to_f32() + (1.0 - k) * 34.0
+        e.stamp(m.0, x.to_i64(), y.to_i64(), k, m.3)?
+    }
+}
+
+// ---- film --------------------------------------------------------------------------------------------------
+
+priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let shape = coldblood.option(args, "--format", "wide")
+    let (width, height): (u64, u64) = if shape == "tall" { (1080u64, 1920u64) } else if shape == "square" { (1080u64, 1080u64) } else { (1920u64, 1080u64) }
+    let e = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
+    defer e.free_compositor()?
+    let look = layout(width, height)
+    let media = coldblood.option(args, "--media", "out/tracked-phone-media")
+    let job = coldblood.Job.from_args(args)?
+    let footage = e.footage("$media/hand.mp4", 0.0, 1.0, look.at_x, 0.5)?
+    defer e.close_footage(move footage)?
+
+    // The track is a text file. To correct it by hand, copy it to `.keys.txt`, move the corners of any frame there and
+    // add `key` to its line: the correction is carried smoothly to the frames around it.
+    std.sys.Fs.make_dir_all(job.out)?
+    let saved = "${job.out}/track_${width}x${height}.txt"
+    let track = coldblood.ScreenTrack { frames: [] }
+    if std.sys.Fs.exists(saved)? {
+        track = coldblood.ScreenTrack.load(saved)?
+    } else {
+        let begun = std.perf.now_ns()
+        track = e.track_green(mut footage, FRAMES)?
+        track.smooth()
+        std.sys.Stdio.eprintln("tracked $FRAMES frames in ${(std.perf.now_ns() - begun) / 1000000} ms")
+        track.save(saved)?
+    }
+    let keys = "${job.out}/track_${width}x${height}.keys.txt"
+    if std.sys.Fs.exists(keys)? { track.correct(coldblood.ScreenTrack.load(keys)?) }
+
+    let bold = coldblood.option(args, "--bold", "C:/Windows/Fonts/segoeuib.ttf")
+    let plain = coldblood.option(args, "--plain", "C:/Windows/Fonts/segoeui.ttf")
+    let fonts = Fonts { bold: coldblood.Font.load(bold)?, plain: coldblood.Font.load(plain)? }
+    let big = look.word_size.to_u64()
+    let labels = Labels {
+        time: e.label(fonts.bold, "9:41", 34)?, title: e.label(fonts.bold, "Morning loop", 60)?,
+        place: e.label(fonts.plain, "Linden Park  ·  Tuesday", 32)?, unit: e.label(fonts.plain, "kilometres", 32)?,
+        pace: e.label(fonts.plain, "min / km", 28)?, heart: e.label(fonts.plain, "bpm", 28)?,
+        clock: e.label(fonts.plain, "time", 28)?, pause: e.label(fonts.bold, "Pause walk", 38)?,
+        brand: e.label(fonts.bold, "fernway", 84)?, pace_value: e.label(fonts.bold, "11:24", 50)?,
+        chip: e.label(fonts.plain, "New best pace", 44)?, chip_value: e.label(fonts.bold, "11:24 /km", 84)?,
+        word: e.label(fonts.bold, "fernway", big)?, line: e.label(fonts.plain, "Every walk, mapped.", big * 30 / 100)?,
+    }
+    let outline = coldblood.Outline.empty()
+    outline.rounded_rect(0.0, 0.0, WIDE * 1.09, TALL * 1.05, 0.72)
+    let body = e.stencil(outline, 1024)?
+    // The crescent and dot of the opening card.
+    let mark = e.stencil(coldblood.Outline.svg("M390.5 546 A118 118 0 1 0 477.1 644.9 A86 86 0 1 1 390.5 546 Z M312 678 A34 34 0 1 0 380 678 A34 34 0 1 0 312 678 Z")?, 512)?
+    let art = Art { labels, screen: e.texture(SCREEN_W, SCREEN_H)?, sheet: e.texture(SCREEN_W, SCREEN_H)?,
+        chip: e.texture(656, 240)?, back: e.texture(460, 958)?,
+        rule: e.texture(64, 8)?, body, mark }
+    box(mut e, art.rule, -2.0, -2.0, 68.0, 12.0, 0.0, coldblood.v3(1.0, 1.0, 1.0))?
+    e.mips(art.rule)?
+    paint_sheet(mut e, art)?
+    // A black rim, which is the bezel seen from the front, round a green back.
+    box(mut e, art.back, -4.0, -4.0, 468.0, 966.0, 0.0, coldblood.rgb(8.0, 10.0, 11.0))?
+    box(mut e, art.back, 26.0, 28.0, 408.0, 902.0, 56.0, coldblood.rgb(30.0, 66.0, 48.0))?
+    e.mips(art.back)?
+    box(mut e, art.chip, 4.0, 4.0, 648.0, 232.0, 46.0, coldblood.rgb(250.0, 249.0, 244.0))?
+    ink(mut e, art.chip, labels.chip, 40.0, 26.0, coldblood.rgb(112.0, 122.0, 114.0))?
+    ink(mut e, art.chip, labels.chip_value, 38.0, 96.0, coldblood.rgb(28.0, 42.0, 34.0))?
+    dot(mut e, art.chip, 570.0, 120.0, 30.0, coldblood.rgb(244.0, 110.0, 40.0))?
+    e.mips(art.chip)?
+
+    let insert = e.insert()?
+    defer e.free_insert(move insert)?
+    let workshop = e.workshop(64)?
+    defer e.free_workshop(move workshop)?
+    let deck = e.deck(8)?
+    defer e.free_deck(move deck)?
+    let scratch = e.canvas()?
+    defer e.free_canvas(scratch)?
+    // The same footage cropped to its right side, where there is no phone: it is what stays behind the lifted one.
+    let beside = e.footage("$media/hand.mp4", 0.0, 1.0, 1.0, 0.5)?
+    defer e.close_footage(move beside)?
+
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "01_screen", start: 0.0, end: LIFT },
+        coldblood.Shot { name: "02_out", start: LIFT, end: 10.0 },
+    ]
+    coldblood.render(mut e, shots.view_of(), job) { (mut gpu: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try {
+            let t = frame.t
+            let n = std.num.min(frame.number, FRAMES - 1)
+            let quad = track.at(n)
+            let movie = gpu.footage_frame(mut footage, n)?
+            gpu.layer(movie, coldblood.Layer {})?
+            paint_screen(mut gpu, art, fonts, t, t >= LIFT)?
+            gpu.replace_screen(mut insert, mut footage, track, n, art.screen, coldblood.Screen { shutter: 0.3, brightness: 0.96 })?
+            if t < LIFT {
+                chip(mut gpu, art, quad, look, t)?
+                pins(mut gpu, mut workshop, quad, look, t)?
+            } else {
+                let soft = coldblood.smoother((t - LIFT) / 0.3).to_f32()
+                let away = coldblood.smooth((t - LIFT - 0.08) / 0.24).to_f32()
+                // Out of focus, and before the phones part, the footage changes to the road beside the hand, where
+                // there is no second phone to see.
+                let zoom = look.push + 0.05 * (t - LIFT).to_f32()
+                let half = 0.5 / zoom
+                let road = gpu.footage_frame(mut beside, n)?
+                gpu.layer(road, coldblood.Layer { pose: coldblood.Transform { sx: zoom, sy: zoom,
+                    ax: 1.0 - half, ay: std.f32.max(0.4, half), opacity: away } })?
+                gpu.defocus(scratch, 52.0 * look.scale * soft)?
+                gpu.layer(coldblood.LayerSource.colour(width, height, coldblood.rgb(6.0, 22.0, 16.0)),
+                    coldblood.Layer { pose: coldblood.Transform { opacity: 0.56 * soft } })?
+                fly(mut gpu, mut workshop, mut deck, art, quad, look, t)?
+            }
+            gpu.finish_composite(coldblood.ColourGrade {})?
+            titles(mut gpu, art, look, t)?
+        }
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try { run(std.os.args().view_of())?; 0u8 } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("tracked-phone: $what ($code)"); 1u8 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 },
+        }
+    }
+}

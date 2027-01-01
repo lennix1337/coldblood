@@ -1,0 +1,425 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Flat things in space: textures that can be painted, any picture drawn into four corners with true perspective,
+/// and cards in 3D seen by a camera with motion blur and depth of field.
+namespace coldblood
+
+// ---- homography --------------------------------------------------------------------------------------------
+
+/// A 3 x 3 projective map of the plane, row by row.
+@derive(Copy)
+pub struct Homography { pub m: [f64; 9] }
+
+/// Maps the unit square (0,0) (1,0) (1,1) (0,1) to four points: top left, top right, bottom right, bottom left.
+pub fn Homography.to_quad(q: [Point; 4]) -> Homography {
+    let x0 = q[0].x.to_f64()
+    let y0 = q[0].y.to_f64()
+    let x1 = q[1].x.to_f64()
+    let y1 = q[1].y.to_f64()
+    let x2 = q[2].x.to_f64()
+    let y2 = q[2].y.to_f64()
+    let x3 = q[3].x.to_f64()
+    let y3 = q[3].y.to_f64()
+    let sx = x0 - x1 + x2 - x3
+    let sy = y0 - y1 + y2 - y3
+    let dx1 = x1 - x2
+    let dx2 = x3 - x2
+    let dy1 = y1 - y2
+    let dy2 = y3 - y2
+    let den = dx1 * dy2 - dx2 * dy1
+    let g = if std.f64.abs(den) < 1e-12 { 0.0 } else { (sx * dy2 - dx2 * sy) / den }
+    let h = if std.f64.abs(den) < 1e-12 { 0.0 } else { (dx1 * sy - sx * dy1) / den }
+    Homography { m: [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h, 1.0] }
+}
+
+pub fn Homography.apply(h: Homography, x: f32, y: f32) -> Point {
+    let m = h.m
+    let u = x.to_f64()
+    let v = y.to_f64()
+    let w = m[6] * u + m[7] * v + m[8]
+    let k = if std.f64.abs(w) < 1e-12 { 1e12 } else { 1.0 / w }
+    point(((m[0] * u + m[1] * v + m[2]) * k).to_f32(), ((m[3] * u + m[4] * v + m[5]) * k).to_f32())
+}
+
+/// The inverse map, scaled so that the divisor is positive for points that came from in front.
+pub fn Homography.inverse(h: Homography) -> Homography {
+    let m = h.m
+    let a = m[4] * m[8] - m[5] * m[7]
+    let b = m[2] * m[7] - m[1] * m[8]
+    let c = m[1] * m[5] - m[2] * m[4]
+    let d = m[5] * m[6] - m[3] * m[8]
+    let e = m[0] * m[8] - m[2] * m[6]
+    let f = m[2] * m[3] - m[0] * m[5]
+    let g = m[3] * m[7] - m[4] * m[6]
+    let i = m[1] * m[6] - m[0] * m[7]
+    let j = m[0] * m[4] - m[1] * m[3]
+    let det = m[0] * a + m[1] * d + m[2] * g
+    let k = if std.f64.abs(det) < 1e-18 { 0.0 } else { 1.0 / det }
+    Homography { m: [a * k, b * k, c * k, d * k, e * k, f * k, g * k, i * k, j * k] }
+}
+
+/// The map that applies `b` first and then `a`.
+pub fn Homography.then(b: Homography, a: Homography) -> Homography {
+    let out: [f64; 9] = [0.0; 9]
+    for r in 0u64..3u64 {
+        for c in 0u64..3u64 {
+            out[r * 3 + c] = a.m[r * 3] * b.m[c] + a.m[r * 3 + 1] * b.m[3 + c] + a.m[r * 3 + 2] * b.m[6 + c]
+        }
+    }
+    Homography { m: out }
+}
+
+// ---- textures ----------------------------------------------------------------------------------------------
+
+/// A picture on the card with its mip chain, linear light and premultiplied alpha. Paint it, load it from any layer
+/// source, then draw it into four corners, on a card or on a solid.
+@derive(Copy)
+pub struct Texture {
+    pub width: u64 = 0, pub height: u64 = 0,
+    priv levels: u64 = 0, priv address: u64 = 0, priv bytes: u64 = 0,
+}
+
+priv fn mip_size(width: u64, height: u64) -> (u64, u64) {
+    let w = width
+    let h = height
+    let levels: u64 = 1
+    let texels = w * h
+    while w > 1 || h > 1 {
+        w = std.num.max(w >> 1u32, 1u64)
+        h = std.num.max(h >> 1u32, 1u64)
+        texels += w * h
+        levels += 1
+    }
+    (levels, texels * 16)
+}
+
+/// An empty (transparent) texture of `width` x `height` texels.
+pub fn Engine.texture(mut engine: Engine, width: u64, height: u64) -> Texture needs { Native } fails { Failure } {
+    if width == 0 || height == 0 || width > 8192 || height > 8192 { fail Failure { what: "texture size must be 1 to 8192" } }
+    let (levels, bytes) = mip_size(width, height)
+    let t = Texture { width, height, levels, address: engine.gpu.alloc(bytes)?, bytes }
+    engine.texture_clear(t)?
+    t
+}
+
+pub fn Engine.free_texture(mut engine: Engine, t: Texture) needs { Native } fails { Failure } {
+    engine.gpu.free(t.address, t.bytes)?
+}
+
+/// Makes the texture transparent again.
+pub fn Engine.texture_clear(mut engine: Engine, t: Texture) needs { Native } fails { Failure } {
+    let kernel = engine.gpu.kernel("sp_clear")?
+    engine.gpu.image(kernel, ImageParams { dst: t.address, w: t.width.to_i32(), h: t.height.to_i32() }, t.width, t.height)?
+}
+
+/// Copies a layer source (clip frame, picture, canvas, text, colour) into the texture, from the source position
+/// (x, y), and rebuilds the mip chain.
+pub fn Engine.load_texture(mut engine: Engine, t: Texture, src: LayerSource, x: u64 = 0, y: u64 = 0)
+    needs { Native } fails { Failure } {
+    if src.width == 0 || src.height == 0 { return }
+    let p = ImageParams { src: src.address, dst: t.address, w: t.width.to_i32(), h: t.height.to_i32(),
+        sw: src.width.to_i32(), sh: src.height.to_i32(), i0: src.kind, i1: src.encoding, i2: src.gamut }
+    p.f[0] = src.tint.x
+    p.f[1] = src.tint.y
+    p.f[2] = src.tint.z
+    p.f[3] = x.to_f32()
+    p.f[4] = y.to_f32()
+    let kernel = engine.gpu.kernel("sp_load")?
+    engine.gpu.image(kernel, p, t.width, t.height)?
+    engine.mips(t)?
+}
+
+/// A new texture holding the whole of a layer source.
+pub fn Engine.texture_of(mut engine: Engine, src: LayerSource) -> Texture needs { Native } fails { Failure } {
+    let t = engine.texture(src.width, src.height)?
+    engine.load_texture(t, src)?
+    t
+}
+
+/// Rebuilds the mip chain after painting.
+pub fn Engine.mips(mut engine: Engine, t: Texture) needs { Native } fails { Failure } {
+    let kernel = engine.gpu.kernel("sp_mip")?
+    let w = t.width
+    let h = t.height
+    let at = t.address
+    for _ in 1u64..t.levels {
+        let nw = std.num.max(w >> 1u32, 1u64)
+        let nh = std.num.max(h >> 1u32, 1u64)
+        let next = at + w * h * 16
+        engine.gpu.image(kernel, ImageParams { src: at, dst: next, w: nw.to_i32(), h: nh.to_i32(), sw: w.to_i32(), sh: h.to_i32() }, nw, nh)?
+        w = nw
+        h = nh
+        at = next
+    }
+}
+
+// ---- painter -----------------------------------------------------------------------------------------------
+
+/// A rounded rectangle in texels. `soft` blurs the edge (shadows, glows); `ring` draws only a border that wide.
+@derive(Copy)
+pub struct Panel {
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0, pub radius: f32 = 0.0,
+    pub color: Vec3 = Vec3 {}, pub bottom: Option<Vec3> = .None, pub alpha: f32 = 1.0,
+    pub soft: f32 = 0.0, pub ring: f32 = 0.0,
+}
+
+priv fn box_of(x: f32, y: f32, w: f32, h: f32, width: u64, height: u64) -> (i64, i64, u64, u64) {
+    let x0 = std.num.max(std.f32.floor(x).to_i64(), 0i64)
+    let y0 = std.num.max(std.f32.floor(y).to_i64(), 0i64)
+    let x1 = std.num.min(std.f32.ceil(x + w).to_i64(), width.to_i64())
+    let y1 = std.num.min(std.f32.ceil(y + h).to_i64(), height.to_i64())
+    if x1 <= x0 || y1 <= y0 { return (0i64, 0i64, 0u64, 0u64) }
+    (x0, y0, (x1 - x0).to_u64(), (y1 - y0).to_u64())
+}
+
+pub fn Engine.panel(mut engine: Engine, t: Texture, s: Panel) needs { Native } fails { Failure } {
+    let m = s.soft + 2.0
+    let (x0, y0, bw, bh) = box_of(s.x - m, s.y - m, s.w + 2.0 * m, s.h + 2.0 * m, t.width, t.height)
+    let p = ImageParams { dst: t.address, w: t.width.to_i32(), h: t.height.to_i32(), i0: x0.to_i32(), i1: y0.to_i32() }
+    let bottom = s.bottom ?? s.color
+    let values = [s.x, s.y, s.w, s.h, s.radius, s.color.x, s.color.y, s.color.z, s.alpha, bottom.x, bottom.y, bottom.z, s.soft, s.ring]
+    for i in 0u64..14u64 { p.f[i] = values[i] }
+    let kernel = engine.gpu.kernel("sp_panel")?
+    engine.gpu.image(kernel, p, bw, bh)?
+}
+
+/// Writes a rasterised label on a texture; x, y is the top left corner of the mark, which has a margin of 12 texels.
+pub fn Engine.ink(mut engine: Engine, t: Texture, mark: Mark, x: f32, y: f32, color: Vec3, alpha: f32 = 1.0)
+    needs { Native } fails { Failure } {
+    if alpha <= 0.0 { return }
+    let p = ImageParams { src: mark.buffer, dst: t.address, w: t.width.to_i32(), h: t.height.to_i32(),
+        sw: mark.width.to_i32(), sh: mark.height.to_i32(), i0: std.f32.round(x).to_i32(), i1: std.f32.round(y).to_i32() }
+    p.f[0] = color.x
+    p.f[1] = color.y
+    p.f[2] = color.z
+    p.f[3] = alpha
+    let kernel = engine.gpu.kernel("sp_ink")?
+    engine.gpu.image(kernel, p, mark.width, mark.height)?
+}
+
+/// A window of another texture placed on this one, in a rounded rectangle.
+@derive(Copy)
+pub struct Paste {
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0, pub radius: f32 = 0.0, pub alpha: f32 = 1.0,
+    /// Window of the source in texels; a zero width takes the whole source.
+    pub sx: f32 = 0.0, pub sy: f32 = 0.0, pub sw: f32 = 0.0, pub sh: f32 = 0.0,
+}
+
+pub fn Engine.paste(mut engine: Engine, t: Texture, src: Texture, s: Paste) needs { Native } fails { Failure } {
+    if s.alpha <= 0.0 || s.w <= 0.0 || s.h <= 0.0 { return }
+    let (x0, y0, bw, bh) = box_of(s.x - 1.0, s.y - 1.0, s.w + 2.0, s.h + 2.0, t.width, t.height)
+    let p = ImageParams { src: src.address, dst: t.address, w: t.width.to_i32(), h: t.height.to_i32(),
+        sw: src.width.to_i32(), sh: src.height.to_i32(), i0: x0.to_i32(), i1: y0.to_i32(), i2: src.levels.to_i32() }
+    let sw = if s.sw > 0.0 { s.sw } else { src.width.to_f32() }
+    let sh = if s.sh > 0.0 { s.sh } else { src.height.to_f32() }
+    let values = [s.x, s.y, s.w, s.h, s.radius, s.alpha, s.sx, s.sy, sw, sh]
+    for i in 0u64..10u64 { p.f[i] = values[i] }
+    let kernel = engine.gpu.kernel("sp_paste")?
+    engine.gpu.image(kernel, p, bw, bh)?
+}
+
+// ---- four corners ------------------------------------------------------------------------------------------
+
+/// How a texture is drawn into four corners. `radius` rounds the corners, in texels of the source.
+@derive(Copy)
+pub struct QuadStyle {
+    pub opacity: f32 = 1.0, pub radius: f32 = 0.0, pub blend: Blend = .Normal,
+    /// Mip levels added to the sharpest that does not alias: above zero softens.
+    pub bias: f32 = 0.0,
+    pub matte: Matte = Matte {},
+}
+
+/// Draws a texture into four corners of the picture (top left, top right, bottom right, bottom left), in pixels,
+/// with true perspective. `Blend.Add` and `Blend.Screen` are supported besides the normal one.
+pub fn Engine.draw_quad(mut engine: Engine, t: Texture, corners: [Point; 4], style: QuadStyle = QuadStyle {})
+    needs { Native } fails { Failure } {
+    if style.opacity <= 0.0 { return }
+    let x0 = corners[0].x
+    let y0 = corners[0].y
+    let x1 = corners[0].x
+    let y1 = corners[0].y
+    for c in corners {
+        x0 = std.f32.min(x0, c.x)
+        y0 = std.f32.min(y0, c.y)
+        x1 = std.f32.max(x1, c.x)
+        y1 = std.f32.max(y1, c.y)
+    }
+    let (bx, by, bw, bh) = box_of(x0 - 1.0, y0 - 1.0, x1 - x0 + 2.0, y1 - y0 + 2.0, engine.width, engine.height)
+    if bw == 0 || bh == 0 { return }
+    let forward = Homography.to_quad(corners)
+    let back = forward.inverse()
+    // The divisor must be positive inside the quadrilateral.
+    let centre = forward.apply(0.5, 0.5)
+    let side = back.m[6] * centre.x.to_f64() + back.m[7] * centre.y.to_f64() + back.m[8]
+    let sign: f64 = if side < 0.0 { -1.0 } else { 1.0 }
+    let mode: i32 = match style.blend { .Add => 1i32, .Screen => 2i32, .Normal => 0i32, .Multiply => 0i32, .Overlay => 0i32, .SoftLight => 0i32 }
+    let p = ImageParams { src: t.address, dst: engine.color, a: style.matte.address, w: engine.width.to_i32(), h: engine.height.to_i32(),
+        sw: t.width.to_i32(), sh: t.height.to_i32(), i0: mode, i1: bx.to_i32(), i2: t.levels.to_i32(), i3: by.to_i32() }
+    for i in 0u64..9u64 { p.f[i] = (back.m[i] * sign).to_f32() }
+    p.f[9] = style.opacity
+    p.f[10] = style.radius
+    p.f[11] = style.bias
+    let kernel = engine.gpu.kernel("sp_quad")?
+    engine.gpu.image(kernel, p, bw, bh)?
+}
+
+// ---- cards in space ----------------------------------------------------------------------------------------
+
+/// A flat rectangle in space showing a texture. `right` and `down` are the half width and half height as vectors.
+@derive(Copy)
+pub struct Card {
+    pub texture: Texture,
+    pub at: Vec3 = Vec3 {}, pub right: Vec3 = Vec3 { x: 0.5 }, pub down: Vec3 = Vec3 { y: -0.5 },
+    /// Corner radius in texels.
+    pub radius: f32 = 0.0, pub opacity: f32 = 1.0,
+    /// Light on the front and on the back face; `glow` adds the colour again.
+    pub light: f32 = 1.0, pub back: f32 = 0.35, pub glow: f32 = 0.0,
+}
+
+/// A card of `width` x `height` facing +z, turned by yaw (about the vertical), pitch and roll, in degrees.
+pub fn Card.turned(texture: Texture, at: Vec3, width: f32, height: f32, yaw: f32 = 0.0, pitch: f32 = 0.0, roll: f32 = 0.0) -> Card {
+    let turn = Rotation.euler(yaw, pitch, roll)
+    Card { texture, at, right: turn.apply(v3(width * 0.5, 0.0, 0.0)), down: turn.apply(v3(0.0, -height * 0.5, 0.0)) }
+}
+
+/// Buffers for drawing up to `capacity` cards, allocated once.
+pub struct Deck { priv capacity: u64, priv cards: u64, priv refs: u64, priv cameras: u64, priv tiles: u64, priv tile_bytes: u64 }
+
+pub fn Engine.deck(mut engine: Engine, capacity: u64 = 1024) -> Deck needs { Native } fails { Failure } {
+    let across = (engine.width + 31) / 32
+    let down = (engine.height + 31) / 32
+    let tile_bytes = across * down * 8 + across * down * std.num.min(capacity, 256u64) * 4
+    Deck { capacity, cards: engine.gpu.alloc(capacity * 128)?, refs: engine.gpu.alloc(capacity * 24)?,
+        cameras: engine.gpu.alloc(26 * 4)?, tiles: engine.gpu.alloc(tile_bytes)?, tile_bytes }
+}
+
+pub fn Engine.free_deck(mut engine: Engine, move deck: Deck) needs { Native } fails { Failure } {
+    engine.gpu.free(deck.cards, deck.capacity * 128)?
+    engine.gpu.free(deck.refs, deck.capacity * 24)?
+    engine.gpu.free(deck.cameras, 26 * 4)?
+    engine.gpu.free(deck.tiles, deck.tile_bytes)?
+}
+
+/// A thin lens: `aperture` in scene units (zero is a pinhole) and the distance in focus.
+@derive(Copy)
+pub struct Focus { pub aperture: f32 = 0.0, pub distance: f32 = 5.0 }
+
+priv struct CardBounds { x0: f32, y0: f32, x1: f32, y1: f32, travel: f32 }
+
+priv fn card_bounds(engine: Engine, open: Card, close: Card, first: Camera, last: Camera, focus: Focus) -> CardBounds {
+    let w = engine.width.to_f32()
+    let h = engine.height.to_f32()
+    let b = CardBounds { x0: w, y0: h, x1: 0.0, y1: 0.0, travel: 0.0 }
+    let spread: f32 = 0.0
+    for corner in 0u64..4u64 {
+        let su: f32 = if corner == 1 || corner == 2 { 1.0 } else { -1.0 }
+        let sv: f32 = if corner >= 2 { 1.0 } else { -1.0 }
+        let a = first.project(open.at.add(open.right.scale(su)).add(open.down.scale(sv)), engine.width, engine.height)
+        let c = last.project(close.at.add(close.right.scale(su)).add(close.down.scale(sv)), engine.width, engine.height)
+        if a.z < 0.1 || c.z < 0.1 { return CardBounds { x0: 0.0, y0: 0.0, x1: w, y1: h, travel: 24.0 } }
+        for p in [a, c] {
+            b.x0 = std.f32.min(b.x0, p.x)
+            b.y0 = std.f32.min(b.y0, p.y)
+            b.x1 = std.f32.max(b.x1, p.x)
+            b.y1 = std.f32.max(b.y1, p.y)
+            let blur = focus.aperture * first.focal * std.f32.abs(1.0 / focus.distance - 1.0 / p.z)
+            spread = std.f32.max(spread, blur)
+        }
+        let dx = c.x - a.x
+        let dy = c.y - a.y
+        b.travel = std.f32.max(b.travel, std.f32.sqrt(dx * dx + dy * dy))
+    }
+    let m = spread * 0.5 + 2.0
+    b.x0 -= m
+    b.y0 -= m
+    b.x1 += m
+    b.y1 += m
+    b
+}
+
+priv fn camera_floats(camera: Camera, mut out: Vec<f32>) {
+    for v in [camera.eye, camera.forward, camera.right, camera.up] {
+        out.push(v.x)
+        out.push(v.y)
+        out.push(v.z)
+    }
+    out.push(camera.focal)
+}
+
+/// Draws cards over the picture, each pixel sorting the cards it sees by depth. `close` is the same cards at the
+/// end of the shutter (or an empty list for no motion of their own), `last` the camera then.
+pub fn Engine.draw_cards(mut engine: Engine, mut deck: Deck, open: [Card], first: Camera, focus: Focus = Focus {},
+    close: [Card] = [], last: Option<view Camera> = .None) needs { Native } fails { Failure } {
+    let count = open.len()
+    if count == 0 { return }
+    if count > deck.capacity { fail Failure { what: "more cards than the deck holds" } }
+    if close.len() != 0 && close.len() != count { fail Failure { what: "the two ends of the shutter list different cards" } }
+    let end = if last is .Some(c) { Camera { eye: c.eye, forward: c.forward, right: c.right, up: c.up, focal: c.focal } }
+        else { Camera { eye: first.eye, forward: first.forward, right: first.right, up: first.up, focal: first.focal } }
+    let data: Vec<f32> = Vec.with_capacity<f32>(count * 32)
+    let refs = std.bytes.Bytes.with_capacity(count * 24)
+    let across = (engine.width + 31) / 32
+    let down = (engine.height + 31) / 32
+    let lists: Vec<Vec<u32>> = []
+    for _ in 0u64..(across * down) { lists.push([]) }
+    let travel: f32 = 0.0
+    for i in 0u64..count {
+        let a = open[i]
+        let b = if close.len() == 0 { a } else { close[i] }
+        for c in [a, b] {
+            for v in [c.at, c.right, c.down] {
+                data.push(v.x)
+                data.push(v.y)
+                data.push(v.z)
+            }
+        }
+        for v in [i.to_f32(), a.radius, a.opacity, a.light, a.back, a.glow] { data.push(v) }
+        for _ in 0u64..8u64 { data.push(0.0) }
+        refs.push_u64_le(a.texture.address)
+        refs.push_u32_le(a.texture.width.to_u32())
+        refs.push_u32_le(a.texture.height.to_u32())
+        refs.push_u32_le(a.texture.levels.to_u32())
+        refs.push_u32_le(0u32)
+        if a.opacity <= 0.0 { continue }
+        let bounds = card_bounds(engine, a, b, first, end, focus)
+        if bounds.x1 < 0.0 || bounds.y1 < 0.0 || bounds.x0 >= engine.width.to_f32() || bounds.y0 >= engine.height.to_f32() { continue }
+        travel = std.f32.max(travel, bounds.travel)
+        let tx0 = std.f32.max(bounds.x0, 0.0).to_u64() / 32
+        let ty0 = std.f32.max(bounds.y0, 0.0).to_u64() / 32
+        let tx1 = std.num.min(std.f32.max(bounds.x1, 0.0).to_u64() / 32, across - 1)
+        let ty1 = std.num.min(std.f32.max(bounds.y1, 0.0).to_u64() / 32, down - 1)
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 { lists[ty * across + tx].push(i.to_u32()) }
+        }
+    }
+    let tiles = across * down
+    let heads = std.bytes.Bytes.with_capacity(tiles * 8)
+    let tail = std.bytes.Bytes.with_capacity(65536)
+    let at = tiles * 2
+    for list in lists {
+        heads.push_u32_le(at.to_u32())
+        for id in list { tail.push_u32_le(id) }
+        at += list.len()
+        heads.push_u32_le(at.to_u32())
+    }
+    heads.push_bytes(tail.view_of())
+    if heads.len() > deck.tile_bytes { fail Failure { what: "too many cards over one another for the deck" } }
+    let cameras: Vec<f32> = []
+    camera_floats(first, mut cameras)
+    camera_floats(end, mut cameras)
+    engine.gpu.upload(deck.cards, data.view_of())?
+    engine.gpu.upload_bytes(deck.refs, refs.view_of())?
+    engine.gpu.upload_bytes(deck.tiles, heads.view_of())?
+    engine.gpu.upload(deck.cameras, cameras.view_of())?
+    let moving = travel > 0.75 || camera_moves(first, end)
+    let samples: u64 = if !moving { 1u64 } else { std.num.min(std.num.max(std.f32.ceil(travel / 1.5).to_u64(), 6u64), 32u64) }
+    let p = ImageParams { src: deck.cameras, dst: engine.color, a: deck.cards, b: deck.refs, c: deck.tiles,
+        w: engine.width.to_i32(), h: engine.height.to_i32(), i0: count.to_i32(), i1: samples.to_i32(), i2: 32i32, i3: across.to_i32() }
+    p.f[0] = focus.aperture
+    p.f[1] = focus.distance
+    let kernel = engine.gpu.kernel("sp_cards")?
+    engine.gpu.image(kernel, p, engine.width, engine.height)?
+}
+
+priv fn camera_moves(a: Camera, b: Camera) -> bool {
+    a.eye.sub(b.eye).length() > 0.0001 || a.forward.sub(b.forward).length() > 0.0001 || std.f32.abs(a.focal - b.focal) > 0.01
+}

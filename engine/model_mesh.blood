@@ -4,7 +4,7 @@ namespace coldblood
 
 /// Linear colours. Pictures are PNG or JPEG files; `surface` holds occlusion, roughness and metalness in red, green and
 /// blue. An empty name leaves the plain value, or the picture the file already had.
-pub struct Material {
+pub struct ModelMaterial {
     pub color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub rough: f32 = 0.6, pub metal: f32 = 0.0,
     pub glow: Vec3 = Vec3 {},
     /// Share of light that goes through. `solid` glass bends it and needs a closed mesh; a thin pane does not.
@@ -21,11 +21,11 @@ pub struct Material {
 }
 
 /// Replaces the named material of a model, keeping its pictures unless new ones are given.
-pub struct Dress { pub model: u64, pub name: str, pub material: Material }
+pub struct Dress { pub model: u64, pub name: str, pub material: ModelMaterial }
 
 pub struct Mesh {
     pub points: Vec<Vec3> = [], pub normals: Vec<Vec3> = [], pub uv: Vec<[f32; 2]> = [], pub triangles: Vec<u32> = [],
-    pub material: Material = Material {},
+    pub material: ModelMaterial = ModelMaterial {},
 }
 
 pub fn Mesh.vertex(mut mesh: Mesh, at: Vec3, normal: Vec3, u: f32, v: f32) -> u32 {

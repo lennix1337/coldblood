@@ -1,0 +1,165 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// A virtual camera for a talking person: which part of the take to show where on the frame.
+namespace coldblood
+
+/// A place for a picture on the frame. `face` is the height the face should have as a share of the
+/// place, `least` the smallest part of the take's own framing that may be shown to get there, and `at`
+/// where the centre of the face sits from the top. `fill` is the most of the width the face may take before
+/// the whole take is shown as a band instead, which ends no lower than `floor` (a share of the place).
+@derive(Copy)
+pub struct Spot { pub box: Box2, pub radius: f32 = 0.0, pub face: f32 = 0.27, pub least: f32 = 0.74, pub at: f32 = 0.4,
+    pub border: f32 = 0.0, pub shadow: f32 = 0.0, pub fill: f32 = 0.62, pub floor: f32 = 1.0 }
+
+pub fn Spot.mix(a: Spot, b: Spot, k: f32) -> Spot {
+    // A circle that grows into the frame stays round until it is large.
+    let size = 1.0 - (1.0 - std.f32.clamp(k, 0.0, 1.0)) * (1.0 - std.f32.clamp(k, 0.0, 1.0))
+    // The limits stay between their two ends when a spring overshoots: past them, the frame flashes a band.
+    let held = std.f32.clamp(k, 0.0, 1.0)
+    Spot {
+        box: a.box.mix(b.box, k), radius: std.f32.max(a.radius + (b.radius - a.radius) * size, 0.0),
+        face: a.face + (b.face - a.face) * k, least: a.least + (b.least - a.least) * k, at: a.at + (b.at - a.at) * k,
+        border: std.f32.max(a.border + (b.border - a.border) * k, 0.0), shadow: std.f32.max(a.shadow + (b.shadow - a.shadow) * k, 0.0),
+        fill: a.fill + (b.fill - a.fill) * held, floor: a.floor + (b.floor - a.floor) * held,
+    }
+}
+
+/// The part of a `width` x `height` frame that platform buttons and text never cover.
+pub fn safe_area(width: u64, height: u64) -> Box2 {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    if height > width { Box2 { x0: 0.06 * w, y0: 0.11 * h, x1: 0.86 * w, y1: 0.79 * h } }
+    else if height == width { Box2 { x0: 0.06 * w, y0: 0.07 * h, x1: 0.94 * w, y1: 0.88 * h } }
+    else { Box2 { x0: 0.05 * w, y0: 0.06 * h, x1: 0.95 * w, y1: 0.92 * h } }
+}
+
+/// Where the person goes in each seat, laid out for the shape of the frame. A tall frame is always filled,
+/// however close the face: the face only moves the crop sideways. `band` asks for the whole take as a band
+/// there instead, over a blurred copy.
+pub fn person_spot(seat: Seat, width: u64, height: u64, band: bool = false) -> Spot {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let wide = width > height
+    let full = Spot { box: Box2 { x0: 0.0, y0: 0.0, x1: w, y1: h }, at: if wide { 0.42 } else { 0.38 },
+        // A square has little room under a close face, so the take gives way sooner.
+        fill: if width == height { 0.43 } else if height > width && !band { 1000.0 } else { 0.62 },
+        floor: if height > width { 0.65 } else if height == width { 0.77 } else { 1.0 } }
+    match seat {
+        .Circle => {
+            let size = if wide { 0.34 * h } else { 0.36 * std.f32.min(w, h) }
+            let x0 = 0.05 * w
+            let y1 = safe_area(width, height).y1
+            Spot { box: Box2 { x0, y0: y1 - size, x1: x0 + size, y1 }, radius: size / 2.0, face: 0.52, least: 0.25, at: 0.5, border: std.f32.min(w, h) * 0.007, shadow: 0.45 }
+        },
+        .Split => {
+            if wide { Spot { box: Box2 { x0: 0.0, y0: 0.0, x1: 0.4 * w, y1: h }, face: 0.3, least: 0.4, at: 0.4, fill: 0.82 } }
+            else { Spot { box: Box2 { x0: 0.0, y0: 0.5 * h, x1: w, y1: h }, face: 0.36, least: 0.4, at: 0.38, fill: 0.8 } }
+        },
+        _ => full,
+    }
+}
+
+/// Where the screen goes while the person sits in `seat`.
+pub fn screen_spot(seat: Seat, width: u64, height: u64) -> Box2 {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    if seat == .Split {
+        if width > height { return Box2 { x0: 0.4 * w, y0: 0.0, x1: w, y1: h } }
+        return Box2 { x0: 0.0, y0: 0.0, x1: w, y1: 0.5 * h }
+    }
+    Box2 { x0: 0.0, y0: 0.0, x1: w, y1: h }
+}
+
+/// What to show of a picture, and where in the spot: the whole of it, or a band of it when the take is too
+/// tight for the spot's shape (the caller paints something behind).
+pub struct Framed { pub source: Box2, pub to: Box2 }
+
+/// How much wider than the spot's shape the picture must be shown so a close face does not fill it from
+/// side to side; 1 when the spot can simply be filled. Take it once per stretch, so the band holds still.
+pub fn frame_width(face: FaceBox, sw: f32, sh: f32, spot: Spot) -> f32 {
+    if face.h <= 0.0 { return 1.0 }
+    let aspect = spot.box.width() / std.f32.max(spot.box.height(), 1.0)
+    let most = std.f32.min(sh, sw / aspect)
+    let across = std.f32.clamp(face.h / std.f32.max(spot.face, 0.05), most * spot.least, most) * aspect
+    let wide = face.w / std.f32.max(across * spot.fill, 1.0)
+    if wide < 1.08 { 1.0 } else { std.f32.min(wide, std.f32.max(sw / std.f32.max(across, 1.0), 1.0)) }
+}
+
+/// The part of a `sw` x `sh` picture to show in `spot` so the face stays whole and well placed.
+/// `face` is in the picture's pixels (`h` zero when none is known), `zoom` pushes in and `wide` comes from
+/// `frame_width`.
+pub fn frame_face(face: FaceBox, sw: f32, sh: f32, spot: Spot, zoom: f32, wide: f32 = 1.0) -> Framed {
+    let aspect = spot.box.width() / std.f32.max(spot.box.height(), 1.0)
+    let shape = aspect * std.f32.max(wide, 1.0)
+    let most = std.f32.min(sh, sw / aspect)
+    let tall = most
+    if face.h > 0.0 { tall = std.f32.clamp(face.h / std.f32.max(spot.face, 0.05), most * spot.least, most) }
+    tall = tall / std.f32.max(zoom, 1.0)
+    // Never cut the face, however far the push goes.
+    tall = std.f32.min(std.f32.max(tall, std.f32.max(face.h * 1.45, face.w * 1.35 / shape)), std.f32.min(sh, sw / shape))
+    // A filled frame keeps a little of every push, so a face too close for more still hides a jump cut.
+    if spot.fill > 1.0 { tall = std.f32.min(tall, most / std.f32.clamp(zoom, 1.0, 1.08)) }
+    let across = tall * shape
+    let x0 = std.f32.clamp(face.x - across / 2.0, 0.0, std.f32.max(sw - across, 0.0))
+    let y0 = face.y - tall * spot.at
+    if face.h > 0.0 {
+        // Hair above, chin below.
+        y0 = std.f32.max(std.f32.min(y0, face.y - face.h * 0.95), face.y + face.h * 0.7 - tall)
+    }
+    y0 = std.f32.clamp(y0, 0.0, std.f32.max(sh - tall, 0.0))
+    let source = Box2 { x0, y0, x1: x0 + across, y1: y0 + tall }
+    let to = spot.box
+    if wide > 1.0 {
+        // The band sits where the face lands at its usual height.
+        let height = spot.box.width() / shape
+        let lands = (face.y - y0) * height / std.f32.max(tall, 1.0)
+        let lowest = std.f32.max(spot.box.y0 + spot.box.height() * spot.floor - height, spot.box.y0)
+        let top = std.f32.clamp(spot.box.y0 + spot.box.height() * spot.at - lands, spot.box.y0,
+            std.f32.min(lowest, std.f32.max(spot.box.y1 - height, spot.box.y0)))
+        to = Box2 { x0: spot.box.x0, y0: top, x1: spot.box.x1, y1: top + height }
+    }
+    Framed { source, to }
+}
+
+/// The face box on the frame, when `source` of the picture is drawn into `to`.
+pub fn face_on_frame(face: FaceBox, source: Box2, to: Box2) -> Box2 {
+    if face.h <= 0.0 { return Box2 {} }
+    let kx = to.width() / std.f32.max(source.width(), 1.0)
+    let ky = to.height() / std.f32.max(source.height(), 1.0)
+    // The detector's box is the face; the head reaches higher.
+    Box2 {
+        x0: std.f32.max(to.x0 + (face.x - face.w * 0.55 - source.x0) * kx, to.x0),
+        y0: std.f32.max(to.y0 + (face.y - face.h * 0.75 - source.y0) * ky, to.y0),
+        x1: std.f32.min(to.x0 + (face.x + face.w * 0.55 - source.x0) * kx, to.x1),
+        y1: std.f32.min(to.y0 + (face.y + face.h * 0.6 - source.y0) * ky, to.y1),
+    }
+}
+
+/// A spring from 0 to 1 that starts at `t` = 0, overshoots a little and settles in about `seconds`.
+pub fn spring_step(t: f64, seconds: f64 = 0.5) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    let z = 0.72
+    let w = 5.0 / (seconds * z)
+    let wd = w * std.f64.sqrt(1.0 - z * z)
+    (1.0 - std.f64.exp(-z * w * t) * (std.f64.cos(wd * t) + z * w / wd * std.f64.sin(wd * t))).to_f32()
+}
+
+/// Where in its source a clip is after `local` seconds, when its speed eases from `first` to `last`
+/// over `length` seconds.
+pub fn ramp_time(local: f64, length: f64, first: f64, last: f64) -> f64 {
+    let k = std.f64.min(std.f64.max(local / std.f64.max(length, 0.001), 0.0), 1.0)
+    // The integral of a smoothstep between the two speeds.
+    let eased = k * k * k - k * k * k * k / 2.0
+    length * (first * k + (last - first) * eased) + std.f64.max(local - length, 0.0) * last
+}
+
+/// A hand-held phone: a slow drift (shares of the picture), and the exposure breathing around 1.
+pub struct Handheld { pub x: f32, pub y: f32, pub gain: f32 }
+
+pub fn handheld(t: f64, seed: f64 = 0.0) -> Handheld {
+    let s = t + seed * 11.3
+    Handheld {
+        x: (0.0045 * std.f64.sin(s * 2.1) + 0.0025 * std.f64.sin(s * 5.3 + 1.7) + 0.001 * std.f64.sin(s * 11.0 + 0.4)).to_f32(),
+        y: (0.004 * std.f64.sin(s * 1.7 + 2.0) + 0.0025 * std.f64.sin(s * 4.1) + 0.001 * std.f64.sin(s * 9.4)).to_f32(),
+        gain: (1.0 + 0.022 * std.f64.sin(s * 0.9) + 0.01 * std.f64.sin(s * 2.6 + 1.0)).to_f32(),
+    }
+}

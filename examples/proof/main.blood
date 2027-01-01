@@ -1,7 +1,7 @@
 // Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 namespace proof
 
-fn ball(at: coldblood.Vec3, r: f32, move material: coldblood.Material) -> coldblood.Mesh {
+fn ball(at: coldblood.Vec3, r: f32, move material: coldblood.ModelMaterial) -> coldblood.Mesh {
     let profile: Vec<[f32; 2]> = []
     for i in 0u64..65u64 {
         let a = 3.14159265 * i.to_f32() / 64.0
@@ -13,8 +13,8 @@ fn ball(at: coldblood.Vec3, r: f32, move material: coldblood.Material) -> coldbl
     mesh
 }
 
-fn white(rough: f32, metal: f32, glass: f32, coat: f32, solid: bool) -> coldblood.Material {
-    coldblood.Material { rough, metal, glass, coat, solid }
+fn white(rough: f32, metal: f32, glass: f32, coat: f32, solid: bool) -> coldblood.ModelMaterial {
+    coldblood.ModelMaterial { rough, metal, glass, coat, solid }
 }
 
 fn furnace(mut engine: coldblood.Engine, assets: str, out: str) needs { coldblood.Native, std.sys.Fs, std.sys.Process } fails { coldblood.Failure, std.sys.IoError } {

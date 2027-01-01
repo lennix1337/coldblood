@@ -1,0 +1,221 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Motion: easings, springs, keyframe tracks, stagger, beats and a 2D camera. Everything is a function of the
+/// film time, so any frame can be drawn on its own.
+namespace coldblood
+
+@derive(Copy)
+pub enum Ease {
+    Linear,
+    InQuad, OutQuad, InOutQuad,
+    InCubic, OutCubic, InOutCubic,
+    InQuart, OutQuart, InOutQuart,
+    InQuint, OutQuint, InOutQuint,
+    InSine, OutSine, InOutSine,
+    InExpo, OutExpo, InOutExpo,
+    InCirc, OutCirc, InOutCirc,
+    InBack, OutBack, InOutBack,
+    InElastic, OutElastic, InOutElastic,
+    InBounce, OutBounce, InOutBounce,
+}
+
+const HALF_TURN: f32 = 3.14159265
+
+priv fn powk(x: f32, k: u32) -> f32 {
+    let out: f32 = 1.0
+    for _ in 0u32..k { out *= x }
+    out
+}
+
+priv fn bounce_curve(t: f32) -> f32 {
+    let n: f32 = 7.5625
+    if t < 1.0 / 2.75 {
+        n * t * t
+    } else if t < 2.0 / 2.75 {
+        let u = t - 1.5 / 2.75
+        n * u * u + 0.75
+    } else if t < 2.5 / 2.75 {
+        let u = t - 2.25 / 2.75
+        n * u * u + 0.9375
+    } else {
+        let u = t - 2.625 / 2.75
+        n * u * u + 0.984375
+    }
+}
+
+/// The in curve of each family; out and in-out are made from it.
+priv fn ease_in(family: u32, t: f32) -> f32 {
+    match family {
+        0u32 => powk(t, 2u32),
+        1u32 => powk(t, 3u32),
+        2u32 => powk(t, 4u32),
+        3u32 => powk(t, 5u32),
+        4u32 => 1.0 - std.f32.cos(t * HALF_TURN * 0.5),
+        5u32 => if t <= 0.0 { 0.0 } else { std.f32.pow(2.0, 10.0 * t - 10.0) },
+        6u32 => 1.0 - std.f32.sqrt(std.f32.max(1.0 - t * t, 0.0)),
+        7u32 => t * t * (2.70158 * t - 1.70158),
+        8u32 => if t <= 0.0 { 0.0 } else if t >= 1.0 { 1.0 } else {
+            0.0 - std.f32.pow(2.0, 10.0 * t - 10.0) * std.f32.sin((t * 10.0 - 10.75) * 2.0943951)
+        },
+        _ => 1.0 - bounce_curve(1.0 - t),
+    }
+}
+
+/// The eased value of `u`, which is held inside 0..1.
+pub fn Ease.at(ease: Ease, u: f32) -> f32 {
+    let t = std.f32.clamp(u, 0.0, 1.0)
+    let (family, side) = match ease {
+        .Linear => return t,
+        .InQuad => (0u32, 0u32), .OutQuad => (0u32, 1u32), .InOutQuad => (0u32, 2u32),
+        .InCubic => (1u32, 0u32), .OutCubic => (1u32, 1u32), .InOutCubic => (1u32, 2u32),
+        .InQuart => (2u32, 0u32), .OutQuart => (2u32, 1u32), .InOutQuart => (2u32, 2u32),
+        .InQuint => (3u32, 0u32), .OutQuint => (3u32, 1u32), .InOutQuint => (3u32, 2u32),
+        .InSine => (4u32, 0u32), .OutSine => (4u32, 1u32), .InOutSine => (4u32, 2u32),
+        .InExpo => (5u32, 0u32), .OutExpo => (5u32, 1u32), .InOutExpo => (5u32, 2u32),
+        .InCirc => (6u32, 0u32), .OutCirc => (6u32, 1u32), .InOutCirc => (6u32, 2u32),
+        .InBack => (7u32, 0u32), .OutBack => (7u32, 1u32), .InOutBack => (7u32, 2u32),
+        .InElastic => (8u32, 0u32), .OutElastic => (8u32, 1u32), .InOutElastic => (8u32, 2u32),
+        .InBounce => (9u32, 0u32), .OutBounce => (9u32, 1u32), .InOutBounce => (9u32, 2u32),
+    }
+    if side == 0u32 {
+        ease_in(family, t)
+    } else if side == 1u32 {
+        1.0 - ease_in(family, 1.0 - t)
+    } else if t < 0.5 {
+        ease_in(family, 2.0 * t) * 0.5
+    } else {
+        1.0 - ease_in(family, 2.0 - 2.0 * t) * 0.5
+    }
+}
+
+/// 0..1 progress of a move that starts at `start` and lasts `length`, eased.
+pub fn anim(t: f32, start: f32, length: f32, ease: Ease = .OutCubic) -> f32 {
+    ease.at((t - start) / std.f32.max(length, 0.000001))
+}
+
+pub fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+
+/// Start time of item `i` of a staggered group.
+pub fn stagger(start: f32, i: u64, gap: f32) -> f32 { start + gap * i.to_f32() }
+
+/// A damped spring from 0 to 1, released at rest.
+@derive(Copy)
+pub struct Spring { pub stiffness: f32 = 180.0, pub damping: f32 = 18.0, pub mass: f32 = 1.0 }
+
+/// Firm, with no overshoot to speak of: cards and screens.
+pub fn Spring.smooth() -> Spring { Spring { stiffness: 210.0, damping: 27.0 } }
+/// A visible bounce: buttons, badges, stickers.
+pub fn Spring.bouncy() -> Spring { Spring { stiffness: 260.0, damping: 17.0 } }
+/// Slow and heavy: cameras.
+pub fn Spring.gentle() -> Spring { Spring { stiffness: 90.0, damping: 20.0 } }
+
+/// Position `t` seconds after release (0 before).
+pub fn Spring.at(spring: Spring, t: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    let m = std.f32.max(spring.mass, 0.001)
+    let w = std.f32.sqrt(spring.stiffness / m)
+    let z = spring.damping / (2.0 * std.f32.sqrt(spring.stiffness * m))
+    if z < 0.999 {
+        let wd = w * std.f32.sqrt(1.0 - z * z)
+        1.0 - std.f32.exp(0.0 - z * w * t) * (std.f32.cos(wd * t) + z * w / wd * std.f32.sin(wd * t))
+    } else if z <= 1.001 {
+        1.0 - std.f32.exp(0.0 - w * t) * (1.0 + w * t)
+    } else {
+        let root = std.f32.sqrt(z * z - 1.0)
+        let r1 = 0.0 - w * (z - root)
+        let r2 = 0.0 - w * (z + root)
+        1.0 - (r2 * std.f32.exp(r1 * t) - r1 * std.f32.exp(r2 * t)) / (r2 - r1)
+    }
+}
+
+/// Spring progress of a move released at `start`.
+pub fn sprung(t: f32, start: f32, spring: Spring = Spring {}) -> f32 { spring.at(t - start) }
+
+/// A value that travels between keyframes; each key eases from the one before.
+pub struct Track { times: Vec<f32>, values: Vec<f32>, eases: Vec<Ease> }
+
+pub fn Track.new(first: f32) -> Track { Track { times: [0.0], values: [first], eases: [.Linear] } }
+
+/// Adds a key. Keys go in time order: an earlier time counts as the time of the last key.
+pub fn Track.key(mut track: Track, time: f32, value: f32, ease: Ease = .InOutCubic) {
+    track.times.push(std.f32.max(time, track.times[track.times.len() - 1]))
+    track.values.push(value)
+    track.eases.push(ease)
+}
+
+/// Holds the value until `start`, then moves it to `value` over `length` seconds. A move asked for before
+/// the last one ends waits for it, so the value never jumps.
+pub fn Track.move_to(mut track: Track, start: f32, length: f32, value: f32, ease: Ease = .InOutCubic) {
+    let from = std.f32.max(start, track.times[track.times.len() - 1])
+    track.key(from, track.values[track.values.len() - 1], .Linear)
+    track.key(from + length, value, ease)
+}
+
+pub fn Track.at(track: Track, t: f32) -> f32 {
+    let n = track.times.len()
+    if t <= track.times[0] { return track.values[0] }
+    for i in 1u64..n {
+        if t < track.times[i] {
+            let u = (t - track.times[i - 1]) / std.f32.max(track.times[i] - track.times[i - 1], 0.000001)
+            return mix(track.values[i - 1], track.values[i], track.eases[i].at(u))
+        }
+    }
+    track.values[n - 1]
+}
+
+/// Musical time, to place events on the beat.
+@derive(Copy)
+pub struct Beat { pub bpm: f32 = 120.0, pub offset: f32 = 0.0 }
+
+pub fn Beat.time(beat: Beat, n: f32) -> f32 { beat.offset + n * 60.0 / beat.bpm }
+pub fn Beat.index(beat: Beat, t: f32) -> u64 { std.f32.max((t - beat.offset) * beat.bpm / 60.0, 0.0).to_u64() }
+/// 1 on each beat, falling to 0 before the next: scale a value by this to pulse it.
+pub fn Beat.pulse(beat: Beat, t: f32, sharpness: f32 = 6.0) -> f32 {
+    let x = (t - beat.offset) * beat.bpm / 60.0
+    if x < 0.0 { 0.0 } else { std.f32.exp(0.0 - sharpness * (x - std.f32.floor(x))) }
+}
+
+// --- 2D camera ---
+
+/// What the camera looks at: the centre of the view in scene pixels and the magnification.
+@derive(Copy)
+pub struct View { pub x: f32 = 0.0, pub y: f32 = 0.0, pub zoom: f32 = 1.0, pub tilt: f32 = 0.0 }
+
+/// The whole of a scene the size of the frame.
+pub fn View.full(width: f32, height: f32) -> View { View { x: width * 0.5, y: height * 0.5 } }
+
+/// The view that frames `area` with `margin` (a fraction of the frame) around it.
+pub fn View.on(area: Rect, width: f32, height: f32, margin: f32 = 0.08) -> View {
+    let zoom = std.f32.min(width * (1.0 - 2.0 * margin) / std.f32.max(area.w, 1.0), height * (1.0 - 2.0 * margin) / std.f32.max(area.h, 1.0))
+    View { x: area.cx(), y: area.cy(), zoom }
+}
+
+/// Between two views; the zoom changes by equal ratios, so a push-in keeps a steady speed.
+pub fn View.mix(a: View, b: View, k: f32) -> View {
+    View {
+        x: mix(a.x, b.x, k), y: mix(a.y, b.y, k), zoom: a.zoom * std.f32.pow(b.zoom / a.zoom, k), tilt: mix(a.tilt, b.tilt, k),
+    }
+}
+
+/// The view pushed back inside a scene, so that no part outside it is ever shown.
+pub fn View.within(view: View, scene: Rect, width: f32, height: f32) -> View {
+    // A tilted frame covers a wider box of the scene than a level one.
+    let r = view.tilt * 0.017453292
+    let c = std.f32.abs(std.f32.cos(r))
+    let s = std.f32.abs(std.f32.sin(r))
+    let across = width * c + height * s
+    let down = width * s + height * c
+    let zoom = std.f32.max(view.zoom, std.f32.max(across / scene.w, down / scene.h))
+    let half_w = across * 0.5 / zoom
+    let half_h = down * 0.5 / zoom
+    View {
+        x: std.f32.clamp(view.x, scene.x + half_w, std.f32.max(scene.x + scene.w - half_w, scene.x + half_w)),
+        y: std.f32.clamp(view.y, scene.y + half_h, std.f32.max(scene.y + scene.h - half_h, scene.y + half_h)),
+        zoom, tilt: view.tilt,
+    }
+}
+
+/// The map from scene pixels to frame pixels. Shapes are cut after it, so they stay sharp at any zoom.
+pub fn View.matrix(view: View, width: f32, height: f32) -> Affine {
+    Affine.translate(width * 0.5, height * 0.5).then(Affine.rotate(view.tilt)).then(Affine.scale(view.zoom, view.zoom))
+        .then(Affine.translate(0.0 - view.x, 0.0 - view.y))
+}

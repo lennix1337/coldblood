@@ -41,6 +41,7 @@ extern service Cuda {
     @indirect fn to_host_f32(fp: u64, @ptr to: [f32], from: u64, bytes: u64) -> i32
     @indirect fn free(fp: u64, address: u64) -> i32
     @indirect fn device_copy(fp: u64, to: u64, from: u64, bytes: u64) -> i32
+    @indirect fn to_device_vector(fp: u64, to: u64, from: VectorParams, bytes: u64) -> i32
     @indirect fn to_device_composite(fp: u64, to: u64, from: CompParams, bytes: u64) -> i32
     @indirect fn to_device_image(fp: u64, to: u64, from: ImageParams, bytes: u64) -> i32
     @indirect fn module_load(fp: u64, mut module: u64, @ptr image: [u8]) -> i32
@@ -59,7 +60,7 @@ extern service Rtc {
     @indirect fn ptx_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
 }
 
-pub bundle Native = { Windows, Cuda, Rtc, Com, Ort, Optix }
+pub bundle Native = { Windows, Cuda, Rtc, Com, Ort, Draw, Optix }
 
 /// Anything that stops a render: what was being done and, for a device call, its status code.
 pub struct Failure { pub what: str, pub code: i64 = 0 }

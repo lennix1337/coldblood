@@ -92,7 +92,7 @@ fn TextureAtlas.glow(atlas: TextureAtlas, spec: [f32; 64]) -> f32 {
 }
 
 /// Writes a scene's own material over `spec`, keeping the pictures it does not replace.
-fn TextureAtlas.dress(mut atlas: TextureAtlas, mut spec: [f32; 64], m: Material) needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
+fn TextureAtlas.dress(mut atlas: TextureAtlas, mut spec: [f32; 64], m: ModelMaterial) needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
     let plain = [m.color.x, m.color.y, m.color.z, 1.0, m.glow.x, m.glow.y, m.glow.z, m.metal, m.rough, -1.0, m.relief]
     for i in 0u64..11u64 { spec[i] = plain[i] }
     let rest = [m.glass, m.ior, if m.solid { 1.0f32 } else { 0.0f32 }, m.depth, m.tint.x, m.tint.y, m.tint.z, m.dispersion, m.coat, m.coat_rough,
@@ -184,7 +184,7 @@ priv struct Surface {
 @derive(Copy)
 priv struct Part { node: u64, tree: u64 }
 /// `surfaces` are the skinned and morphed ones, posed again for every frame; the rest lives in `parts`.
-priv struct MeshAsset { doc: gltf.Document, buffers: Vec<Vec<u8>>, parts: Vec<Part>, surfaces: Vec<Surface>, vertices: u64, triangles: u64 }
+priv struct MeshAsset { tracks: Vec<stride.Track> = [], doc: gltf.Document, buffers: Vec<Vec<u8>>, parts: Vec<Part>, surfaces: Vec<Surface>, vertices: u64, triangles: u64 }
 
 priv fn triples(attributes: [gltf.Attribute], name: str, doc: gltf.Document, buffers: [Vec<u8>]) -> Vec<[f32; 3]> fails { gltf.Error } {
     for a in attributes {

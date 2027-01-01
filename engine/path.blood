@@ -1,0 +1,565 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// 2D geometry: affine maps, paths of lines and Beziers, arc length, dashes, strokes and shape morphing.
+/// Coordinates are pixels of the current transform, x right, y down; angles are degrees, clockwise.
+namespace coldblood
+
+@derive(Copy)
+pub struct Point { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+pub fn point(x: f32, y: f32) -> Point { Point { x, y } }
+pub fn Point.add(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+pub fn Point.sub(a: Point, b: Point) -> Point { Point { x: a.x - b.x, y: a.y - b.y } }
+pub fn Point.scale(a: Point, k: f32) -> Point { Point { x: a.x * k, y: a.y * k } }
+pub fn Point.length(a: Point) -> f32 { std.f32.sqrt(a.x * a.x + a.y * a.y) }
+pub fn Point.mix(a: Point, b: Point, t: f32) -> Point { Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+@derive(Copy)
+pub struct Rect { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+pub fn Rect.cx(r: Rect) -> f32 { r.x + r.w * 0.5 }
+pub fn Rect.cy(r: Rect) -> f32 { r.y + r.h * 0.5 }
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+pub fn Rect.center(r: Rect) -> Point { Point { x: r.cx(), y: r.cy() } }
+pub fn Rect.inset(r: Rect, d: f32) -> Rect { Rect { x: r.x + d, y: r.y + d, w: r.w - 2.0 * d, h: r.h - 2.0 * d } }
+pub fn Rect.moved(r: Rect, dx: f32, dy: f32) -> Rect { Rect { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h } }
+/// The rectangle scaled about its centre.
+pub fn Rect.scaled(r: Rect, k: f32) -> Rect {
+    Rect { x: r.cx() - r.w * k * 0.5, y: r.cy() - r.h * k * 0.5, w: r.w * k, h: r.h * k }
+}
+pub fn Rect.mix(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, w: a.w + (b.w - a.w) * t, h: a.h + (b.h - a.h) * t }
+}
+
+/// x' = a x + c y + e, y' = b x + d y + f.
+@derive(Copy)
+pub struct Affine { pub a: f32 = 1.0, pub b: f32 = 0.0, pub c: f32 = 0.0, pub d: f32 = 1.0, pub e: f32 = 0.0, pub f: f32 = 0.0 }
+
+pub fn Affine.apply(m: Affine, p: Point) -> Point { Point { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f } }
+
+/// `inner` first, then `m`.
+pub fn Affine.then(m: Affine, inner: Affine) -> Affine {
+    Affine {
+        a: m.a * inner.a + m.c * inner.b, b: m.b * inner.a + m.d * inner.b,
+        c: m.a * inner.c + m.c * inner.d, d: m.b * inner.c + m.d * inner.d,
+        e: m.a * inner.e + m.c * inner.f + m.e, f: m.b * inner.e + m.d * inner.f + m.f,
+    }
+}
+
+pub fn Affine.translate(x: f32, y: f32) -> Affine { Affine { e: x, f: y } }
+pub fn Affine.scale(x: f32, y: f32) -> Affine { Affine { a: x, d: y } }
+pub fn Affine.rotate(degrees: f32) -> Affine {
+    let r = degrees * 0.017453292
+    let c = std.f32.cos(r)
+    let s = std.f32.sin(r)
+    Affine { a: c, b: s, c: 0.0 - s, d: c }
+}
+
+pub fn Affine.inverse(m: Affine) -> Affine {
+    let det = m.a * m.d - m.b * m.c
+    let k = if std.f32.abs(det) < 0.000000001 { 0.0 } else { 1.0 / det }
+    let a = m.d * k
+    let b = 0.0 - m.b * k
+    let c = 0.0 - m.c * k
+    let d = m.a * k
+    Affine { a, b, c, d, e: 0.0 - (a * m.e + c * m.f), f: 0.0 - (b * m.e + d * m.f) }
+}
+
+/// The largest factor by which the map stretches a length.
+pub fn Affine.stretch(m: Affine) -> f32 {
+    std.f32.max(std.f32.sqrt(m.a * m.a + m.b * m.b), std.f32.sqrt(m.c * m.c + m.d * m.d))
+}
+
+@derive(Copy)
+pub enum Verb {
+    Move { p: Point },
+    Line { p: Point },
+    Quad { c: Point, p: Point },
+    Cubic { c1: Point, c2: Point, p: Point },
+    Close,
+}
+
+/// An outline: any number of open or closed contours. Holes are contours of the opposite direction,
+/// or any contour inside another when filled with `even_odd`.
+pub struct Path { pub verbs: Vec<Verb> }
+
+pub fn Path.new() -> Path { Path { verbs: [] } }
+pub fn Path.clear(mut path: Path) { path.verbs.clear() }
+pub fn Path.move_to(mut path: Path, x: f32, y: f32) { path.verbs.push(.Move { p: point(x, y) }) }
+pub fn Path.line_to(mut path: Path, x: f32, y: f32) { path.verbs.push(.Line { p: point(x, y) }) }
+pub fn Path.quad_to(mut path: Path, cx: f32, cy: f32, x: f32, y: f32) {
+    path.verbs.push(.Quad { c: point(cx, cy), p: point(x, y) })
+}
+pub fn Path.cubic_to(mut path: Path, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+    path.verbs.push(.Cubic { c1: point(ax, ay), c2: point(bx, by), p: point(x, y) })
+}
+pub fn Path.close(mut path: Path) { path.verbs.push(.Close) }
+
+/// Distance of the control points of a quarter circle made of one cubic, as a part of the radius.
+const ARC_HANDLE: f32 = 0.5522848
+
+/// A rectangle with its own radius at each corner: top left, top right, bottom right, bottom left.
+pub fn Path.corners(mut path: Path, r: Rect, radius: [f32; 4]) {
+    let most = std.f32.max(std.f32.min(r.w, r.h) * 0.5, 0.0)
+    let tl = std.f32.clamp(radius[0], 0.0, most)
+    let tr = std.f32.clamp(radius[1], 0.0, most)
+    let br = std.f32.clamp(radius[2], 0.0, most)
+    let bl = std.f32.clamp(radius[3], 0.0, most)
+    let x1 = r.x + r.w
+    let y1 = r.y + r.h
+    let k = 1.0 - ARC_HANDLE
+    path.move_to(r.x + tl, r.y)
+    path.line_to(x1 - tr, r.y)
+    if tr > 0.0 { path.cubic_to(x1 - tr * k, r.y, x1, r.y + tr * k, x1, r.y + tr) }
+    path.line_to(x1, y1 - br)
+    if br > 0.0 { path.cubic_to(x1, y1 - br * k, x1 - br * k, y1, x1 - br, y1) }
+    path.line_to(r.x + bl, y1)
+    if bl > 0.0 { path.cubic_to(r.x + bl * k, y1, r.x, y1 - bl * k, r.x, y1 - bl) }
+    path.line_to(r.x, r.y + tl)
+    if tl > 0.0 { path.cubic_to(r.x, r.y + tl * k, r.x + tl * k, r.y, r.x + tl, r.y) }
+    path.close()
+}
+
+pub fn Path.rounded(mut path: Path, r: Rect, radius: f32) { path.corners(r, [radius, radius, radius, radius]) }
+pub fn Path.rectangle(mut path: Path, r: Rect) {
+    path.move_to(r.x, r.y)
+    path.line_to(r.x + r.w, r.y)
+    path.line_to(r.x + r.w, r.y + r.h)
+    path.line_to(r.x, r.y + r.h)
+    path.close()
+}
+
+pub fn Path.ellipse(mut path: Path, cx: f32, cy: f32, rx: f32, ry: f32) {
+    let kx = rx * ARC_HANDLE
+    let ky = ry * ARC_HANDLE
+    path.move_to(cx + rx, cy)
+    path.cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry)
+    path.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy)
+    path.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry)
+    path.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy)
+    path.close()
+}
+pub fn Path.circle(mut path: Path, cx: f32, cy: f32, r: f32) { path.ellipse(cx, cy, r, r) }
+
+/// An arc from angle `from` to `to` (degrees, 0 = right, clockwise). Starts a contour unless `join`.
+pub fn Path.arc(mut path: Path, cx: f32, cy: f32, r: f32, from: f32, to: f32, join: bool = false) {
+    let sweep = to - from
+    let parts = std.num.max(std.f32.ceil(std.f32.abs(sweep) / 90.0).to_u64(), 1u64)
+    let each = sweep / parts.to_f32() * 0.017453292
+    let handle = 4.0 / 3.0 * std.f32.tan(each / 4.0)
+    let a = from * 0.017453292
+    let x = cx + r * std.f32.cos(a)
+    let y = cy + r * std.f32.sin(a)
+    if join { path.line_to(x, y) } else { path.move_to(x, y) }
+    for i in 0u64..parts {
+        let a0 = a + each * i.to_f32()
+        let a1 = a0 + each
+        let (s0, c0) = (std.f32.sin(a0), std.f32.cos(a0))
+        let (s1, c1) = (std.f32.sin(a1), std.f32.cos(a1))
+        path.cubic_to(cx + r * (c0 - handle * s0), cy + r * (s0 + handle * c0), cx + r * (c1 + handle * s1),
+            cy + r * (s1 - handle * c1), cx + r * c1, cy + r * s1)
+    }
+}
+
+/// A slice of a ring, for donut charts and pies (`inner` 0).
+pub fn Path.sector(mut path: Path, cx: f32, cy: f32, inner: f32, outer: f32, from: f32, to: f32) {
+    path.arc(cx, cy, outer, from, to)
+    if inner > 0.0 { path.arc(cx, cy, inner, to, from, true) } else { path.line_to(cx, cy) }
+    path.close()
+}
+
+pub fn Path.polygon(mut path: Path, points: [Point], closed: bool = true) {
+    if points.len() == 0 { return }
+    path.move_to(points[0].x, points[0].y)
+    for i in 1u64..points.len() { path.line_to(points[i].x, points[i].y) }
+    if closed { path.close() }
+}
+
+/// A smooth curve through the points (Catmull-Rom).
+pub fn Path.spline(mut path: Path, points: [Point]) {
+    let n = points.len()
+    if n == 0 { return }
+    path.move_to(points[0].x, points[0].y)
+    for i in 0u64..(n - 1) {
+        let p0 = points[if i == 0 { 0u64 } else { i - 1 }]
+        let p1 = points[i]
+        let p2 = points[i + 1]
+        let p3 = points[if i + 2 < n { i + 2 } else { n - 1 }]
+        path.cubic_to(p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0, p2.x - (p3.x - p1.x) / 6.0,
+            p2.y - (p3.y - p1.y) / 6.0, p2.x, p2.y)
+    }
+}
+
+/// Appends another path moved by `m`.
+pub fn Path.append(mut path: Path, other: Path, m: Affine = Affine {}) {
+    for verb in other.verbs {
+        path.verbs.push(match verb {
+            .Move { p } => .Move { p: m.apply(p) },
+            .Line { p } => .Line { p: m.apply(p) },
+            .Quad { c, p } => .Quad { c: m.apply(c), p: m.apply(p) },
+            .Cubic { c1, c2, p } => .Cubic { c1: m.apply(c1), c2: m.apply(c2), p: m.apply(p) },
+            .Close => .Close,
+        })
+    }
+}
+
+/// SVG path data (`M`, `L`, `C`, `Q`, `A` ... as in a `d` attribute).
+pub fn Path.svg(data: str) -> Path {
+    let bytes: [u8] = data
+    let parsed = svg.path_buf_new(64u64)
+    svg.parse_path_d(bytes, svg.Span { start: 0, end: bytes.len() }, mut parsed)
+    from_svg(parsed)
+}
+
+priv fn from_svg(source: svg.PathBuf) -> Path {
+    let path = Path.new()
+    for cmd in source.cmds {
+        match cmd {
+            .Move { x, y } => path.move_to(x.to_f32(), y.to_f32()),
+            .Line { x, y } => path.line_to(x.to_f32(), y.to_f32()),
+            .Quad { cx, cy, x, y } => path.quad_to(cx.to_f32(), cy.to_f32(), x.to_f32(), y.to_f32()),
+            .Cubic { c1x, c1y, c2x, c2y, x, y } =>
+                path.cubic_to(c1x.to_f32(), c1y.to_f32(), c2x.to_f32(), c2y.to_f32(), x.to_f32(), y.to_f32()),
+            .Close => path.close(),
+        }
+    }
+    path
+}
+
+/// One contour of a flattened path: points `[start, end)`.
+@derive(Copy)
+pub struct Contour { pub start: u64, pub end: u64, pub closed: bool }
+
+/// A path as polylines.
+pub struct Polys { pub points: Vec<Point>, pub contours: Vec<Contour> }
+
+pub fn Polys.new() -> Polys { Polys { points: [], contours: [] } }
+pub fn Polys.clear(mut polys: Polys) { polys.points.clear(); polys.contours.clear() }
+
+priv fn Polys.end_contour(mut polys: Polys, start: u64, closed: bool) {
+    if polys.points.len() > start + 1 {
+        polys.contours.push(Contour { start, end: polys.points.len(), closed })
+    } else {
+        polys.points.truncate(start)
+    }
+}
+
+/// Number of line pieces for a curve whose control polygon bends by `bend` pixels.
+priv fn curve_steps(bend: f32, tolerance: f32) -> u64 {
+    std.num.min(std.num.max(std.f32.ceil(std.f32.sqrt(bend / (4.0 * tolerance))).to_u64(), 1u64), 96u64)
+}
+
+/// Replaces `out` with the path mapped by `m`, every curve cut to within `tolerance` of the result.
+pub fn Path.flatten(path: Path, m: Affine, mut out: Polys, tolerance: f32 = 0.08) {
+    out.clear()
+    let start = 0u64
+    let last = point(0.0, 0.0)
+    let first = point(0.0, 0.0)
+    for verb in path.verbs {
+        match verb {
+            .Move { p } => {
+                out.end_contour(start, false)
+                start = out.points.len()
+                last = m.apply(p)
+                first = last
+                out.points.push(last)
+            }
+            .Line { p } => {
+                if out.points.len() == start { out.points.push(last) }
+                last = m.apply(p)
+                out.points.push(last)
+            }
+            .Quad { c, p } => {
+                if out.points.len() == start { out.points.push(last) }
+                let a = last
+                let b = m.apply(c)
+                let e = m.apply(p)
+                let n = curve_steps(point(a.x - 2.0 * b.x + e.x, a.y - 2.0 * b.y + e.y).length(), tolerance)
+                for i in 1u64..=n {
+                    let t = i.to_f32() / n.to_f32()
+                    let u = 1.0 - t
+                    out.points.push(point(u * u * a.x + 2.0 * u * t * b.x + t * t * e.x, u * u * a.y + 2.0 * u * t * b.y + t * t * e.y))
+                }
+                last = e
+            }
+            .Cubic { c1, c2, p } => {
+                if out.points.len() == start { out.points.push(last) }
+                let a = last
+                let b = m.apply(c1)
+                let c = m.apply(c2)
+                let e = m.apply(p)
+                let bend = std.f32.max(point(a.x - 2.0 * b.x + c.x, a.y - 2.0 * b.y + c.y).length(),
+                    point(b.x - 2.0 * c.x + e.x, b.y - 2.0 * c.y + e.y).length())
+                let n = curve_steps(bend * 3.0, tolerance)
+                for i in 1u64..=n {
+                    let t = i.to_f32() / n.to_f32()
+                    let u = 1.0 - t
+                    out.points.push(point(u * u * u * a.x + 3.0 * u * u * t * b.x + 3.0 * u * t * t * c.x + t * t * t * e.x,
+                        u * u * u * a.y + 3.0 * u * u * t * b.y + 3.0 * u * t * t * c.y + t * t * t * e.y))
+                }
+                last = e
+            }
+            .Close => {
+                out.end_contour(start, true)
+                start = out.points.len()
+                last = first
+            }
+        }
+    }
+    out.end_contour(start, false)
+}
+
+fn Polys.contour_length(polys: Polys, c: Contour) -> f32 {
+    let sum: f32 = 0.0
+    for i in (c.start + 1)..c.end { sum += polys.points[i].sub(polys.points[i - 1]).length() }
+    if c.closed { sum += polys.points[c.start].sub(polys.points[c.end - 1]).length() }
+    sum
+}
+
+pub fn Polys.length(polys: Polys) -> f32 {
+    let sum: f32 = 0.0
+    for c in polys.contours { sum += polys.contour_length(c) }
+    sum
+}
+
+/// The point at distance `d` along the outline.
+pub fn Polys.at(polys: Polys, d: f32) -> Point {
+    if polys.points.len() == 0 { return point(0.0, 0.0) }
+    let left = std.f32.max(d, 0.0)
+    for c in polys.contours {
+        let n = c.end - c.start
+        let steps = if c.closed { n } else { n - 1 }
+        for k in 0u64..steps {
+            let a = polys.points[c.start + k]
+            let b = polys.points[c.start + (k + 1) % n]
+            let l = b.sub(a).length()
+            if left <= l && l > 0.0 { return a.mix(b, left / l) }
+            left -= l
+        }
+    }
+    let c = polys.contours[polys.contours.len() - 1]
+    polys.points[if c.closed { c.start } else { c.end - 1 }]
+}
+
+/// Appends to `out` the parts of `polys` between distances `from` and `to`, as open contours.
+fn Polys.cut(polys: Polys, from: f32, to: f32, mut out: Polys) {
+    let walked: f32 = 0.0
+    for c in polys.contours {
+        let n = c.end - c.start
+        let steps = if c.closed { n } else { n - 1 }
+        let start = out.points.len()
+        let open = false
+        for k in 0u64..steps {
+            let a = polys.points[c.start + k]
+            let b = polys.points[c.start + (k + 1) % n]
+            let l = b.sub(a).length()
+            let lo = std.f32.max(from - walked, 0.0)
+            let hi = std.f32.min(to - walked, l)
+            if l > 0.0 && hi > lo {
+                if !open {
+                    start = out.points.len()
+                    out.points.push(a.mix(b, lo / l))
+                    open = true
+                }
+                out.points.push(a.mix(b, hi / l))
+            }
+            if open && to - walked < l {
+                out.end_contour(start, false)
+                open = false
+            }
+            walked += l
+        }
+        if open { out.end_contour(start, false) }
+    }
+}
+
+/// Appends an on/off pattern along the outline, between distances `from` and `to`.
+fn Polys.dashes(polys: Polys, on: f32, off: f32, offset: f32, from: f32, to: f32, mut out: Polys) {
+    let period = on + off
+    if on <= 0.0 || period <= 0.001 {
+        polys.cut(from, to, mut out)
+        return
+    }
+    let at = from - std.f32.rem_euclid(from + offset, period)
+    while at < to {
+        let a = std.f32.max(at, from)
+        let b = std.f32.min(at + on, to)
+        if b > a { polys.cut(a, b, mut out) }
+        at += period
+    }
+}
+
+@derive(Copy)
+pub enum Cap { Butt, Round, Square }
+@derive(Copy)
+pub enum Join { Miter, Round, Bevel }
+
+@derive(Copy)
+pub struct Stroke {
+    pub width: f32 = 2.0,
+    pub cap: Cap = .Round,
+    pub join: Join = .Round,
+    /// Dash and gap lengths; a dash of 0 is a solid line.
+    pub dash: f32 = 0.0, pub gap: f32 = 0.0, pub dash_offset: f32 = 0.0,
+    /// The part of the length drawn, 0..1: animate `to` to draw a line on.
+    pub from: f32 = 0.0, pub to: f32 = 1.0,
+}
+
+/// Working memory for stroking, reused from call to call.
+pub struct Stroker { flat: Polys, parts: Polys, source: svg.PathBuf, scratch: svg.StrokeScratch, result: svg.PathBuf }
+
+pub fn Stroker.new() -> Stroker {
+    Stroker { flat: Polys.new(), parts: Polys.new(), source: svg.path_buf_new(256u64), scratch: svg.stroke_scratch_new(), result: svg.path_buf_new(512u64) }
+}
+
+/// The filled outline of a stroke of `path`; `scale` is the stretch of the transform it will be drawn with.
+pub fn Stroker.outline(mut stroker: Stroker, path: Path, style: Stroke, scale: f32) -> Path {
+    let s = std.f32.max(scale, 0.001)
+    if style.width <= 0.0 || style.to <= style.from { return Path.new() }
+    stroker.source.clear()
+    let source = stroker.source
+    if style.from > 0.0 || style.to < 1.0 || style.dash > 0.0 {
+        path.flatten(Affine {}, mut stroker.flat, 0.08 / s)
+        let total = stroker.flat.length()
+        stroker.parts.clear()
+        stroker.flat.dashes(style.dash, style.gap, style.dash_offset, std.f32.clamp(style.from, 0.0, 1.0) * total,
+            std.f32.clamp(style.to, 0.0, 1.0) * total, mut stroker.parts)
+        for c in stroker.parts.contours {
+            for i in c.start..c.end {
+                let p = stroker.parts.points[i]
+                if i == c.start { stroker.source.move_to(p.x.to_f64(), p.y.to_f64()) } else { stroker.source.line_to(p.x.to_f64(), p.y.to_f64()) }
+            }
+        }
+    } else {
+        for verb in path.verbs {
+            match verb {
+                .Move { p } => stroker.source.move_to(p.x.to_f64(), p.y.to_f64()),
+                .Line { p } => stroker.source.line_to(p.x.to_f64(), p.y.to_f64()),
+                .Quad { c, p } => stroker.source.quad_to(c.x.to_f64(), c.y.to_f64(), p.x.to_f64(), p.y.to_f64()),
+                .Cubic { c1, c2, p } => stroker.source.cubic_to(c1.x.to_f64(), c1.y.to_f64(), c2.x.to_f64(), c2.y.to_f64(), p.x.to_f64(), p.y.to_f64()),
+                .Close => stroker.source.close(),
+            }
+        }
+    }
+    let cap: svg.LineCap = match style.cap { .Butt => .Butt, .Round => .Round, .Square => .Square }
+    let join: svg.LineJoin = match style.join { .Miter => .Miter, .Round => .Round, .Bevel => .Bevel }
+    stroker.result.clear()
+    svg.expand_stroke(stroker.source, svg.StrokeStyle { width: style.width.to_f64(), cap, join, miter_limit: 4.0 }, (0.1 / s).to_f64(),
+        mut stroker.scratch, mut stroker.result)
+    from_svg(stroker.result)
+}
+
+/// Points of one closed outline spaced evenly along it, used to morph.
+priv fn even_points(polys: Polys, c: Contour, count: u64) -> Vec<Point> {
+    let one = Polys.new()
+    for i in c.start..c.end { one.points.push(polys.points[i]) }
+    one.contours.push(Contour { start: 0, end: one.points.len(), closed: true })
+    let total = one.length()
+    let out: Vec<Point> = Vec.with_capacity<Point>(count)
+    for i in 0u64..count { out.push(one.at(total * i.to_f32() / count.to_f32())) }
+    out
+}
+
+priv fn area(points: [Point]) -> f32 {
+    let sum: f32 = 0.0
+    let n = points.len()
+    for i in 0u64..n {
+        let a = points[i]
+        let b = points[(i + 1) % n]
+        sum += a.x * b.y - b.x * a.y
+    }
+    sum * 0.5
+}
+
+priv fn centre(points: [Point]) -> Point {
+    let sum = point(0.0, 0.0)
+    for p in points { sum = sum.add(p) }
+    sum.scale(1.0 / std.num.max(points.len(), 1u64).to_f32())
+}
+
+const MORPH_POINTS: u64 = 128
+
+/// The contours of `path` as evenly spaced loops running the same way, largest first.
+priv fn loops(path: Path) -> Vec<Vec<Point>> {
+    let flat = Polys.new()
+    path.flatten(Affine {}, mut flat, 0.05)
+    let out: Vec<Vec<Point>> = []
+    let sizes: Vec<f32> = []
+    for c in flat.contours {
+        let points = even_points(flat, c, MORPH_POINTS)
+        let size = area(points.view_of())
+        if size < 0.0 {
+            let back: Vec<Point> = Vec.with_capacity<Point>(MORPH_POINTS)
+            for i in 0u64..MORPH_POINTS { back.push(points[(MORPH_POINTS - i) % MORPH_POINTS]) }
+            points = back
+        }
+        let at = 0u64
+        while at < sizes.len() && sizes[at] >= std.f32.abs(size) { at += 1 }
+        sizes.push(0.0)
+        out.push([])
+        let i = sizes.len() - 1
+        while i > at {
+            sizes[i] = sizes[i - 1]
+            out.swap(i, i - 1)
+            i -= 1
+        }
+        sizes[at] = std.f32.abs(size)
+        out[at] = points
+    }
+    out
+}
+
+/// Two outlines paired point to point, ready to be mixed every frame.
+pub struct ShapeMorph { from: Vec<Point>, to: Vec<Point>, count: u64 }
+
+/// Pairs the contours of two outlines by size, then turns each so that the points travel the shortest way.
+pub fn ShapeMorph.between(a: Path, b: Path) -> ShapeMorph {
+    let first = loops(a)
+    let second = loops(b)
+    let count = std.num.max(first.len(), second.len())
+    let from: Vec<Point> = Vec.with_capacity<Point>(count * MORPH_POINTS)
+    let to: Vec<Point> = Vec.with_capacity<Point>(count * MORPH_POINTS)
+    for i in 0u64..count {
+        if i < first.len() && i < second.len() {
+            let ca = centre(first[i].view_of())
+            let cb = centre(second[i].view_of())
+            let best = 0u64
+            let least: f32 = 1.0e30
+            for shift in 0u64..MORPH_POINTS {
+                let sum: f32 = 0.0
+                for k in 0u64..MORPH_POINTS {
+                    let d = first[i][k].sub(ca).sub(second[i][(k + shift) % MORPH_POINTS].sub(cb))
+                    sum += d.x * d.x + d.y * d.y
+                }
+                if sum < least { least = sum; best = shift }
+            }
+            for k in 0u64..MORPH_POINTS {
+                from.push(first[i][k])
+                to.push(second[i][(k + best) % MORPH_POINTS])
+            }
+        } else {
+            // A contour without a partner grows out of, or shrinks into, its own centre.
+            let extra = if i < first.len() { centre(first[i].view_of()) } else { centre(second[i].view_of()) }
+            for k in 0u64..MORPH_POINTS {
+                from.push(if i < first.len() { first[i][k] } else { extra })
+                to.push(if i < second.len() { second[i][k] } else { extra })
+            }
+        }
+    }
+    ShapeMorph { from, to, count }
+}
+
+/// The outline at `t` of the way from the first shape (0) to the second (1).
+pub fn ShapeMorph.at(morph: ShapeMorph, t: f32) -> Path {
+    let path = Path.new()
+    for i in 0u64..morph.count {
+        for k in 0u64..MORPH_POINTS {
+            let j = i * MORPH_POINTS + k
+            let p = morph.from[j].mix(morph.to[j], t)
+            if k == 0 { path.move_to(p.x, p.y) } else { path.line_to(p.x, p.y) }
+        }
+        path.close()
+    }
+    path
+}

@@ -63,7 +63,7 @@ priv fn link(mut nodes: Vec<f32>, at: u64, a: i32, b: i32) {
 const BINS: u64 = 16
 
 /// Splits where the surface-area cost is lowest over 16 slices of each axis. Returns the child code and its box.
-priv fn split(boxes: [[f32; 6]], mut order: Vec<u32>, mut nodes: Vec<f32>, first: u64, end: u64, leaf: u64, depth: u64, base: [u64; 2]) -> (i32, [f32; 6]) {
+priv fn split_boxes(boxes: [[f32; 6]], mut order: Vec<u32>, mut nodes: Vec<f32>, first: u64, end: u64, leaf: u64, depth: u64, base: [u64; 2]) -> (i32, [f32; 6]) {
     let all = NO_BOX
     let middle = NO_BOX
     for i in first..end {
@@ -134,8 +134,8 @@ priv fn split(boxes: [[f32; 6]], mut order: Vec<u32>, mut nodes: Vec<f32>, first
     if half == first || half == end { half = (first + end) / 2 }
     let at = nodes.len() / 16
     push_node(mut nodes, NO_BOX, NO_BOX)
-    let (a, box_a) = split(boxes, mut order, mut nodes, first, half, leaf, depth + 1, base)
-    let (b, box_b) = split(boxes, mut order, mut nodes, half, end, leaf, depth + 1, base)
+    let (a, box_a) = split_boxes(boxes, mut order, mut nodes, first, half, leaf, depth + 1, base)
+    let (b, box_b) = split_boxes(boxes, mut order, mut nodes, half, end, leaf, depth + 1, base)
     let pair = [box_a[0], box_a[3], box_a[1], box_a[4], box_b[0], box_b[3], box_b[1], box_b[4], box_a[2], box_a[5], box_b[2], box_b[5]]
     for i in 0u64..12u64 { nodes[16 * at + i] = pair[i] }
     link(mut nodes, at, a, b)
@@ -145,11 +145,11 @@ priv fn split(boxes: [[f32; 6]], mut order: Vec<u32>, mut nodes: Vec<f32>, first
 /// Builds a tree whose root is always an inner node. Returns the root, counted from the first node on the card.
 priv fn tree_over(boxes: [[f32; 6]], mut order: Vec<u32>, mut nodes: Vec<f32>, leaf: u64, base: [u64; 2]) -> u64 {
     if boxes.len() > leaf {
-        let (root, _) = split(boxes, mut order, mut nodes, 0, boxes.len(), leaf, 0, base)
+        let (root, _) = split_boxes(boxes, mut order, mut nodes, 0, boxes.len(), leaf, 0, base)
         return root.to_u64()
     }
     let at = nodes.len() / 16
-    let (code, all) = split(boxes, mut order, mut nodes, 0, boxes.len(), leaf, 0, base)
+    let (code, all) = split_boxes(boxes, mut order, mut nodes, 0, boxes.len(), leaf, 0, base)
     push_node(mut nodes, all, NO_BOX)
     link(mut nodes, at, code, code)
     base[0] + at
