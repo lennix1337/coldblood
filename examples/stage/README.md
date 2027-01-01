@@ -39,7 +39,7 @@ reflections and diffuse lighting on the models. The scene's sun still supplies d
   cosine of the outer half-angle for a spot. `direction` points away from the light.
 
 The loader uses [blood-gltf 0.7.0](https://github.com/TON14/blood-gltf/tree/v0.7.0) and Windows Imaging
-Component. It reads uncompressed glTF 2.0 triangles, embedded data or relative files, PNG/JPEG textures,
+Component (FFmpeg on Linux). It reads uncompressed glTF 2.0 triangles, embedded data or relative files, PNG/JPEG textures,
 metallic-roughness materials, alpha cutouts and stochastic transparency. It uses the first UV set with
 bilinear repeat sampling, derives tangent frames from triangles and takes four skin weights per vertex.
 It does not implement material extensions, texture transforms, compressed geometry or extra UV sets.

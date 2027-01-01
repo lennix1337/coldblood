@@ -25,11 +25,15 @@ const OPTIX_INVOKE: u64 = 56
 const OPTIX_AVERAGE: u64 = 58
 
 /// The library beside the CUDA driver that this process already runs: the store may keep the files of older drivers too.
-priv fn optix_library() -> str needs { Windows } fails { Failure } {
+/// The function that hands out the rest of the driver's interface.
+priv fn optix_query() -> u64 needs { Native } fails { Failure } {
+    let name = "optixQueryFunctionTable"
     if std.os.target() is .Linux {
-        "libnvoptix.so.1"
+        try { symbol(library("libnvoptix.so.1")?, name)? } catch {
+            _ => { fail Failure { what: "the denoiser needs libnvoptix.so.1 of the NVIDIA Linux driver, which WSL2 does not ship (see the README), or set denoise to false" } }
+        }
     } else {
-        windows_optix_library()?
+        symbol(library(windows_optix_library()?)?, name)?
     }
 }
 
@@ -43,9 +47,9 @@ priv fn windows_optix_library() -> str needs { Windows } fails { Failure } {
 }
 
 fn Denoiser.open(mut gpu: Gpu, w: u64, h: u64) -> Denoiser needs { Native } fails { Failure } {
-    let driver = library(optix_library()?)?
+    let query = optix_query()?
     let table = Vec.filled<u64>(60, 0u64)
-    check(Optix.query(symbol(driver, "optixQueryFunctionTable")?, OPTIX_ABI, 0u32, 0u64, 0u64, mut table, 480u64), "the denoiser needs NVIDIA driver 590 or newer (OptiX 9.1); set denoise to false")?
+    check(Optix.query(query, OPTIX_ABI, 0u32, 0u64, 0u64, mut table, 480u64), "the denoiser needs NVIDIA driver 590 or newer (OptiX 9.1); set denoise to false")?
     let context: u64 = 0
     check(Optix.context(table[OPTIX_CONTEXT], 0u64, 0u64, mut context), "OptiX context")?
     let handle: u64 = 0

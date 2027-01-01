@@ -59,7 +59,7 @@ This is a first version. The list of what is missing is below.
   current, a graticule, a map of your own laid on it (colour and opacity), and a piece of it raised into 3D
   relief.
 - **Pictures:** still images as flat sheets that a camera flies over, in 3D, with depth of field. Very large
-  JPEGs are decoded at a fraction of their size.
+  JPEGs are decoded at a fraction of their size (Windows only).
 - **Paintings and prints:** a painting split into depth planes that move against each other, or a print lit
   by a candle on a wooden table, with lines underlined in red chalk and snowflakes in front. The planes need the ONNX Runtime library (1.17 or
   newer) and a Depth Anything V2 model in ONNX form, which you supply.
@@ -110,9 +110,20 @@ documentary that is not in this repository; they have no example yet.
 ## Not there yet
 
 Playing or recording audio. Models with compressed geometry, extra UV sets,
-or the sheen, anisotropy and iridescence extensions. HDR output. Linux, macOS and non-NVIDIA cards are not supported.
+or the sheen, anisotropy and iridescence extensions. HDR output. macOS and non-NVIDIA cards are not supported.
+
+On [Linux](#linux), these are missing:
+
+- a native install has not been tried: Linux was tested under WSL2 only;
+- decoding very large JPEGs at a fraction of their size (`large_jpeg`) stops with a message;
+- the scripts that fetch the footage and models of some examples (`prepare.ps1`, `fetch.ps1`) are written for
+  Windows. Run them there and copy the folders, or download the files they list.
 
 ## Build
+
+Coldblood runs on Windows and on [Linux](#linux), with an NVIDIA GPU.
+
+### Windows
 
 You need Windows x64 and an NVIDIA GPU with a recent driver (tested: RTX 4070 SUPER, driver 621.24). The denoiser of the 3D models needs driver 590 or newer;
 without it, set `denoise: false` in `Cast`. You also need:
@@ -138,7 +149,57 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 You do not install Blood. `build.ps1` downloads the compiler version it pins into
 `%USERPROFILE%\.cache\blood` and checks its SHA-256.
 
+### Linux
+
+You need Linux x86_64 and an NVIDIA GPU with its driver. Tested on Ubuntu 24.04 under WSL2 (RTX 4070
+SUPER, Windows driver 621.24); not tested on a native Linux install. On Ubuntu:
+
+```sh
+sudo apt install clang-18 curl unzip git ffmpeg fonts-liberation fonts-dejavu-core
+```
+
+One command builds a program and renders its film. This one makes a ten second map film with sound,
+`out/map/picture.mp4`:
+
+```sh
+./build.sh examples/map bin -- --out out/map
+```
+
+Without `--` and what follows it, `build.sh` only builds: `./build.sh` makes `examples/lake` into `bin/`.
+It downloads the Blood compiler and NVRTC 12.4 into `~/.cache`, checks their SHA-256, and puts NVRTC and
+the CUDA kernels beside the program.
+
+The frames are close to the Windows ones, not byte for byte the same. Two things can change the picture:
+
+- **Fonts.** The examples name Windows fonts. On Linux a missing one is replaced by a Liberation or DejaVu
+  face, and the program says which. For the same letters as on Windows, set `COLDBLOOD_FONTS` to a folder
+  that has those fonts (under WSL2, `/mnt/c/Windows/Fonts`).
+- **Textures of 3D models.** Windows decodes their PNG and JPEG files itself; Linux uses FFmpeg, and JPEG
+  pixels can differ by a level or two.
+
+The face detector of [talking](examples/talking) and the depth model of the paintings need ONNX Runtime:
+take `libonnxruntime.so` from its [releases](https://github.com/microsoft/onnxruntime/releases) and give
+it with `--ort`.
+
+The denoiser of the 3D models loads `libnvoptix.so.1`, which the NVIDIA Linux driver installs. **WSL2 does
+not ship it.** There, take the files from the Linux driver of the same branch (tested: 620.73.04, with
+Windows driver 621.24):
+
+```sh
+curl -fLO https://download.nvidia.com/XFree86/Linux-x86_64/620.73.04/NVIDIA-Linux-x86_64-620.73.04.run
+sh NVIDIA-Linux-x86_64-620.73.04.run -x --target nvidia-linux
+mkdir -p ~/optix
+for f in libnvoptix.so libnvidia-rtcore.so libnvidia-gpucomp.so libnvidia-ptxjitcompiler.so; do
+  cp nvidia-linux/$f.620.73.04 ~/optix/
+done
+cp nvidia-linux/nvoptix.bin ~/optix/
+ln -s libnvoptix.so.620.73.04 ~/optix/libnvoptix.so.1
+export LD_LIBRARY_PATH=~/optix
+```
+
 ## Run
+
+On Linux the program is `bin/lake`, without `--nvrtc`; the options are the same.
 
 ```powershell
 .\bin\lake.exe --nvrtc nvrtc\nvidia\cuda_nvrtc\bin\nvrtc64_120_0.dll
@@ -155,13 +216,14 @@ generated from noise. With a CUDA Toolkit on `PATH`, `--nvrtc` is not needed.
 | `--out DIR` | output folder, `out` by default |
 | `--ffmpeg PATH`, `--kernels DIR` | where ffmpeg and the `.cu` files are |
 | `--font FILE` | TrueType font of the example's text, Georgia by default |
+| `--nvrtc FILE` | NVRTC library, when it is not on `PATH` (Windows) or beside the program (Linux) |
 
 Each render writes `out\timings.csv`: time per frame, video memory in use and peak process memory.
 
 ## Write a scene
 
 Copy `examples/lake` to `examples/yours`, rename the package, and build it with
-`build.ps1 -Package examples/yours`. The engine is not edited. A scene:
+`build.ps1 -Package examples/yours` (Linux: `./build.sh examples/yours`). The engine is not edited. A scene:
 
 1. builds its `Grid`s (heights in metres above the water) and stamps trees and houses on them;
 2. opens an `Engine` with its frame size and uploads the grids with `engine.landscape`;
