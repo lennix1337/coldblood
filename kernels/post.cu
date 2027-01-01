@@ -63,8 +63,24 @@ struct Grade {
     int w, h;
     u32 seed;
     float exposure, bloom_amount, saturation, contrast, vignette, grain, lift, fade;
-    float shadow[3], light[3];
+    float shadow[3], light[3], film;
 };
+
+// Film response: channels lean on each other, so strong colours pale towards white as they brighten instead of
+// clipping. Matrices and curve fit of AgX (Troy Sobotka; fit by Benjamin Wrensch).
+__device__ inline void film_curve(float v[3]) {
+    const float in[9] = {0.842479f, 0.078434f, 0.079224f, 0.042328f, 0.878469f, 0.079166f, 0.042376f, 0.078434f, 0.879143f};
+    const float out[9] = {1.196879f, -0.098021f, -0.099030f, -0.052897f, 1.151903f, -0.098961f, -0.052972f, -0.098043f, 1.151074f};
+    float w[3];
+    for (int k = 0; k < 3; k++) {
+        float s = in[3 * k] * v[0] + in[3 * k + 1] * v[1] + in[3 * k + 2] * v[2];
+        s = clamp01((log2f(fmaxf(s, 1e-10f)) + 12.47393f) / 16.5f);
+        float s2 = s * s, s4 = s2 * s2;
+        w[k] = 15.5f * s4 * s2 - 40.14f * s4 * s + 31.96f * s4 - 6.868f * s2 * s + 0.4298f * s2 + 0.1191f * s - 0.00232f;
+    }
+    for (int k = 0; k < 3; k++) v[k] = clamp01(out[3 * k] * w[0] + out[3 * k + 1] * w[1] + out[3 * k + 2] * w[2]);
+}
+
 
 __device__ inline u32 mix32(u32 x) {
     x ^= x >> 16;
@@ -88,10 +104,11 @@ extern "C" __global__ void grade(const Grade* G) {
     if (x >= G->w || y >= G->h) return;
     u64 i = (u64)y * G->w + x;
     v3 c = read3((const float*)G->image, i) * G->exposure;
-    if (G->bloom_amount != 0.0f) c = c + read3((const float*)G->bloom, i) * G->bloom_amount;
+    if (G->bloom_amount != 0.0f) c = c * (G->film != 0.0f ? 1.0f - G->bloom_amount : 1.0f) + read3((const float*)G->bloom, i) * G->bloom_amount;
     float v[3] = {c.x, c.y, c.z};
+    if (G->film != 0.0f) film_curve(v);
     // ACES fitted curve, then display gamma.
-    for (int k = 0; k < 3; k++) {
+    else for (int k = 0; k < 3; k++) {
         float s = v[k];
         s = (s * (2.51f * s + 0.03f)) / (s * (2.43f * s + 0.59f) + 0.14f);
         v[k] = powf(clamp01(s), 1.0f / 2.2f);

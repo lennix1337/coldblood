@@ -246,6 +246,34 @@ pub fn Engine.label(mut engine: Engine, font: Font, value: str, size: u64, spaci
     Mark { width, height, buffer }
 }
 
+/// Lines of text on one tall mark, `leading` pixels apart and without a shadow.
+pub fn Engine.page(mut engine: Engine, font: Font, lines: [str], size: u64, leading: u64, width: u64, left: f32 = 0.0) -> Mark needs { Native } fails { Failure } {
+    let face = try { text.font.Face.from_bytes(font.bytes.view_of())? } catch { e => fail Failure { what: text.font.Error.message(e) } }
+    let scale = size.to_f32() / face.metrics().units_per_em.to_f32()
+    let pairs = Vec.with_capacity<f32>(width * leading * lines.len() * 2)
+    let scratch = text.font.Scratch.new()
+    for line in lines {
+        let pen = Pen {
+            raster: Raster { width: width + 2, height: leading, cells: Vec.filled<f32>((width + 2) * leading, 0.0) },
+            scale, ox: left, oy: size.to_f32(), x: 0.0, y: 0.0, sx: 0.0, sy: 0.0,
+        }
+        for (id, x) in label_layout(face, line, scale, 0).glyphs {
+            if left + x + size.to_f32() > width.to_f32() { break }
+            pen.ox = left + x
+            try { face.outline_into(id, mut scratch, mut pen)? } catch { e => fail Failure { what: text.font.Error.message(e) } }
+        }
+        let covered = pen.raster.coverage()
+        for y in 0u64..leading { for x in 0u64..width {
+            pairs.push(covered[y * (width + 2) + x])
+            pairs.push(0.0)
+        } }
+    }
+    let height = leading * lines.len()
+    let buffer = engine.gpu.alloc(width * height * 8)?
+    engine.gpu.upload(buffer, pairs.view_of())?
+    Mark { width, height, buffer }
+}
+
 /// Composites a label on the finished frame; x, y is its top-left corner. `color` is 8-bit sRGB.
 pub fn Engine.stamp(mut engine: Engine, mark: Mark, x: i64, y: i64, alpha: f32, color: Vec3 = Vec3 { x: 236.0, y: 232.0, z: 224.0 }) needs { Native } fails { Failure } {
     stamp_range(mut engine, mark, x, y, alpha, color, 0, 0, color)?

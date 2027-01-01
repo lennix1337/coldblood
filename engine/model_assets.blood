@@ -39,44 +39,139 @@ priv fn decode_texture(bytes: [u8]) -> Picture needs { Native } fails { Failure 
     Picture { width: w.to_u64(), height: h.to_u64(), channels: 4, pixels }
 }
 
-priv struct TextureAtlas { pixels: Vec<u8> = [], materials: Vec<f32> = [] }
+/// Floats per material; the kernels name each place in model_light.cu.
+const MATERIAL_SIZE: u64 = 64
 
-priv fn TextureAtlas.materials_for(mut atlas: TextureAtlas, doc: gltf.Document, buffers: [Vec<u8>], folder: str)
+/// Every picture of the cast in one run of texels, and where each file's pictures and materials start.
+priv struct TextureAtlas { pixels: Vec<u8> = [], materials: Vec<f32> = [], names: Vec<str> = [], places: Vec<[f32; 4]> = [] }
+
+fn TextureAtlas.add(mut atlas: TextureAtlas, image: Picture) -> [f32; 4] {
+    let offset = atlas.pixels.len() / 4
+    atlas.pixels.push_bytes(image.pixels.view_of())
+    [(offset % 65536).to_f32(), (offset / 65536).to_f32(), image.width.to_f32(), image.height.to_f32()]
+}
+
+/// A picture file, read once however many materials use it.
+fn TextureAtlas.file(mut atlas: TextureAtlas, path: str) -> [f32; 4] needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    for i in 0u64..atlas.names.len() { if atlas.names[i] == path { return atlas.places[i] } }
+    let bytes = std.sys.Fs.read(path)?
+    let image = decode_texture(bytes.view_of())?
+    let place = atlas.add(image)
+    atlas.names.push(path.clone())
+    atlas.places.push(place)
+    place
+}
+
+priv fn plain_material() -> [f32; 64] {
+    let spec: [f32; 64] = [0.0; 64]
+    for i in [0u64, 1u64, 2u64, 3u64, 7u64, 8u64, 10u64, 36u64, 37u64, 38u64, 47u64, 48u64, 49u64, 50u64, 52u64, 55u64] { spec[i] = 1.0 }
+    spec[9] = -1.0
+    spec[33] = 1.5
+    spec
+}
+
+/// The brightness of the light a material gives off, averaged over its picture: how often it is asked for light.
+fn TextureAtlas.glow(atlas: TextureAtlas, spec: [f32; 64]) -> f32 {
+    let w = spec[22].to_u64()
+    let h = spec[23].to_u64()
+    let mean: [f32; 3] = [1.0; 3]
+    if w > 0 && spec[4] + spec[5] + spec[6] > 0.0 {
+        let start = (spec[20].to_u64() + 65536 * spec[21].to_u64()) * 4
+        let step = std.num.max(w * h / 65536, 1u64)
+        let sums: [f64; 3] = [0.0; 3]
+        let count: u64 = 0
+        let i: u64 = 0
+        while i < w * h {
+            for a in 0u64..3u64 { sums[a] += std.f64.pow(atlas.pixels[start + 4 * i + a].to_f64() / 255.0, 2.2) }
+            count += 1
+            i += step
+        }
+        for a in 0u64..3u64 { mean[a] = (sums[a] / count.to_f64()).to_f32() }
+    }
+    0.2126 * spec[4] * mean[0] + 0.7152 * spec[5] * mean[1] + 0.0722 * spec[6] * mean[2]
+}
+
+/// Writes a scene's own material over `spec`, keeping the pictures it does not replace.
+fn TextureAtlas.dress(mut atlas: TextureAtlas, mut spec: [f32; 64], m: Material) needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let plain = [m.color.x, m.color.y, m.color.z, 1.0, m.glow.x, m.glow.y, m.glow.z, m.metal, m.rough, -1.0, m.relief]
+    for i in 0u64..11u64 { spec[i] = plain[i] }
+    let rest = [m.glass, m.ior, if m.solid { 1.0f32 } else { 0.0f32 }, m.depth, m.tint.x, m.tint.y, m.tint.z, m.dispersion, m.coat, m.coat_rough,
+        if m.thin.length() > 0.0 { 1.0f32 } else { 0.0f32 }, m.thin.x, m.thin.y, m.thin.z, 0.0f32, 1.0f32, m.shine.x, m.shine.y, m.shine.z]
+    for i in 0u64..19u64 { spec[32 + i] = rest[i] }
+    let pictures = [m.picture.clone(), m.surface.clone(), m.glow_picture.clone(), m.normal.clone()]
+    for i in 0u64..4u64 {
+        if pictures[i].len() == 0 { continue }
+        let place = atlas.file(pictures[i])?
+        for j in 0u64..4u64 { spec[12 + 4 * i + j] = place[j] }
+    }
+    if m.tile != 1.0 { for i in 0u64..6u64 { spec[52 + i] = spec[52 + i] / m.tile } }
+}
+
+fn TextureAtlas.push(mut atlas: TextureAtlas, mut spec: [f32; 64]) {
+    spec[51] = atlas.glow(spec)
+    for f in spec { atlas.materials.push(f) }
+}
+
+fn TextureAtlas.materials_for(mut atlas: TextureAtlas, doc: gltf.Document, buffers: [Vec<u8>], folder: str, model: u64, dresses: [Dress])
     needs { Native, std.sys.Fs } fails { Failure, gltf.Error, std.sys.IoError } {
     let images: Vec<[f32; 4]> = []
     for i in 0u64..doc.images.len() {
-        let bytes: Vec<u8> = if doc.images[i].uri is .Some(uri) && !uri.starts_with("data:") {
-            std.sys.Fs.read("$folder${gltf.sanitize_relative_uri(uri)?}")?
+        if doc.images[i].uri is .Some(uri) && !uri.starts_with("data:") {
+            images.push(atlas.file("$folder${gltf.sanitize_relative_uri(uri)?}")?)
         } else {
             let (_, data) = gltf.resolve_image_in(doc, buffers, i, gltf.Limits.default())?
-            move data
+            let image = decode_texture(data.view_of())?
+            images.push(atlas.add(image))
         }
-        let image = decode_texture(bytes.view_of())?
-        let offset = atlas.pixels.len() / 4
-        images.push([(offset % 65536).to_f32(), (offset / 65536).to_f32(), image.width.to_f32(), image.height.to_f32()])
-        atlas.pixels.push_bytes(image.pixels.view_of())
     }
     for m in doc.materials {
         let p = m.pbr
-        let spec: [f32; 32] = [0.0; 32]
+        let spec = plain_material()
         for i in 0u64..4u64 { spec[i] = p.base_color_factor[i].to_f32() }
-        for i in 0u64..3u64 { spec[4 + i] = m.emissive_factor[i].to_f32() }
+        let strength = (m.ext.emissive_strength ?? 1.0).to_f32()
+        for i in 0u64..3u64 { spec[4 + i] = m.emissive_factor[i].to_f32() * strength }
         spec[7] = p.metallic_factor.to_f32()
         spec[8] = p.roughness_factor.to_f32()
         spec[9] = match m.alpha_mode { .Opaque => -1.0, .Blend => -2.0, .Mask => m.alpha_cutoff.to_f32() }
         let maps = [doc.textures.len(); 5]
-        if p.base_color_texture is .Some(tex) { maps[0] = tex.index }
+        if p.base_color_texture is .Some(tex) {
+            maps[0] = tex.index
+            if tex.transform is .Some(move_uv) {
+                let t = gltf.texture_transform_mat3(move_uv)
+                for (to, from) in [(52u64, 0u64), (53u64, 3u64), (54u64, 1u64), (55u64, 4u64), (56u64, 6u64), (57u64, 7u64)] { spec[to] = t[from].to_f32() }
+            }
+        }
         if p.metallic_roughness_texture is .Some(tex) { maps[1] = tex.index }
         if m.emissive_texture is .Some(tex) { maps[2] = tex.index }
         if m.normal_texture is .Some(tex) { maps[3] = tex.index; spec[10] = tex.scale.to_f32() }
-        if m.occlusion_texture is .Some(tex) { maps[4] = tex.index; spec[11] = tex.strength.to_f32() }
+        if m.ext.transmission is .Some(glass) {
+            spec[32] = glass.factor.to_f32()
+            if glass.texture is .Some(tex) { maps[4] = tex.index }
+        }
+        spec[33] = (m.ext.ior ?? 1.5).to_f32()
+        if m.ext.volume is .Some(volume) {
+            spec[34] = if volume.thickness_factor > 0.0 { 1.0 } else { 0.0 }
+            spec[35] = (volume.attenuation_distance ?? 0.0).to_f32()
+            for i in 0u64..3u64 { spec[36 + i] = volume.attenuation_color[i].to_f32() }
+        }
+        spec[39] = (m.ext.dispersion ?? 0.0).to_f32()
+        if m.ext.clearcoat is .Some(coat) {
+            spec[40] = coat.factor.to_f32()
+            spec[41] = coat.roughness_factor.to_f32()
+        }
+        if m.ext.specular is .Some(gloss) {
+            spec[47] = gloss.factor.to_f32()
+            for i in 0u64..3u64 { spec[48 + i] = gloss.color_factor[i].to_f32() }
+        }
         for i in 0u64..5u64 {
             if maps[i] < doc.textures.len() {
                 let .Some(id) = doc.textures[maps[i]].source else { fail Failure { what: "missing PNG/JPEG source" } }
                 for j in 0u64..4u64 { spec[12 + 4 * i + j] = images[id][j] }
             }
         }
-        for f in spec { atlas.materials.push(f) }
+        let name = m.name ?? ""
+        for dress in dresses { if dress.model == model && dress.name == name { atlas.dress(mut spec, dress.material)? } }
+        atlas.push(mut spec)
     }
 }
 
@@ -85,7 +180,11 @@ priv struct Surface {
     node: u64, material: u64, indices: Vec<u32>, position: Vec<[f32; 3]>, normal: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]> = [], joints: Vec<[u16; 4]> = [], weights: Vec<[f32; 4]> = [], morphs: Vec<Morph> = [],
 }
-priv struct MeshAsset { doc: gltf.Document, buffers: Vec<Vec<u8>>, surfaces: Vec<Surface>, vertices: u64, triangles: u64 }
+/// A tree of `model_bvh.blood` hanging from a node. Nodes that share a mesh share the tree.
+@derive(Copy)
+priv struct Part { node: u64, tree: u64 }
+/// `surfaces` are the skinned and morphed ones, posed again for every frame; the rest lives in `parts`.
+priv struct MeshAsset { doc: gltf.Document, buffers: Vec<Vec<u8>>, parts: Vec<Part>, surfaces: Vec<Surface>, vertices: u64, triangles: u64 }
 
 priv fn triples(attributes: [gltf.Attribute], name: str, doc: gltf.Document, buffers: [Vec<u8>]) -> Vec<[f32; 3]> fails { gltf.Error } {
     for a in attributes {
@@ -94,7 +193,7 @@ priv fn triples(attributes: [gltf.Attribute], name: str, doc: gltf.Document, buf
     []
 }
 
-priv fn load_model(path: str, mut atlas: TextureAtlas) -> MeshAsset needs { Native, std.sys.Fs } fails { gltf.Error, Failure, std.sys.IoError } {
+priv fn load_model(path: str, mut atlas: TextureAtlas, mut geometry: Geometry, model: u64, dresses: [Dress]) -> MeshAsset needs { Native, std.sys.Fs } fails { gltf.Error, Failure, std.sys.IoError } {
     let limits = gltf.Limits.default()
     let raw = std.sys.Fs.read(path)?
     let (doc, bin) = if raw.len() >= 4 && raw[0] == 'g' && raw[1] == 'l' && raw[2] == 'T' && raw[3] == 'F' {
@@ -111,8 +210,8 @@ priv fn load_model(path: str, mut atlas: TextureAtlas) -> MeshAsset needs { Nati
         } else { buffers.push(gltf.resolve_buffer(doc, bin.view_of(), i, limits)?) }
     }
     gltf.validate_buffers(doc, buffers.view_of(), limits)?
-    let base = atlas.materials.len() / 32
-    atlas.materials_for(doc, buffers.view_of(), folder)?
+    let base = atlas.materials.len() / MATERIAL_SIZE
+    atlas.materials_for(doc, buffers.view_of(), folder, model, dresses)?
     let visible = Vec.filled<bool>(doc.nodes.len(), doc.scenes.len() == 0)
     if doc.scenes.len() > 0 {
         let stack = doc.scenes[doc.scene ?? 0u64].nodes.clone()
@@ -124,11 +223,20 @@ priv fn load_model(path: str, mut atlas: TextureAtlas) -> MeshAsset needs { Nati
         }
     }
     let surfaces: Vec<Surface> = []
+    let parts: Vec<Part> = []
+    // Tree of each rigid mesh already built, plus one.
+    let built = Vec.filled<u64>(doc.meshes.len(), 0u64)
     let vertices: u64 = 0
     let triangles: u64 = 0
     for n in 0u64..doc.nodes.len() {
         if !visible[n] { continue }
         let .Some(mesh) = doc.nodes[n].mesh else { continue }
+        let rigid = doc.nodes[n].skin is .None && doc.meshes[mesh].primitives[0].targets.len() == 0
+        if rigid && built[mesh] > 0 {
+            parts.push(Part { node: n, tree: built[mesh] - 1 })
+            continue
+        }
+        let shape = Triangles {}
         for p in doc.meshes[mesh].primitives {
             if p.mode != .Triangles { fail Failure { what: "expected a triangle mesh in $path" } }
             let position = triples(p.attributes.view_of(), "POSITION", doc, buffers.view_of())?
@@ -138,8 +246,6 @@ priv fn load_model(path: str, mut atlas: TextureAtlas) -> MeshAsset needs { Nati
             else { for i in 0u64..position.len() { indices.push(i.to_u32()) } }
             if indices.len() % 3 != 0 { fail Failure { what: "incomplete triangle" } }
             for i in indices { if i.to_u64() >= position.len() { fail Failure { what: "invalid triangle index" } } }
-            vertices += position.len()
-            triangles += indices.len() / 3
             let material = if p.material is .Some(id) { base + id } else { 0u64 }
             let surface = Surface { node: n, material, indices, position, normal }
             for a in p.attributes {
@@ -151,11 +257,20 @@ priv fn load_model(path: str, mut atlas: TextureAtlas) -> MeshAsset needs { Nati
                 surface.morphs.push(Morph { position: triples(target.view_of(), "POSITION", doc, buffers.view_of())?,
                     normal: triples(target.view_of(), "NORMAL", doc, buffers.view_of())? })
             }
-            surfaces.push(move surface)
+            if rigid { shape.add(surface.position.view_of(), surface.normal.view_of(), surface.uv.view_of(), surface.indices.view_of(), material) }
+            else {
+                vertices += surface.position.len()
+                triangles += surface.indices.len() / 3
+                surfaces.push(move surface)
+            }
+        }
+        if rigid && shape.corners.len() > 0 {
+            parts.push(Part { node: n, tree: geometry.plant(shape, atlas.materials.view_of()) })
+            built[mesh] = parts[parts.len() - 1].tree + 1
         }
     }
-    if triangles == 0 { fail Failure { what: "no triangles in $path" } }
-    MeshAsset { doc, buffers, surfaces, vertices, triangles }
+    if parts.len() + surfaces.len() == 0 { fail Failure { what: "no triangles in $path" } }
+    MeshAsset { doc, buffers, parts, surfaces, vertices, triangles }
 }
 
 /// PFM preserves values above white. FFmpeg writes bottom row first, so invert once before encoding.

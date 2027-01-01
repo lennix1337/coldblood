@@ -1,252 +1,279 @@
 // Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
-// Indexed geometry, packed by model_bvh.blood. All distances are metres.
+// The path tracer: camera, bounces, light in the air, and the passes around the denoiser.
 namespace film {
-struct Params {
-    Land land;
-    Camera closing;
-    int samples;
-    float aperture, focus;
-    const float *vertices, *faces, *nodes, *materials;
-    const uchar4* pixels;
-    float* accumulation;
-    const float* environment;
-    int env_w, env_h, count, lights;
-    float sun_radius, emission, ambient, lamps[176];
-};
-struct Hit { float t, u, v; int face; };
-struct Surface { v3 base, n, glow; float metal, rough, ao; };
-const float pi = 3.14159265f;
+// What the denoiser is told about the first surface seen, with any glass in front of it looked through.
+struct Seen { v3 albedo, normal, wire; float depth; };
 
-__device__ inline v3 position(const float* v, float time) { return mix(load3(v),load3(v+3),time); }
-__device__ inline float rand01(u32& seed) {
-    seed += 0x9e3779b9u;
-    return (mix32(seed) >> 8) * (1.0f / 16777216.0f);
+__device__ inline float phase(float cosine, float g) {
+    return (1-g*g)/(4*pi*powf(fmaxf(1+g*g-2*g*cosine,1e-4f),1.5f));
 }
-__device__ inline v3 tangent(v3 n) {
-    return unit(cross3(fabsf(n.y)<0.9f ? mk(0,1,0) : mk(1,0,0),n));
+__device__ inline float wisps(const Params& p, v3 a) {
+    if (p.haze[3]<=0) return 1;
+    const float* lattice = (const float*)p.land.lattice;
+    float t = p.haze[2];
+    float n = fbm(lattice,a.x*2.1f+a.y*1.3f+t*0.11f,a.z*2.1f-a.y*0.9f+t*0.05f,4)*0.5f+fbm(lattice,a.x*3.7f-a.z*2.2f,a.y*4.1f-t*0.13f,4)*0.5f;
+    return fmaxf(0,1+p.haze[3]*(n-0.5f)*5);
 }
-__device__ inline v3 disk(v3 n, float radius, u32& seed) {
-    v3 x = tangent(n);
-    float a = rand01(seed)*2*pi;
-    return (x*cosf(a)+cross3(n,x)*sinf(a))*(radius*sqrtf(rand01(seed)));
-}
-__device__ inline float4 texel(const uchar4* src, int i) {
-    uchar4 c = src[i];
-    return make_float4(c.x,c.y,c.z,c.w);
-}
-__device__ inline float4 blend4(float4 a, float4 b, float u) {
-    return make_float4(a.x+(b.x-a.x)*u, a.y+(b.y-a.y)*u, a.z+(b.z-a.z)*u, a.w+(b.w-a.w)*u);
-}
-__device__ inline float4 texture_at(const Params& p, const float* map, float u, float v) {
-    int w = (int)map[2], h = (int)map[3];
-    if (!w) return make_float4(1,1,1,1);
-    const uchar4* src = p.pixels+(int)map[0]+65536*(int)map[1];
-    float x = (u-floorf(u))*w-0.5f, y = (v-floorf(v))*h-0.5f;
-    int x0 = (int)floorf(x), y0 = (int)floorf(y);
-    float fx = x-x0, fy = y-y0;
-    if (x0 < 0) x0 += w;
-    if (y0 < 0) y0 += h;
-    int x1 = x0+1==w ? 0 : x0+1, y1 = y0+1==h ? 0 : y0+1;
-    float4 a = blend4(texel(src,y0*w+x0),texel(src,y0*w+x1),fx);
-    float4 b = blend4(texel(src,y1*w+x0),texel(src,y1*w+x1),fx);
-    float4 c = blend4(a,b,fy);
-    return make_float4(c.x/255,c.y/255,c.z/255,c.w/255);
-}
-__device__ inline float coord(const float* a, const float* b, const float* c, int k, float u, float v) {
-    return a[k]+(b[k]-a[k])*u+(c[k]-a[k])*v;
-}
-__device__ inline bool box(const float* node, v3 o, v3 inv, float limit) {
-    v3 a = (load3(node)-o)*inv, b = (load3(node+3)-o)*inv;
-    float near_t = fmaxf(fminf(a.x,b.x),fmaxf(fminf(a.y,b.y),fminf(a.z,b.z)));
-    float far_t = fminf(fmaxf(a.x,b.x),fminf(fmaxf(a.y,b.y),fmaxf(a.z,b.z)));
-    return far_t >= fmaxf(near_t,0.0f) && near_t < limit;
-}
-
-// Stochastic alpha coverage gives BLEND the same transmittance on camera and shadow rays.
-__device__ __noinline__ Hit trace(const Params& p, v3 o, v3 d, float limit, float time, u32& seed, bool any) {
-    Hit hit = {limit,0,0,-1};
-    v3 inv = mk(1.0f/(d.x==0 ? 1e-30f : d.x),1.0f/(d.y==0 ? 1e-30f : d.y),1.0f/(d.z==0 ? 1e-30f : d.z));
-    for (int i=0; i<p.count;) {
-        const float* node = p.nodes+9*i;
-        if (!box(node,o,inv,hit.t)) { i=(int)node[8]; continue; }
-        ++i;
-        for (int j=0; j<(int)node[7]; ++j) {
-            int f = (int)node[6]+j;
-            const float* face = p.faces+4*f;
-            const float* a = p.vertices+12*(int)face[0];
-            const float* b = p.vertices+12*(int)face[1];
-            const float* c = p.vertices+12*(int)face[2];
-            v3 origin = position(a,time), e = position(b,time)-origin, g = position(c,time)-origin;
-            v3 h = cross3(d,g), s = o-origin;
-            float det = dot(e,h);
-            if (fabsf(det)<1e-12f) continue;
-            float u = dot(s,h)/det;
-            if (u<0 || u>1) continue;
-            v3 q = cross3(s,e);
-            float v = dot(d,q)/det, t = dot(g,q)/det;
-            if (v<0 || u+v>1 || t<=0.00005f || t>=hit.t) continue;
-            const float* mat = p.materials+32*(int)face[3];
-            if (mat[9]!=-1) {
-                float alpha = mat[3]*texture_at(p,mat+12,coord(a,b,c,9,u,v),coord(a,b,c,10,u,v)).w;
-                if (mat[9]==-2 ? rand01(seed)>=alpha : alpha<mat[9]) continue;
-            }
-            hit = {t,u,v,f};
-            if (any) return hit;
-        }
-    }
-    return hit;
-}
-
-__device__ inline float linear_channel(float c) {
-    return c<=0.04045f ? c/12.92f : powf((c+0.055f)/1.055f,2.4f);
-}
-__device__ inline v3 linear(float4 c) {
-    return mk(linear_channel(c.x),linear_channel(c.y),linear_channel(c.z));
-}
-__device__ __noinline__ Surface surface(const Params& p, Hit hit, v3 d, float time) {
-    const float* face = p.faces+4*hit.face;
-    const float* a = p.vertices+12*(int)face[0];
-    const float* b = p.vertices+12*(int)face[1];
-    const float* c = p.vertices+12*(int)face[2];
-    const float* mat = p.materials+32*(int)face[3];
-    float u = coord(a,b,c,9,hit.u,hit.v), v = coord(a,b,c,10,hit.u,hit.v);
-    v3 origin = position(a,time), e = position(b,time)-origin, g = position(c,time)-origin;
-    v3 n = load3(a+6)*(1-hit.u-hit.v)+load3(b+6)*hit.u+load3(c+6)*hit.v;
-    n = dot(n,n)>1e-9f ? unit(n) : unit(cross3(e,g));
-    if (mat[26]>0) {
-        float4 m = texture_at(p,mat+24,u,v);
-        float det = (b[9]-a[9])*(c[10]-a[10])-(c[9]-a[9])*(b[10]-a[10]);
-        if (fabsf(det)>1e-12f) {
-            v3 t = (e*(c[10]-a[10])-g*(b[10]-a[10]));
-            t = unit(t-n*dot(t,n))*(det<0 ? -1.0f : 1.0f);
-            v3 bitangent = cross3(n,t)*(det*dot(n,cross3(e,g))<0 ? -1.0f : 1.0f);
-            n = unit((t*(2*m.x-1)+bitangent*(2*m.y-1))*mat[10]+n*(2*m.z-1));
-        }
-    }
-    if (dot(n,d)>0) n=n*(-1);
-    float4 mr = texture_at(p,mat+16,u,v);
-    v3 base = load3(mat)*linear(texture_at(p,mat+12,u,v));
-    v3 glow = load3(mat+4)*linear(texture_at(p,mat+20,u,v))*p.emission;
-    float ao = 1-mat[11]*(1-texture_at(p,mat+28,u,v).x);
-    return {base,n,glow,mat[7]*mr.z,fmaxf(0.055f,mat[8]*mr.y),ao};
-}
-
-__device__ inline v3 background(const Params& p, v3 d) {
-    if (!p.environment) return sky(p.land,(const float*)p.land.lattice,d);
-    float u = (atan2f(d.z,d.x)/(2*pi)+0.5f)*p.env_w;
-    float v = acosf(clampf(d.y,-1,1))*(p.env_h-1)/pi;
-    int x = min((int)u,p.env_w-1), y = min((int)v,p.env_h-1);
-    int nx = (x+1)%p.env_w, ny = min(y+1,p.env_h-1);
-    v3 a = mix(read3(p.environment,y*p.env_w+x),read3(p.environment,y*p.env_w+nx),u-x);
-    v3 b = mix(read3(p.environment,ny*p.env_w+x),read3(p.environment,ny*p.env_w+nx),u-x);
-    return mix(a,b,v-y);
-}
-__device__ inline v3 fresnel(v3 f0, float cosine) {
-    return mix(f0,splat3(1),powf(1-clamp01(cosine),5));
-}
-__device__ inline float smith(float cosine, float k) { return cosine/(cosine*(1-k)+k); }
-
-// GGX with Schlick-Smith masking. The engine's sun colour is irradiance divided by pi.
-__device__ inline v3 brdf(Surface s, v3 view, v3 l) {
-    float nv = fmaxf(0.001f,dot(s.n,view)), nl = clamp01(dot(s.n,l));
-    v3 h = unit(view+l);
-    float nh = clamp01(dot(s.n,h)), a2 = sq(sq(s.rough));
-    float distribution = a2 / sq(1+(a2-1)*nh*nh);
-    float k = sq(s.rough+1)*0.125f;
-    v3 f = fresnel(mix(splat3(0.04f),s.base,s.metal),dot(h,view));
-    v3 specular = f*(distribution*smith(nv,k)*smith(nl,k)/(4*nv));
-    return (splat3(1)-f)*s.base*((1-s.metal)*nl)+specular;
-}
-
-__device__ __noinline__ v3 lighting(const Params& p, Surface s, v3 o, v3 view, float time, u32& seed, bool ground) {
+// Single scattering along one segment: one point towards a lamp, one towards the sun and the surroundings.
+__device__ __noinline__ v3 air(const Params& p, v3 o, v3 d, float far, float time, Rng& rng, u32& seed) {
     v3 total = splat3(0);
-    for (int i=ground ? 0 : -1; i<p.lights; ++i) {
-        float distance = 1e8f;
-        v3 l, energy;
-        if (i<0) {
-            v3 sun = load3(p.land.sun);
-            l = unit(sun+disk(sun,p.sun_radius,seed));
-            energy = load3(p.land.sun_color);
-        } else {
-            const float* lamp = p.lamps+11*i;
-            v3 axis = load3(lamp+6);
-            v3 delta = load3(lamp)-o;
-            if (lamp[9]>0) delta = delta+disk(axis,lamp[9],seed);
-            distance = length(delta);
-            l = unit(delta);
-            float emission = lamp[9]>0 ? clamp01(-dot(axis,l)) : 1;
-            if (lamp[10]>-1) emission *= step(lamp[10],fminf(lamp[10]+0.08f,1.0f),-dot(axis,l));
-            energy = load3(lamp+3)*(emission/fmaxf(sq(distance),0.0001f));
+    float sigma = p.haze[0], g = p.haze[1];
+    if (p.lights>0) {
+        float2 pick = rand2(rng);
+        const float* lamp = p.lamps+lamp_size*min((int)(pick.x*p.lights),p.lights-1);
+        float lo = p.haze[7], hi = far;
+        v3 from = o-load3(lamp), axis = load3(lamp+6);
+        float tx = lamp[11], ty = lamp[12];
+        if (tx<=0 && lamp[10]>0.1f) tx = ty = sqrtf(1-sq(lamp[10]))/lamp[10];
+        if (tx>0) {
+            v3 right = unit(cross3(axis,fabsf(axis.y)>0.999f ? mk(1,0,0) : mk(0,1,0))), up = cross3(right,axis);
+            float z = dot(from,axis), dz = dot(d,axis), x = dot(from,right), dx = dot(d,right), y = dot(from,up), dy = dot(d,up);
+            float a[4] = {tx*z-x,tx*z+x,ty*z-y,ty*z+y}, b[4] = {tx*dz-dx,tx*dz+dx,ty*dz-dy,ty*dz+dy};
+            for (int i=0; i<4; ++i) {
+                a[i] += lamp[9];
+                if (fabsf(b[i])<1e-9f) { if (a[i]<0) hi = -1; continue; }
+                float t = -a[i]/b[i];
+                if (b[i]>0) lo = fmaxf(lo,t); else hi = fminf(hi,t);
+            }
         }
-        if (dot(s.n,l)<=0 || dot(energy,energy)<1e-9f) continue;
-        if (trace(p,o,l,distance,time,seed,true).face>=0) continue;
-        if (i<0 && p.land.near_height) energy=energy*shadow(p.land,(const float*)p.land.cast_height,o,l);
-        total = total+energy*(ground ? splat3(dot(s.n,l)) : brdf(s,view,l));
-    }
-    return total;
-}
-
-__device__ __noinline__ v3 paint(const Params& p, Hit hit, v3 pos, v3 d, float time, u32& seed) {
-    Surface s = surface(p,hit,d,time);
-    v3 o = pos+s.n*0.00025f, view = d*(-1);
-    v3 direct = lighting(p,s,o,view,time,seed,false);
-    v3 xy = disk(s.n,1,seed);
-    v3 diffuse = xy+s.n*sqrtf(fmaxf(0,1-dot(xy,xy)));
-    Hit occ = trace(p,o,diffuse,1.2f,time,seed,false);
-    float ao = s.ao*(occ.face<0 ? 1 : 0.24f+0.76f*occ.t/1.2f);
-    v3 ambient = p.environment ? background(p,diffuse) :
-        (load3(p.land.zenith)*0.8f+load3(p.land.horizon)*0.5f)*(0.55f+0.45f*s.n.y);
-    v3 reflected = d+s.n*(2*dot(s.n,view));
-    v3 glossy = unit(reflected+disk(reflected,sq(s.rough),seed));
-    v3 radiance = background(p,glossy);
-    if (dot(glossy,s.n)>0) {
-        Hit bounce = trace(p,o,glossy,1e6f,time,seed,false);
-        if (bounce.face>=0) {
-            Surface b = surface(p,bounce,glossy,time);
-            radiance = b.glow+b.base*(ambient+load3(p.land.sun_color)*clamp01(dot(b.n,load3(p.land.sun))));
+        if (hi>lo) {
+            // Samples crowd where the ray passes closest to the lamp.
+            float nearest = -dot(from,d), gap = fmaxf(length(from+d*nearest),1e-4f);
+            float a = atanf((lo-nearest)/gap), b = atanf((hi-nearest)/gap);
+            float s = gap*tanf(a+(b-a)*pick.y), t = nearest+s, density = gap/((b-a)*(gap*gap+s*s));
+            v3 at = o+d*t, l;
+            float distance, unused;
+            v3 light = lamp_sample(p,lamp,at,rand2(rng),l,distance,unused);
+            if (top_channel(light)>0)
+                total = light*visible(p,at,l,distance*0.9995f,time,seed)*(wisps(p,at)*sigma*phase(dot(l,d),g)*expf(-sigma*t)*p.lights/density);
         }
     }
-    v3 f = fresnel(mix(splat3(0.04f),s.base,s.metal),dot(view,s.n));
-    v3 indirect = (splat3(1)-f)*s.base*ambient*(1-s.metal)+f*radiance*(1-0.65f*s.rough);
-    return s.glow+direct+indirect*(ao*p.ambient);
+    v3 sun = load3(p.land.sun_color);
+    bool sunny = top_channel(sun)>0, open = p.env_total>0 && p.env_gain>0;
+    if (sunny || open) {
+        float reach = fminf(far,1e4f), share = 1-expf(-sigma*reach);
+        float t = -logf(1-rand1(rng)*share)/sigma;
+        v3 at = o+d*t;
+        share *= wisps(p,at);
+        if (sunny) {
+            Basis b = basis(load3(p.land.sun));
+            float2 r = rand2(rng);
+            float q = p.sun_radius*sqrtf(r.y);
+            v3 l = unit(b.z+b.x*(q*cosf(2*pi*r.x))+b.y*(q*sinf(2*pi*r.x)));
+            total = total+sun*visible(p,at,l,1e9f,time,seed)*(pi*phase(dot(l,d),g)*share);
+        }
+        if (open) {
+            v3 l = background_sample(p,rand2(rng),rand2(rng));
+            float density = background_density(p,l);
+            if (density>0) total = total+background(p,l)*visible(p,at,l,1e9f,time,seed)*(phase(dot(l,d),g)*share/density);
+        }
+    }
+    return total*load3(p.haze+4);
 }
 
-__device__ __noinline__ v3 landscape(const Params& p, v3 o, v3 d, float t, float time, u32& seed) {
+__device__ v3 landscape(const Params& p, v3 o, v3 d, float t, float time, Rng& rng, u32& seed) {
     const Land& l = p.land;
     const float* grid = (const float*)l.near_height;
     v3 pos = o+d*t;
     if (height(l,grid,pos.x,pos.z)<(t>180 ? 0.5f : 0.06f)) return water(l,grid,o,d,t);
-    v3 sun = load3(l.sun);
-    v3 point = pos+mk(0,0.002f,0);
-    float vis = trace(p,point,unit(sun+disk(sun,p.sun_radius,seed)),1e8f,time,seed,true).face<0 ? 1 : 0;
-    Surface ground = {};
-    ground.n = mk(0,1,0);
-    v3 fill = lighting(p,ground,point,d*(-1),time,seed,true);
-    v3 xy = disk(ground.n,1,seed);
-    Hit occ = trace(p,point,xy+ground.n*sqrtf(fmaxf(0,1-dot(xy,xy))),0.45f,time,seed,false);
-    float ao = occ.face<0 ? 1 : 0.35f+0.65f*occ.t/0.45f;
-    return shade(l,grid,(const float*)l.near_material,(const float*)l.cast_height,pos,t,vis,fill)*ao;
+    v3 point = pos+mk(0,0.002f,0), fill = splat3(0);
+    float2 r = rand2(rng);
+    Basis b = basis(load3(l.sun));
+    float q = p.sun_radius*sqrtf(r.y);
+    float vis = luma(visible(p,point,unit(b.z+b.x*(q*cosf(2*pi*r.x))+b.y*(q*sinf(2*pi*r.x))),1e8f,time,seed));
+    for (int i=0; i<p.lights; ++i) {
+        v3 dir;
+        float distance, unused;
+        v3 light = lamp_sample(p,p.lamps+lamp_size*i,point,rand2(rng),dir,distance,unused)*(1/pi);
+        if (dir.y>0 && top_channel(light)>1e-5f) fill = fill+light*visible(p,point,dir,distance*0.9995f,time,seed)*dir.y;
+    }
+    r = rand2(rng);
+    Hit near_by;
+    bool closed = trace(p,point,mk(sqrtf(r.x)*cosf(2*pi*r.y),sqrtf(1-r.x),sqrtf(r.x)*sinf(2*pi*r.y)),0.45f,time,seed,near_by,0);
+    return shade(l,grid,(const float*)l.near_material,(const float*)l.cast_height,pos,t,vis,fill)*(closed ? 0.35f+0.65f*near_by.t/0.45f : 1.0f);
 }
 
-__device__ inline v3 sample(const Params& p, v3 o, v3 d, float time, u32& seed, float& depth) {
-    const Land& l = p.land;
-    float ground = l.near_height ? march(l,(const float*)l.near_height,o,d,true) : -1;
-    bool terrain = ground>=0 && ground<9000;
-    Hit hit = trace(p,o,d,terrain ? ground : 1e9f,time,seed,false);
-    depth = hit.t*dot(d,load3(l.cam.forward));
-    v3 color;
-    if (hit.face>=0) color = paint(p,hit,o+d*hit.t,d,time,seed);
-    else if (terrain) color = landscape(p,o,d,ground,time,seed);
-    else color = background(p,d);
-    if (l.fog_density<=0) return color;
-    float dist = fminf(hit.t,9000.0f);
-    float trans = expf(-fmaxf(l.fog_falloff==0 ? l.fog_density*dist : fog_depth(l,o.y,d.y,dist),0.0f));
-    if (hit.face<0 && !terrain) trans=1-(1-trans)*(1-step(0,0.22f,d.y));
-    v3 haze = load3(l.fog)+load3(l.sun_color)*(0.12f*powf(clamp01(dot(d,load3(l.sun))),8));
-    return mix(haze,color,trans);
+__device__ inline void drawn_state(const Params& p, const Hit& hit, v3 o, v3 d, float focal, Seen& seen) {
+    bool solid = hit.face>=0;
+    v3 pos = o+d*(solid ? hit.t : 60.0f);
+    float angle = atan2f(pos.z-p.reveal[2],pos.x-p.reveal[0]);
+    float line = 0, wired = step(0,p.reveal[6],p.reveal[4]-angle);
+    if (solid && wired>0) {
+        float r[12];
+        rows(p.instances+instance_size*hit.instance,0,r);
+        float scale = 1/sqrtf(r[0]*r[0]+r[1]*r[1]+r[2]*r[2]);
+        float4 a = p.triangles[3*hit.face+1], b = p.triangles[3*hit.face+2];
+        v3 e1 = mk(a.x,a.y,a.z)*scale, e2 = mk(b.x,b.y,b.z)*scale;
+        float area = length(cross3(e1,e2)), w = 1-hit.u-hit.v;
+        float edge = fminf(hit.u*area/length(e2),fminf(hit.v*area/length(e1),w*area/length(e2-e1)));
+        line = 1-step(0.35f,1.1f,edge*focal/hit.t);
+    }
+    seen.wire = mk(line*wired,wired,step(0,p.reveal[6],p.reveal[5]-angle));
+}
+
+// Radiance along one camera ray. `excess` holds what single bright samples had above the limit.
+__device__ __noinline__ v3 follow(const Params& p, v3 o, v3 d, float time, Rng& rng, u32& seed, Seen& seen, v3& excess) {
+    const Land& land = p.land;
+    v3 total = splat3(0), weight = splat3(1);
+    // `density` is that of the last scattering, for weighting lights found by chance; a negative one counts them in full.
+    float density = -1;
+    bool blurred = false, sharp = false, split = false, known = false;
+    v3 from = o, eye = o, gaze = d;
+    float first = 1e9f;
+    excess = splat3(0);
+    seen.albedo = splat3(1); seen.normal = d*(-1); seen.wire = splat3(0); seen.depth = 1e9f;
+    v3 tint = splat3(1);
+    for (int bounce=0; bounce<=p.bounces; ++bounce) {
+        v3 before = total;
+        Hit hit;
+        float ground = land.near_height ? march(land,(const float*)land.near_height,o,d,bounce==0) : -1;
+        bool terrain = ground>=0 && ground<9000;
+        bool solid = trace(p,o,d,terrain ? ground : 1e9f,time,seed,hit,0);
+        float far = solid ? hit.t : terrain ? ground : 1e9f;
+        if (bounce==0) {
+            first = far;
+            seen.depth = far*dot(d,load3(land.cam.forward));
+            if (p.reveal[6]>0) drawn_state(p,hit,o,d,land.cam.focal,seen);
+        }
+        // A lamp with a size can be met by chance, or seen when it asks to be.
+        for (int i=0; i<p.lights; ++i) {
+            const float* lamp = p.lamps+lamp_size*i;
+            if (lamp[9]<=0 || (bounce==0 && lamp[13]<=0) || (blurred && !sharp && density<0)) continue;
+            v3 axis = load3(lamp+6), delta = load3(lamp)-o;
+            float facing = -dot(axis,d);
+            if (facing<=1e-4f) continue;
+            float t = -dot(delta,axis)/facing;
+            v3 miss = d*t-delta;
+            if (t<=1e-4f || t>=far || dot(miss,miss)>sq(lamp[9])) continue;
+            float share = 1;
+            if (density>=0) {
+                float chosen = lamp_choice(p,from,i)*(1-mesh_share(p));
+                share = balance(density,chosen*t*t/(facing*pi*sq(lamp[9])));
+            }
+            total = total+weight*lamp_colour(p,lamp,o)*(share/sq(lamp[9]));
+            far = t;
+            solid = terrain = false;
+            hit.face = -2;
+        }
+        if (p.haze[0]>0) {
+            if (!blurred) total = total+weight*air(p,o,d,far,time,rng,seed);
+            weight = weight*expf(-p.haze[0]*fminf(far,1e4f));
+        }
+        Surface s;
+        bool stop = false;
+        if (solid) {
+            s = surface(p,hit,o+d*hit.t,d,time);
+            if (top_channel(s.glow)>0 && !(blurred && !sharp && density<0)) {
+                float share = 1;
+                if (density>=0 && s.emit>0 && p.emitter_total>0)
+                    share = balance(density,mesh_share(p)*s.emit/p.emitter_total*hit.t*hit.t/fmaxf(-dot(s.ng,d),1e-4f));
+                total = total+weight*s.glow*share;
+            }
+        } else {
+            stop = true;
+            if (terrain) total = total+weight*landscape(p,o,d,ground,time,rng,seed);
+            else if (hit.face!=-2 && !(blurred && !sharp && density<0)) {
+                float seen_by_chance = density>=0 && p.env_total>0 ? balance(density,background_density(p,d)) : 1.0f;
+                total = total+weight*background(p,d)*seen_by_chance;
+                if (density<0 && p.environment && dot(d,load3(land.sun))>cosf(p.sun_radius))
+                    total = total+weight*load3(land.sun_color)*(1/fmaxf(sq(p.sun_radius),1e-9f));
+            }
+        }
+        if (!stop) {
+            v3 pos = o+d*hit.t, view = d*(-1);
+            if (s.thick && s.back && s.glass>0) weight = weight*mk(expf(-s.absorb.x*hit.t),expf(-s.absorb.y*hit.t),expf(-s.absorb.z*hit.t));
+            bool clear = s.glass>0 && rand1(rng)<s.glass;
+            if (!known) {
+                if (bounce==0) seen.normal = s.n;
+                if (clear) tint = tint*s.base;
+                else { seen.albedo = tint*(s.base*(1-s.metal)+s.f0+s.thin); known = true; }
+            }
+            if (clear) {
+                d = glass(p,s,view,rng,weight,split);
+                o = off(pos,dot(d,s.ng)>0 ? s.ng : s.ng*(-1));
+                if (blurred) density = -1;
+            } else {
+                Layers k = layers(p,s,fmaxf(dot(s.n,view),0.001f));
+                total = total+weight*direct(p,s,k,pos,view,time,rng,seed);
+                v3 l = scatter(s,k,view,rng,sharp);
+                v3 f = evaluate(s,k,view,l,density);
+                if (density<=0) stop = true;
+                else {
+                    weight = weight*f*(1/density);
+                    from = pos;
+                    o = side(s,pos,l);
+                    d = l;
+                    blurred = true;
+                }
+            }
+            if (bounce>=3) {
+                float keep = fminf(top_channel(weight),0.95f);
+                if (rand1(rng)>=keep) stop = true;
+                else weight = weight*(1/keep);
+            }
+        }
+        if (bounce>0) {
+            v3 added = total-before;
+            float bright = top_channel(added);
+            if (bright>p.clamp) {
+                v3 kept = added*(p.clamp/bright);
+                excess = excess+(added-kept)*fminf(1,40*p.clamp/fmaxf(top_channel(added),1e-9f));
+                total = before+kept;
+            }
+        }
+        if (stop || top_channel(weight)<=0) break;
+    }
+    if (land.fog_density>0) {
+        float dist = fminf(first,9000.0f);
+        float through = expf(-fmaxf(land.fog_falloff==0 ? land.fog_density*dist : fog_depth(land,eye.y,gaze.y,dist),0.0f));
+        if (first>=9000) through = 1-(1-through)*(1-step(0,0.22f,gaze.y));
+        v3 haze = load3(land.fog)+load3(land.sun_color)*(0.12f*powf(clamp01(dot(gaze,load3(land.sun))),8));
+        total = mix(haze,total,through);
+    }
+    return total;
+}
+
+// A point of the iris. Towards the corners the far end of the barrel cuts it into a cat's eye.
+__device__ inline v3 iris(const Params& p, float fx, float fy, Rng& rng) {
+    float x = 0, y = 0;
+    for (int i=0; i<12; ++i) {
+        float2 r = rand2(rng);
+        float q = sqrtf(r.y), a = 2*pi*r.x;
+        if (p.blades>=3) {
+            // Straight blades with slightly rounded edges.
+            float wedge = 2*pi/p.blades, in = a-wedge*floorf(a/wedge)-wedge/2;
+            float flat = cosf(wedge/2)/cosf(in);
+            q *= flat+(1-flat)*0.35f;
+            a += p.blade_turn;
+        }
+        x = q*cosf(a); y = q*sinf(a);
+        if (p.cat_eye<=0 || sq(x+fx*p.cat_eye)+sq(y+fy*p.cat_eye)<1) break;
+    }
+    return mk(x*p.aperture,y*p.aperture,0);
 }
 } // namespace film
 
+// Share of light a rough mirror gives back, for a reflectance of f0*x+y: 32 angles by 32 roughnesses.
+extern "C" __global__ void model_table(const film::Params* p) {
+    using namespace film;
+    int x = blockIdx.x*blockDim.x+threadIdx.x, y = blockIdx.y*blockDim.y+threadIdx.y;
+    if (x>=32 || y>=32) return;
+    float c = (x+0.5f)/32, a = sq(fmaxf(y/31.0f,0.02f));
+    v3 view = mk(sqrtf(1-c*c),0,c);
+    float lv = lambda(c,a), e0 = 0, e1 = 0;
+    const int n = 4096;
+    for (int i=0; i<n; ++i) {
+        v3 h = visible_normal(view,a,make_float2((i+0.5f)/n,unit_float(__brev(i))));
+        v3 l = h*(2*dot(h,view))-view;
+        if (l.z<=0) continue;
+        float g = (1+lv)/(1+lv+lambda(l.z,a)), f = schlick(0,dot(h,view));
+        e0 += g*(1-f); e1 += g*f;
+    }
+    p->table[2*(32*y+x)] = e0/n;
+    p->table[2*(32*y+x)+1] = e1/n;
+}
+
+// Adds `batch` samples per pixel. A frame takes several launches, so the desktop stays alive.
 extern "C" __global__ void models(const film::Params* params) {
     using namespace film;
     const Params& p = *params;
@@ -256,49 +283,139 @@ extern "C" __global__ void models(const film::Params* params) {
     int i = y*w+x;
     const Camera& a = p.land.cam;
     const Camera& b = p.closing;
-    v3 sum = splat3(0);
+    v3 sum = splat3(0), excess = splat3(0), albedo = splat3(0), normal = splat3(0), wire = splat3(0);
     float closest = 1e9f;
-    // The sequence is fixed in pixel space. No history or jitter from an earlier shot.
+    // The sequence belongs to the pixel. Every frame can be drawn alone, in any order.
     u32 pixel = mix32(i+1337);
-    float rotation = rand01(pixel);
-    for (int s=0; s<p.samples; ++s) {
-        u32 seed = mix32(pixel+s*0xa511e9b3u);
-        float time = (s+rand01(seed))/p.samples;
+    for (int s=p.first; s<p.first+p.batch; ++s) {
+        Rng rng = {pixel,(u32)s,0};
+        u32 seed = hash2(pixel,s);
+        float2 at = rand2(rng);
+        float time = rand1(rng);
         v3 eye = mix(load3(a.eye),load3(b.eye),time);
         v3 forward = unit(mix(load3(a.forward),load3(b.forward),time));
         v3 right = unit(mix(load3(a.right),load3(b.right),time));
         v3 up = unit(cross3(right,forward));
-        float dx = x+rand01(seed)-0.5f*w, dy = 0.5f*h-y-rand01(seed);
+        // A tent over neighbouring pixels: softer than a box, like a real sensor behind glass.
+        float jx = at.x<0.5f ? sqrtf(2*at.x)-1 : 1-sqrtf(2-2*at.x), jy = at.y<0.5f ? sqrtf(2*at.y)-1 : 1-sqrtf(2-2*at.y);
+        float dx = x+0.5f+jx*0.8f-0.5f*w, dy = 0.5f*h-y-0.5f-jy*0.8f;
         float focal = a.focal+(b.focal-a.focal)*time;
         v3 target = (forward+(right*dx+up*dy)*(1/focal))*p.focus;
-        float angle = 2*pi*(rotation+s*0.61803399f);
-        float r = p.aperture*sqrtf(rand01(seed));
-        v3 lens = (right*cosf(angle)+up*sinf(angle))*r;
-        float depth;
-        v3 color = film::sample(p,eye+lens,unit(target-lens),time,seed,depth);
-        closest = fminf(closest,depth);
+        v3 q = p.aperture>0 ? iris(p,dx*2/w,dy*2/w,rng) : splat3(0);
+        v3 lens = right*q.x+up*q.y, more;
+        Seen seen;
+        v3 color = follow(p,eye+lens,unit(target-lens),time,rng,seed,seen,more);
+        if (!(color.x+color.y+color.z<1e20f)) continue;
+        closest = fminf(closest,seen.depth);
         sum = sum+color;
+        excess = excess+more;
+        albedo = albedo+seen.albedo;
+        normal = normal+seen.normal;
+        wire = wire+seen.wire;
     }
-    write3(p.accumulation,i,sum*(1.0f/p.samples));
-    ((float*)p.land.depth)[i] = closest;
+    float* depth = (float*)p.land.depth;
+    if (p.first>0) {
+        sum = sum+read3(p.sum,i); excess = excess+read3(p.excess,i); albedo = albedo+read3(p.albedo,i);
+        normal = normal+read3(p.normal,i); wire = wire+read3(p.wire,i);
+        closest = fminf(closest,depth[i]);
+    }
+    write3(p.sum,i,sum); write3(p.excess,i,excess); write3(p.albedo,i,albedo); write3(p.normal,i,normal); write3(p.wire,i,wire);
+    depth[i] = closest;
 }
 
-// Spatial cross-bilateral resolve. Never mix neighbouring frames, even for the same camera.
-extern "C" __global__ void model_filter(const film::Params* p) {
+// The light above the limit, shared out over a patch too wide and faint to see: across, then down.
+__device__ inline void spread(const film::Params* p, const float* from, float* to, int dx, int dy) {
+    const int reach = 64;
+    int x = blockIdx.x*blockDim.x+threadIdx.x, y = blockIdx.y*blockDim.y+threadIdx.y, w = p->land.w, h = p->land.h;
+    if (x>=w || y>=h) return;
+    v3 sum = splat3(0);
+    float total = 0;
+    for (int k=-reach; k<=reach; ++k) {
+        float share = expf(-4.5f*k*k/(float)(reach*reach));
+        sum = sum+read3(from,(u64)min(h-1,max(0,y+k*dy))*w+min(w-1,max(0,x+k*dx)))*share;
+        total += share;
+    }
+    write3(to,(u64)y*w+x,sum*(1/total));
+}
+extern "C" __global__ void model_spread_x(const film::Params* p) { spread(p,p->excess,(float*)p->land.color,1,0); }
+extern "C" __global__ void model_spread_y(const film::Params* p) { spread(p,(const float*)p->land.color,p->excess,0,1); }
+
+// Means, with the texture divided out.
+extern "C" __global__ void model_resolve(const film::Params* p) {
     int x = blockIdx.x*blockDim.x+threadIdx.x, y = blockIdx.y*blockDim.y+threadIdx.y;
     int w = p->land.w, h = p->land.h;
     if (x>=w || y>=h) return;
     int i = y*w+x;
-    const float* z = (const float*)p->land.depth;
-    v3 center = read3(p->accumulation,i), total = splat3(0);
-    float weight = 0;
-    for (int v=-2; v<=2; ++v) for (int u=-2; u<=2; ++u) {
-        int j = min(h-1,max(0,y+v))*w+min(w-1,max(0,x+u));
-        v3 color = read3(p->accumulation,j);
-        float delta = dot(color-center,color-center)/(0.004f+dot(center,center));
-        float k = expf(-0.36f*(u*u+v*v)-fabsf(z[i]-z[j])*80/fmaxf(1,z[i])-delta*5);
-        total = total+color*k;
-        weight += k;
+    float k = 1.0f/p->samples;
+    v3 albedo = read3(p->albedo,i)*k, c = (read3(p->sum,i)+read3(p->excess,i))*k;
+    write3(p->albedo,i,albedo);
+    write3(p->normal,i,read3(p->normal,i)*k);
+    write3(p->sum,i,mk(c.x/(albedo.x+0.04f),c.y/(albedo.y+0.04f),c.z/(albedo.z+0.04f)));
+}
+
+// The texture back on the denoised light, and the page of source over what the sweep has undone.
+extern "C" __global__ void model_compose(const film::Params* p) {
+    int x = blockIdx.x*blockDim.x+threadIdx.x, y = blockIdx.y*blockDim.y+threadIdx.y, i = y*p->land.w+x;
+    if (x>=p->land.w || y>=p->land.h) return;
+    v3 c = read3((const float*)p->land.color,i)*(read3(p->albedo,i)+0.04f);
+    if (p->reveal[6]>0) {
+        v3 share = read3(p->wire,i)*(1.0f/p->samples);
+        float glow = film::luma(c)*p->code_gain;
+        glow = glow/(1+glow);
+        // Wire over the dark, then letters as bright as the light they stand in.
+        v3 drawn = mk(0.0032f,0.0034f,0.0038f)*share.y+mk(0.95f,0.90f,0.80f)*(share.x*(0.10f+0.9f*glow));
+        c = c*(1-share.y)+drawn;
+        float ink = 0;
+        int row = y+(int)floorf(p->code_y);
+        if (p->code && row>=0 && row<p->code_h && x<p->code_w) ink = p->code[2*((u64)row*p->code_w+x)];
+        v3 typed = mk(0.0028f,0.0030f,0.0034f)+mk(1.0f,0.93f,0.80f)*(ink*(0.07f+1.1f*glow));
+        c = c*(1-share.z)+typed*share.z;
     }
-    write3((float*)p->land.color,i,total*(1/weight));
+    write3((float*)p->land.color,i,c);
+}
+
+// Dust that catches the light. Each speck is lit by the lamps and the sun where it floats, and drawn as the disc its
+// distance from the focus makes of it: path tracing would need thousands of samples to find them.
+extern "C" __global__ void model_motes(const film::Params* params) {
+    using namespace film;
+    const Params& p = *params;
+    int x = blockIdx.x*blockDim.x+threadIdx.x, y = blockIdx.y*blockDim.y+threadIdx.y, i = y*512+x;
+    if (x>=512 || i>=(int)p.motes[6]) return;
+    u32 h = mix32(i*2+77u), seed = h;
+    float r[6];
+    for (int k=0; k<6; ++k) { h = mix32(h+0x9e3779b9u); r[k] = unit_float(h); }
+    float t = p.land.t;
+    v3 at = mk(r[0]+(t*(r[3]-0.35f)*0.022f+0.010f*sinf(t*0.7f+r[4]*40))/p.motes[3],r[1]+(-t*(0.004f+0.010f*r[4])+0.008f*sinf(t*0.5f+r[3]*40))/p.motes[4],
+        r[2]+(t*(r[5]-0.5f)*0.022f)/p.motes[5]);
+    at = load3(p.motes)+mk((at.x-floorf(at.x))*p.motes[3],(at.y-floorf(at.y))*p.motes[4],(at.z-floorf(at.z))*p.motes[5]);
+    const Camera& c = p.land.cam;
+    v3 to = at-load3(c.eye);
+    float z = dot(to,load3(c.forward)), distance = length(to);
+    if (z<0.06f) return;
+    float px = p.land.w*0.5f+dot(to,load3(c.right))*c.focal/z-0.5f, py = p.land.h*0.5f-dot(to,load3(c.up))*c.focal/z-0.5f;
+    float disc = sqrtf(sq(p.aperture*c.focal*fabsf(z-p.focus)/(z*p.focus))+0.64f);
+    if (disc>70 || px<-disc || py<-disc || px>p.land.w+disc || py>p.land.h+disc) return;
+    v3 ray = to*(1/distance), light = splat3(0), l;
+    Rng rng = {seed,(u32)(t*240),0};
+    for (int k=0; k<p.lights; ++k) {
+        float far, density;
+        v3 e = lamp_sample(p,p.lamps+lamp_size*k,at,rand2(rng),l,far,density);
+        if (top_channel(e)>0) light = light+e*visible(p,at,l,far*0.9995f,0.5f,seed)*phase(dot(l,ray),p.haze[1]);
+    }
+    v3 sun = load3(p.land.sun_color);
+    if (top_channel(sun)>0) light = light+sun*visible(p,at,load3(p.land.sun),1e9f,0.5f,seed)*(pi*phase(dot(load3(p.land.sun),ray),p.haze[1]));
+    // Flakes turn over as they fall and flash.
+    float flash = 0.35f+1.3f*powf(0.5f+0.5f*sinf(t*(1.5f+5*r[4])+r[3]*60),4), radius = p.motes[7]*(0.35f+0.65f*r[5]*r[5]);
+    v3 glow = light*(flash*p.motes[8]*pi*sq(radius*c.focal/distance)/(pi*disc*disc));
+    if (!(top_channel(glow)>1e-6f)) return;
+    const float* depth = (const float*)p.land.depth;
+    float* image = (float*)p.land.color;
+    for (int v=max(0,(int)floorf(py-disc)); v<=min(p.land.h-1,(int)ceilf(py+disc)); ++v)
+        for (int u=max(0,(int)floorf(px-disc)); u<=min(p.land.w-1,(int)ceilf(px+disc)); ++u) {
+            float q = sqrtf(sq(u-px)+sq(v-py)), cover = clamp01(disc+0.5f-q);
+            int at_pixel = v*p.land.w+u;
+            if (cover<=0 || depth[at_pixel]<z) continue;
+            cover *= 0.75f+0.25f*sq(q/disc);
+            atomicAdd(image+3*at_pixel,glow.x*cover); atomicAdd(image+3*at_pixel+1,glow.y*cover); atomicAdd(image+3*at_pixel+2,glow.z*cover);
+        }
 }

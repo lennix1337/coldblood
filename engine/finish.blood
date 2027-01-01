@@ -12,6 +12,9 @@ pub struct Grade {
     pub grain: f32 = 0.022,
     pub bloom: f32 = 0.12,
     pub lift: f32 = 0.0,
+    /// A film response, whose bright colours pale instead of clipping. The bloom is then a share of all light,
+    /// spread as glass spreads it, rather than light added over the brightest parts.
+    pub film: bool = false,
 }
 
 priv fn Engine.wide(mut engine: Engine, radius: f32, exposure: f32, threshold: f32, first: bool) needs { Native } fails { Failure } {
@@ -36,7 +39,11 @@ fn Engine.blur(mut engine: Engine, radius: f32) needs { Native } fails { Failure
 
 /// Bloom, filmic curve, colour, vignette and grain: linear light to 8-bit display bytes.
 pub fn Engine.finish(mut engine: Engine, grade: Grade, number: u64, fade: f32 = 1.0) needs { Native } fails { Failure } {
-    if grade.bloom != 0.0 {
+    if grade.bloom != 0.0 && grade.film {
+        engine.wide(8.0, grade.exposure * 0.5, 0.0, true)?
+        engine.wide(36.0, grade.exposure * 0.3, 0.0, false)?
+        engine.wide(150.0, grade.exposure * 0.2, 0.0, false)?
+    } else if grade.bloom != 0.0 {
         engine.wide(14.0, grade.exposure, 0.9, true)?
         engine.wide(48.0, grade.exposure, 0.9, false)?
     }
@@ -45,7 +52,7 @@ pub fn Engine.finish(mut engine: Engine, grade: Grade, number: u64, fade: f32 = 
         w: engine.width.to_i32(), h: engine.height.to_i32(), seed: (number * 7919 + 11).to_u32(),
         exposure: grade.exposure, bloom_amount: grade.bloom, saturation: grade.saturation, contrast: grade.contrast,
         vignette: grade.vignette, grain: grade.grain, lift: grade.lift, fade,
-        shadow: grade.shadow.array(), light: grade.light.array(),
+        shadow: grade.shadow.array(), light: grade.light.array(), film: if grade.film { 1.0 } else { 0.0 },
     }
     engine.gpu.grade(engine.kernels.grade, p, engine.width, engine.height)?
 }

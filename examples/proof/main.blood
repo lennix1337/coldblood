@@ -1,0 +1,56 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace proof
+
+fn ball(at: coldblood.Vec3, r: f32, move material: coldblood.Material) -> coldblood.Mesh {
+    let profile: Vec<[f32; 2]> = []
+    for i in 0u64..65u64 {
+        let a = 3.14159265 * i.to_f32() / 64.0
+        profile.push([if i == 0 || i == 64 { 0.0 } else { r * std.f32.sin(a) }, -r * std.f32.cos(a)])
+    }
+    let mesh = coldblood.Mesh { material }
+    mesh.lathe(profile.view_of(), 128, true)
+    for i in 0u64..mesh.points.len() { mesh.points[i] = mesh.points[i].add(at) }
+    mesh
+}
+
+fn white(rough: f32, metal: f32, glass: f32, coat: f32, solid: bool) -> coldblood.Material {
+    coldblood.Material { rough, metal, glass, coat, solid }
+}
+
+fn furnace(mut engine: coldblood.Engine, assets: str, out: str) needs { coldblood.Native, std.sys.Fs, std.sys.Process } fails { coldblood.Failure, std.sys.IoError } {
+    let cast = coldblood.Cast { hdr: "$assets/white.hdr", instances: [], denoise: false }
+    let kinds = [white(0.5, 0.0, 0.0, 0.0, false), white(0.05, 1.0, 0.0, 0.0, false), white(0.3, 1.0, 0.0, 0.0, false), white(1.0, 1.0, 0.0, 0.0, false),
+        white(0.02, 0.0, 1.0, 0.0, true), white(0.4, 0.0, 1.0, 0.0, true), white(0.6, 0.0, 0.0, 1.0, false), white(0.1, 0.0, 0.0, 0.0, false)]
+    let actors: Vec<coldblood.Instance> = []
+    for i in 0u64..8u64 {
+        cast.meshes.push(ball(coldblood.v3((i % 4).to_f32() * 1.1 - 1.65, 0.55 - 1.1 * (i / 4).to_f32(), 0.0), 0.5, move kinds[i].clone()))
+        cast.instances.push(i)
+        actors.push(coldblood.Instance { model: i, at: coldblood.v3(0.0, 0.0, 0.0) })
+    }
+    let models = coldblood.Models.cast(mut engine, cast)?
+    let lens = coldblood.Lens { f_stop: 0.0, mm: 50.0 }
+    let eye = coldblood.v3(0.0, 0.0, 6.5)
+    let cam = lens.camera(eye, coldblood.v3(0.0, 0.0, 0.0), engine.width)
+    let none = coldblood.v3(0.0, 0.0, 0.0)
+    let look = coldblood.Look { sun: coldblood.v3(0.0, 1.0, 0.0), sun_color: none, zenith: none, horizon: none, fog: none, fog_density: 0.0 }
+    engine.draw_models(models, actors.view_of(), [], coldblood.Exposure { lens, open: cam.clone(), close: cam, samples: 256, bounces: 64, ambient: 0.4 }, look, 0.0)?
+    engine.finish(coldblood.Grade { vignette: 0.0, grain: 0.0, bloom: 0.0 }, 0)?
+    engine.read_frame()?
+    std.sys.Fs.write(out, engine.frame_bytes().to_vec())?
+    models.close(mut engine)?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let engine = coldblood.Engine.open(coldblood.Format { width: 960, height: 540, fps: 24 }, coldblood.Tools.from_args(args))?
+    furnace(mut engine, coldblood.option(args, "--assets", "assets"), coldblood.option(args, "--raw", "furnace.rgb"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try { run(std.os.args().view_of())?; 0u8 } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("proof: $what ($code)"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 }
+        }
+    }
+}
