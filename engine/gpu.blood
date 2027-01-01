@@ -40,6 +40,7 @@ extern service Cuda {
     @indirect fn to_host(fp: u64, @ptr to: [u8], from: u64, bytes: u64) -> i32
     @indirect fn to_host_f32(fp: u64, @ptr to: [f32], from: u64, bytes: u64) -> i32
     @indirect fn free(fp: u64, address: u64) -> i32
+    @indirect fn to_device_vector(fp: u64, to: u64, from: VectorParams, bytes: u64) -> i32
     @indirect fn to_device_composite(fp: u64, to: u64, from: CompParams, bytes: u64) -> i32
     @indirect fn to_device_image(fp: u64, to: u64, from: ImageParams, bytes: u64) -> i32
     @indirect fn module_load(fp: u64, mut module: u64, @ptr image: [u8]) -> i32

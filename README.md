@@ -79,6 +79,19 @@ This is a first version. The list of what is missing is below.
 - **Animated maps:** load GeoJSON countries, fly between places in Mercator or equal-area projection, draw moving routes,
   and blend the existing globe into a tilted map. See [The Atlantic Crossing](examples/map).
 - **Output:** any frame size and frame rate per scene; H.264 by NVENC in bt709.
+- **2D shapes:** antialiased paths with holes, per-corner radii, linear, radial, conic and picture
+  paints, strokes with caps, joins, dashes and partial drawing, soft shadows, frosted glass, nested
+  clips, groups, shape morphing, SVG path data and simple SVG files.
+- **Type:** wrapped and aligned paragraphs with mixed styles, titles drawn from outlines (sharp at any
+  zoom), reveals by letter, word or line, rolling counters, typewriter, highlighted code, pictures
+  inline. Left to right only.
+- **Motion:** easings, springs, keyframe tracks, stagger, beat times and a 2D camera that never shows
+  past the edge of its scene.
+- **Interface pieces:** phone and browser frames, cursor, controls, lists, cards, chat, notification,
+  charts, stickers, confetti, social post, vertical feed, comments and end card. See the
+  [app launch ad](examples/app-ad) and the [sheet of every piece](examples/pieces).
+- **Hand-drawn:** wobbly outlines and hatching, handwriting and TeX formulas written stroke by stroke,
+  chalk or pen. See the [whiteboard explainer](examples/whiteboard).
 
 The example uses the landscape, smoke, finish, text and timeline. The other parts draw and mix a 106 second
 documentary that is not in this repository; they have no example yet.
