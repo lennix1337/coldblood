@@ -72,8 +72,8 @@ documentary that is not in this repository; they have no example yet.
 
 ## Not there yet
 
-Video input, compositing of layers over filmed clips, subtitles, animated maps, loading 3D models
-(the solids are built in code), playing or recording audio. Linux, macOS and non-NVIDIA cards are not
+Video input, compositing of layers over filmed clips, subtitles, animated maps, playing or
+recording audio. Models with compressed geometry, material extensions or extra UV sets. Linux, macOS and non-NVIDIA cards are not
 supported.
 
 ## Build
