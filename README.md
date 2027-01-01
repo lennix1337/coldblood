@@ -8,6 +8,8 @@ writes H.264.
 kept the memory of past frames: on a 12 GB card, one long render spilled over and held 24 GB of system
 memory. Coldblood draws the same shot with no Python and no PyTorch, and the [frames match](#compare).
 
+[![Watch the 29-second film: Coldblood against the Python renderer](compare/film.jpg)](https://github.com/lennix1337/coldblood/releases/download/film/coldblood-film.mp4)
+
 ## Speed
 
 The 105 second documentary (3149 frames, 1920x1080, 30 fps, 19 shots), drawn by both renderers on an
