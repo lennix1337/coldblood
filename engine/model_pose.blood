@@ -18,14 +18,13 @@ priv fn transform_vertex(m: [f64; 16], p: Vec3, n: Vec3) -> (Vec3, Vec3) {
 
 priv fn pose(asset: MeshAsset, actor: Instance, dt: f32, mut vertices: Vec<f32>, start: u64, closing: bool)
     fails { gltf.Error, Failure } {
+    validate_animation(asset, actor)?
     let doc = asset.doc.clone()
     if actor.clip >= 0 {
-        if actor.clip.to_u64() >= doc.animations.len() { fail Failure { what: "unknown animation clip" } }
         stride.sample(mut doc, asset.buffers.view_of(), actor.clip.to_u64(), actor.time + dt * actor.speed)?
     }
     let world = if actor.track >= 0 {
-        if actor.track.to_u64() >= asset.tracks.len() || actor.clip >= 0 { fail Failure { what: "invalid motion track or simultaneous clip" } }
-        asset.tracks[actor.track.to_u64()].pose((actor.time + dt * actor.speed).to_f64())
+        asset.tracks[actor.track.to_u64()].pose((actor.time + dt * actor.speed).to_f64())?
     } else { gltf.world_matrices(doc)? }
     let angle = actor.yaw.to_f64() * 0.5
     let at = actor.at.add(actor.velocity.scale(dt))

@@ -3,26 +3,32 @@
 Build with Blood 0.0.30 from this directory. No GPU is needed. The three input files stay outside Git.
 
 ```sh
+set -e
 mkdir -p ../../bin
 blood build stridecheck.main -o ../../bin/stridecheck
 cd ../../bin
 for name in Fox CesiumMan CesiumMilkTruck; do
   curl -fL "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/$name/glTF-Binary/$name.glb" -o "$name.glb"
 done
-./stridecheck --dump > poses.txt
+sha256sum -c - <<'HASHES'
+d97044e701822bac5a62696459b27d7b375aada5de8574ed4362edbba94771f7  Fox.glb
+b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9  CesiumMan.glb
+09371b34608116de5842d23abe260bf11acf3e1554daf334a647eb566eee5c49  CesiumMilkTruck.glb
+HASHES
+./stridecheck
 ```
 
-Omit `--dump` for metrics only. The optional stream is one frame per line at 30 fps: model, clip, slope,
-curvature, 120 Hz tick, root XYZ and one column-major matrix per node. The check samples every tick, not
-just the exported ones. It runs six seconds per shot, including acceleration and braking. The 12% grade is
-along world Z; the curved paths change heading during the climb.
+Each six-second shot includes acceleration and braking. Check every 120 Hz tick and halfway between ticks
+through `Track.pose`, including the half-tick shutter close at 24 fps with a 180-degree shutter. The fox
+walks and runs on flat ground, turns uphill on a 12% grade and crosses a 12% side slope.
 
-The Fox fixture uses the original position, joint and weight accessors 0, 2 and 3. Each paw's stance markers
-come from its low backward sweep, including the two front **hand** joints. Measure the largest 3D displacement
-of any skinned sole vertex (bottom 2 cm in bind space) from first touch, across each contact. Test penetration
-on the full paw through the swing too. A missing paw, fewer than two sustained contacts, 10 mm of slide,
-more than 10 mm penetration or a planted paw over 10 mm above the ground fails. The root must start and stop
-at rest and turn on each arc. The joint step bound catches discontinuities, not artistic quality.
+Select each foot by bind-space position, not joint order. Fox uses position, joint and weight accessors
+0/2/3; CesiumMan uses 3/1/5. Skin all four influences. Measure the largest 3D displacement of each sole
+vertex (bottom 2 cm) from first touch. Check penetration in the bottom 10 cm throughout swing too.
+A missing sole, fewer than two sustained contacts, 10 mm of slide, more than 10 mm penetration or a planted
+foot over 10 mm above the ground fails. The truck check looks for wheel rotation during cruise, not tire grip.
+The root must start and stop at rest and turn on each arc. The joint step bound catches discontinuities,
+not artistic quality.
 
 Reference: [a real fox in Berlin, 00:35–00:37](https://commons.wikimedia.org/wiki/File:Berlin_Fuchs_Turmstrasse_asv2024-04_video.webm).
 Its torso passes over planted pads; the tail follows the change of direction. The sample's trunk, head and

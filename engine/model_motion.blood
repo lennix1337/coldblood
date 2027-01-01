@@ -12,13 +12,20 @@ pub fn Models.follow(mut cast: Models, model: u64, rig: stride.Rig, path: stride
     cast.assets[model].tracks.push(move track)
 }
 
+priv fn validate_animation(asset: MeshAsset, actor: Instance) fails { Failure } {
+    if actor.track >= 0 && (actor.track.to_u64() >= asset.tracks.len() || actor.clip >= 0) {
+        fail Failure { what: "invalid motion track or simultaneous clip" }
+    }
+    if actor.track >= 0 && asset.tracks[actor.track.to_u64()].frames.is_empty() { fail Failure { what: "empty motion track" } }
+    if actor.clip >= 0 && actor.clip.to_u64() >= asset.doc.animations.len() { fail Failure { what: "unknown animation clip" } }
+}
+
 /// Root for a tracking camera or light at either shutter endpoint.
 pub fn Models.position(cast: Models, actor: Instance, dt: f32) -> Vec3 fails { Failure } {
+    if actor.model >= cast.assets.len() { fail Failure { what: "unknown cast member" } }
+    validate_animation(cast.assets[actor.model], actor)?
     let at = actor.at.add(actor.velocity.scale(dt))
     if actor.track < 0 { return at }
-    if actor.model >= cast.assets.len() || actor.track.to_u64() >= cast.assets[actor.model].tracks.len() {
-        fail Failure { what: "unknown motion track" }
-    }
     let track = cast.assets[actor.model].tracks[actor.track.to_u64()]
     let last = track.frames.len() - 1
     let t = std.f64.clamp((actor.time + dt * actor.speed).to_f64() * stride.HZ, 0.0, last.to_f64())

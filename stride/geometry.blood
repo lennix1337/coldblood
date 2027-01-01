@@ -9,7 +9,7 @@ pub fn Point.times(a: Point, s: f64) -> Point { Point { x: a.x * s, y: a.y * s, 
 priv fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
 pub fn Point.length(a: Point) -> f64 { std.f64.sqrt(a.dot(a)) }
 pub fn Point.unit(a: Point) -> Point { a.times(1.0 / std.f64.max(a.length(), 1e-10)) }
-priv fn Point.cross(a: Point, b: Point) -> Point {
+priv fn cross(a: Point, b: Point) -> Point {
     Point { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
 }
 priv fn column(m: [f64; 16], i: u64) -> Point { Point { x: m[i], y: m[i + 1], z: m[i + 2] } }
@@ -33,17 +33,22 @@ priv fn rotation(axis: Point, angle: f64) -> [f64; 16] {
 priv fn aim(m: [f64; 16], old: Point, target: Point, at: Point) -> [f64; 16] {
     let a = old.unit()
     let b = target.unit()
-    let c = a.cross(b)
+    let c = cross(a, b)
     let w = 1.0 + a.dot(b)
     let n = std.f64.sqrt(c.dot(c) + w * w)
-    if n < 1e-9 { return place(m, at) }
+    if n < 1e-9 {
+        let ref_axis = if std.f64.abs(a.x) < 0.8 { Point { x: 1.0 } } else { Point { y: 1.0 } }
+        let axis = cross(a, ref_axis).unit()
+        let turn = gltf.trs_to_mat4([0.0; 3], [axis.x, axis.y, axis.z, 0.0], [1.0; 3])
+        return place(gltf.mat4_mul(turn, m), at)
+    }
     let r = gltf.trs_to_mat4([0.0; 3], [c.x / n, c.y / n, c.z / n, w / n], [1.0; 3])
     place(gltf.mat4_mul(r, m), at)
 }
 
 /// Law of cosines. The pole fixes the bend plane even as the source
 /// straightens. For an overextended reach, share the excess between bones.
-priv fn solve(mut world: Vec<[f64; 16]>, leg: Leg, target: Point, pole: Point) {
+priv fn solve(doc: gltf.Document, mut world: Vec<[f64; 16]>, leg: Leg, target: Point, pole: Point) {
     let a = origin(world[leg.hip])
     let b = origin(world[leg.knee])
     let c = origin(world[leg.ankle])
@@ -61,6 +66,6 @@ priv fn solve(mut world: Vec<[f64; 16]>, leg: Leg, target: Point, pole: Point) {
     let soft = reach * reach * 0.004
     let height = std.f64.sqrt(0.5 * (h2 + std.f64.sqrt(h2 * h2 + soft * soft)))
     let knee = a.add(axis.times(along)).add(bend.times(height))
-    world[leg.hip] = aim(world[leg.hip], upper, knee.sub(a), a)
-    world[leg.knee] = aim(world[leg.knee], lower, target.sub(knee), knee)
+    adjust(doc, mut world, leg.hip, leg.knee, upper, knee.sub(a), a)
+    adjust(doc, mut world, leg.knee, leg.ankle, lower, target.sub(knee), knee)
 }

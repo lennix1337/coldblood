@@ -7,7 +7,8 @@ pub struct Track { pub speed: f64, pub period: f64, pub frames: Vec<Frame> = [] 
 
 /// Linear between fixed steps, as for vertices during exposure. World matrices
 /// already include path placement and unit conversion.
-pub fn Track.pose(track: Track, time: f64) -> Vec<[f64; 16]> {
+pub fn Track.pose(track: Track, time: f64) -> Vec<[f64; 16]> fails { gltf.Error } {
+    if track.frames.is_empty() || !std.f64.is_finite(time) { fail gltf.Error.new(.InvalidValue, "empty motion track or invalid time", 0) }
     let last = track.frames.len() - 1
     let index = std.f64.clamp(time * HZ, 0.0, last.to_f64())
     let a = index.to_u64()
@@ -25,6 +26,13 @@ pub fn Track.pose(track: Track, time: f64) -> Vec<[f64; 16]> {
 
 priv fn validate(r: Rig, doc: gltf.Document, path: Path, ground: Ground) fails { gltf.Error } {
     let n = doc.nodes.len()
+    for x in [r.scale, r.cadence, r.roll_speed, path.seconds, path.ramp, path.hold, path.yaw, path.curvature,
+              path.x, path.z, path.idle_offset, ground.half] {
+        if !std.f64.is_finite(x) { fail gltf.Error.new(.InvalidValue, "non-finite motion parameter", 0) }
+    }
+    for h in ground.height {
+        if !std.f32.is_finite(h) { fail gltf.Error.new(.InvalidValue, "non-finite ground height", 0) }
+    }
     if !(path.ramp > 0.0 && path.seconds >= path.ramp * 2.0 && path.hold >= 0.0 && path.seconds + path.hold <= 3600.0 && r.scale > 0.0 && r.cadence > 0.0)
         || ground.res == 0 || ground.res > 4294967295 || ground.height.len() != ground.res * ground.res || !(ground.half > 0.0) {
         fail gltf.Error.new(.InvalidValue, "invalid path, scale or height field", 0)
@@ -32,12 +40,13 @@ priv fn validate(r: Rig, doc: gltf.Document, path: Path, ground: Ground) fails {
     for l in r.legs {
         if l.hip >= n || l.knee >= n || l.ankle >= n || l.foot >= n || !doc.nodes[l.hip].children.contains(l.knee)
             || !doc.nodes[l.knee].children.contains(l.ankle) || (l.foot != l.ankle && !doc.nodes[l.ankle].children.contains(l.foot))
+            || !std.f64.is_finite(l.bend) || !std.f64.is_finite(l.lift)
             || !(l.strike >= 0.0 && l.strike < 1.0 && l.stance > 0.0 && l.stance < 1.0 && l.lift >= 0.0) {
             fail gltf.Error.new(.InvalidValue, "invalid leg chain or contact interval", l.foot)
         }
     }
     for w in r.wheels {
-        if w.node >= n || !(w.radius > 0.0) { fail gltf.Error.new(.InvalidValue, "invalid wheel", w.node) }
+        if w.node >= n || !std.f64.is_finite(w.radius) || !(w.radius > 0.0) { fail gltf.Error.new(.InvalidValue, "invalid wheel", w.node) }
     }
     for s in r.springs {
         if s.node >= n || s.tip >= n || !doc.nodes[s.node].children.contains(s.tip)
@@ -56,6 +65,17 @@ priv fn carry(doc: gltf.Document, mut world: Vec<[f64; 16]>, node: u64, delta: [
         world[k] = gltf.mat4_mul(delta, world[k])
         for child in doc.nodes[k].children { pending.push(child) }
         i += 1
+    }
+}
+
+/// Apply the rigid correction only to the branches outside the IK chain.
+/// The next joint still needs its original world transform for its own solve.
+priv fn adjust(doc: gltf.Document, mut world: Vec<[f64; 16]>, node: u64, next: u64, old: Point, target: Point, at: Point) {
+    let turn = aim(gltf.mat4_identity(), old, target, Point {})
+    let delta = place(turn, at.sub(transform(turn, origin(world[node]))))
+    world[node] = gltf.mat4_mul(delta, world[node])
+    for child in doc.nodes[node].children {
+        if child != next { carry(doc, mut world, child, delta) }
     }
 }
 
@@ -82,21 +102,22 @@ priv fn anchor(path: Path, track: Track, ground: Ground, start: f64, stance: f64
     let mid = if start <= 0.0 { 0.0 } else if start + stance >= path.seconds { path.seconds } else { start + stance * 0.5 }
     let frame = path.frame(path.clock(mid) * track.speed, ground)
     let p = transform(frame, rest)
-    p.y = ground.at(p.x, p.z) + rest.y
-    place(frame, p)
+    surface(ground, p.x, p.z, column(frame, 8))
 }
 
 priv fn feet(r: Rig, doc: gltf.Document, rest: [[f64; 16]], path: Path, ground: Ground,
     track: Track, t: f64, weight: f64, body: [f64; 16], mut frame: Frame) {
     for l in r.legs {
-        let phase = wrap(t / track.period - l.strike, 1.0)
-        let start = t - phase * track.period
+        let cycle = std.f64.floor(t / track.period - l.strike)
+        let start = (cycle + l.strike) * track.period
         let stance = l.stance * track.period
         let base = origin(rest[l.foot]).times(r.scale)
         let a = anchor(path, track, ground, start, stance, base)
         let b = anchor(path, track, ground, start + track.period, stance, base)
         // Trim incomplete swings at the path ends so both holds stand at rest.
-        let lift_off = std.f64.max(start + stance, 0.0)
+        // A contact spanning both holds must release before the path ends.
+        let spans = start <= 0.0 && start + stance >= path.seconds
+        let lift_off = if spans { path.seconds * 0.25 } else { std.f64.max(start + stance, 0.0) }
         let touch = std.f64.min(start + track.period, path.seconds)
         let u = std.f64.clamp((t - lift_off) / std.f64.max(touch - lift_off, 1e-8), 0.0, 1.0)
         let k = u * u * (3.0 - 2.0 * u)
@@ -106,9 +127,10 @@ priv fn feet(r: Rig, doc: gltf.Document, rest: [[f64; 16]], path: Path, ground: 
         let swing = weight * 16.0 * u * u * (1.0 - u) * (1.0 - u)
         let source = origin(frame.world[l.foot])
         paw = paw.add(source.sub(paw).times(swing * 0.75))
-        let floor = ground.at(paw.x, paw.z) + base.y
+        // The bind height is along the normal; project it onto world Y at fixed XZ.
+        let floor = ground.at(paw.x, paw.z) + base.y / std.f64.max(1e-8, a[5] + (b[5] - a[5]) * k)
         paw.y = floor + swing * std.f64.max(l.lift, source.y - floor)
-        frame.planted.push(u == 0.0)
+        frame.planted.push(u == 0.0 || u == 1.0)
         let facing = a
         for j in 0u64..12u64 { facing[j] = (a[j] + (b[j] - a[j]) * k) * r.scale }
         let ankle = paw
@@ -119,10 +141,10 @@ priv fn feet(r: Rig, doc: gltf.Document, rest: [[f64; 16]], path: Path, ground: 
             ankle = paw.add(up.times(1.0 - weight).add(old.times(weight)).unit().times(old.length()))
         }
         let pole = column(body, 8).times(l.bend)
-        solve(mut frame.world, l, ankle, pole)
+        solve(doc, mut frame.world, l, ankle, pole)
         if l.ankle != l.foot {
             let old = origin(frame.world[l.foot]).sub(origin(frame.world[l.ankle]))
-            frame.world[l.ankle] = aim(frame.world[l.ankle], old, paw.sub(ankle), ankle)
+            adjust(doc, mut frame.world, l.ankle, l.foot, old, paw.sub(ankle), ankle)
         }
         // Use the bind sole rather than the clip's rotating wrist as the
         // contact surface. Carry toe descendants from the same bind frame.
@@ -143,8 +165,10 @@ pub fn bake(r: Rig, doc: gltf.Document, buffers: [Vec<u8>], path: Path, ground: 
     let rest = gltf.world_matrices(doc)?
     let period = if r.legs.is_empty() { 1.0 } else { duration(doc, buffers, r.cycle)? }
     let idle = if r.idle >= 0 { duration(doc, buffers, r.idle.to_u64())? } else { 1.0 }
-    let track = Track { period: period / r.cadence, speed: r.speed(doc, buffers, period)? * r.cadence }
-    if !(track.speed > 0.0) { fail gltf.Error.new(.InvalidValue, "expected forward travel along +Z", 0) }
+    let track = Track { period: period / r.cadence, speed: speed(r, doc, buffers, period)? * r.cadence }
+    if !(track.speed > 0.0 && std.f64.is_finite(track.speed) && track.period > 0.0 && std.f64.is_finite(track.period)) {
+        fail gltf.Error.new(.InvalidValue, "expected finite cycle and forward travel along +Z", 0)
+    }
     let tips = Vec.filled<Tip>(r.springs.len(), Tip { now: Point {}, before: Point {} })
     let moving = doc.clone()
     for i in 0u64..=std.f64.ceil((path.seconds + path.hold) * HZ).to_u64() {

@@ -61,11 +61,18 @@ pub fn Path.frame(p: Path, d: f64, ground: Ground) -> [f64; 16] {
         else { (std.f64.cos(p.yaw) - std.f64.cos(yaw)) / p.curvature })
     let z = p.z + (if std.f64.abs(p.curvature) < 1e-8 { d * std.f64.cos(p.yaw) }
         else { (std.f64.sin(yaw) - std.f64.sin(p.yaw)) / p.curvature })
-    let dx = std.f64.sin(yaw) * 0.1
-    let dz = std.f64.cos(yaw) * 0.1
-    let rise = ground.at(x + dx, z + dz) - ground.at(x - dx, z - dz)
-    let tilt = rotation(Point { x: 1.0 }, -std.f64.atan2(rise, 0.2))
-    place(gltf.mat4_mul(rotation(Point { y: 1.0 }, yaw), tilt), Point { x, y: ground.at(x, z), z })
+    surface(ground, x, z, Point { x: std.f64.sin(yaw), z: std.f64.cos(yaw) })
+}
+
+/// Reconstruct the two terrain tangents locally, including the cross slope.
+priv fn surface(g: Ground, x: f64, z: f64, heading: Point) -> [f64; 16] {
+    let e = std.f64.min(0.01, g.half / g.res.to_f64())
+    let dx = (g.at(x + e, z) - g.at(x - e, z)) / (2.0 * e)
+    let dz = (g.at(x, z + e) - g.at(x, z - e)) / (2.0 * e)
+    let up = Point { x: -dx, y: 1.0, z: -dz }.unit()
+    let front = Point { x: heading.x, y: dx * heading.x + dz * heading.z, z: heading.z }.unit()
+    let right = cross(up, front).unit()
+    [right.x, right.y, right.z, 0.0, up.x, up.y, up.z, 0.0, front.x, front.y, front.z, 0.0, x, g.at(x, z), z, 1.0]
 }
 
 priv fn duration(doc: gltf.Document, buffers: [Vec<u8>], clip: u64) -> f64 fails { gltf.Error } {
@@ -82,7 +89,7 @@ priv fn duration(doc: gltf.Document, buffers: [Vec<u8>], clip: u64) -> f64 fails
 priv fn wrap(t: f64, period: f64) -> f64 { t - std.f64.floor(t / period) * period }
 
 /// Least squares constant speed from each planted interval's backward travel.
-pub fn Rig.speed(r: Rig, doc: gltf.Document, buffers: [Vec<u8>], period: f64) -> f64 fails { gltf.Error } {
+priv fn speed(r: Rig, doc: gltf.Document, buffers: [Vec<u8>], period: f64) -> f64 fails { gltf.Error } {
     if r.legs.is_empty() { return r.roll_speed }
     let pose = doc.clone()
     let sum: f64 = 0.0
