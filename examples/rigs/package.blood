@@ -1,5 +1,0 @@
-Package {
-    name: "rigs"
-    version: "0.1.0"
-    deps: [Dep { name: "stride", source: .Path { path: "../../stride" } }]
-}
