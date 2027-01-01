@@ -80,7 +80,7 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage,
     let t = frame.t.to_f32()
     let (lamp, lid, sea, _) = take_at(t)
     // The lens arrives on the picture and the picture takes over, then gives the room back.
-    let inside = coldblood.anim(t, 6.15, 0.3, .InOutCubic) - coldblood.anim(t, 13.5, 0.25, .InOutCubic)
+    let inside = coldblood.anim(t, 6.34, 0.16, .InOutCubic) - coldblood.anim(t, 13.5, 0.25, .InOutCubic)
     ebb(mut art, stage.faces, t, sea)?
     engine.paint(mut art)?
     if inside < 1.0 {

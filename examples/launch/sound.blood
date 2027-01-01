@@ -25,7 +25,7 @@ fn strike(mut into: Vec<f32>, noise: [f32], at: f64, gain: f64, tone: f64, decay
         let t = i.to_f64() / 48000.0
         let ring = std.f64.sin(TAU * tone * t) + 0.6 * std.f64.sin(TAU * tone * 2.31 * t) * std.f64.exp(-t / (decay * 0.5))
         let rough = noise[(from * 7 + i) % noise.len()].to_f64() * std.f64.exp(-t / (decay * 0.12))
-        into[from + i] += (gain * std.f64.min(t * 4000.0, 1.0) * std.f64.exp(-t / decay) * (0.5 * ring + 0.8 * rough)).to_f32()
+        into[from + i] += (2.4 * gain * std.f64.min(t * 4000.0, 1.0) * std.f64.exp(-t / decay) * (0.5 * ring + 0.8 * rough)).to_f32()
     }
 }
 
@@ -104,7 +104,10 @@ fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoEr
         let sent = Vec.filled<f32>(count, 0.0f32)
         for i in 0u64..count { sent[i] = music[i] * 0.8 + close[i] * 0.35 }
         let wet = coldblood.convolve(sent, soft)
-        for i in 0u64..count { wet[i] = wet[i] * 0.55 + close[i] * 0.6 + music[i] * 0.55 }
+        for i in 0u64..count {
+            let end = coldblood.smoother((seconds - i.to_f64() / 48000.0) / 1.1)
+            wet[i] = ((wet[i] * 0.55 + close[i] * 0.6 + music[i] * 0.55).to_f64() * end).to_f32()
+        }
         sides.push(wet[0u64..count].to_vec())
     }
     coldblood.write_wav(path, sides[0], sides[1], RATE)?
