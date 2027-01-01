@@ -1,0 +1,111 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The sound of the film, made here: keys, a switch, a lid, water, and a waltz that the lid cuts off.
+namespace launch
+
+const RATE: u64 = 48000
+const TAU: f64 = 6.283185307179586
+/// The first beat of the waltz and the length of a bar: one headline for each bar.
+const DOWNBEAT: f64 = 6.55
+const BAR: f64 = 1.8
+
+fn swell(t: f64, a: f64, b: f64, c: f64, d: f64) -> f64 { coldblood.smoother((t - a) / (b - a)) * (1.0 - coldblood.smoother((t - c) / (d - c))) }
+
+fn hiss(count: u64, seed: u32) -> Vec<f32> {
+    let rng = coldblood.Pcg64.seeded(seed)
+    let out = Vec.filled<f32>(count, 0.0f32)
+    for i in 0u64..count { out[i] = rng.uniform(-1.0, 1.0).to_f32() }
+    out
+}
+
+/// A short hit: damped tones and a breath of noise.
+fn strike(mut into: Vec<f32>, noise: [f32], at: f64, gain: f64, tone: f64, decay: f64) {
+    let from = (at * 48000.0).to_u64()
+    for i in 0u64..(decay * 7.0 * 48000.0).to_u64() {
+        if from + i >= into.len() { break }
+        let t = i.to_f64() / 48000.0
+        let ring = std.f64.sin(TAU * tone * t) + 0.6 * std.f64.sin(TAU * tone * 2.31 * t) * std.f64.exp(-t / (decay * 0.5))
+        let rough = noise[(from * 7 + i) % noise.len()].to_f64() * std.f64.exp(-t / (decay * 0.12))
+        into[from + i] += (gain * std.f64.min(t * 4000.0, 1.0) * std.f64.exp(-t / decay) * (0.5 * ring + 0.8 * rough)).to_f32()
+    }
+}
+
+/// A plucked string: its upper partials die first.
+fn pluck(mut into: Vec<f32>, at: f64, note: f64, gain: f64, length: f64) {
+    let tone = 440.0 * std.f64.pow(2.0, (note - 69.0) / 12.0)
+    let from = (at * 48000.0).to_u64()
+    for i in 0u64..(length * 5.0 * 48000.0).to_u64() {
+        if from + i >= into.len() { break }
+        let t = i.to_f64() / 48000.0
+        let sum = 0.0f64
+        for h in 1u64..8u64 {
+            let n = h.to_f64()
+            sum += std.f64.sin(TAU * tone * n * (1.0 + 0.00025 * n * n) * t) * std.f64.exp(-t * (0.5 + 0.55 * n) / length) / std.f64.pow(n, 1.25)
+        }
+        into[from + i] += (gain * std.f64.min(t * 700.0, 1.0) * sum).to_f32()
+    }
+}
+
+fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = (seconds * 48000.0).to_u64()
+    let noise = hiss(count, 11u32)
+    let rumble = coldblood.Filter.lowpass(160.0, RATE).apply(noise)
+    let wash = coldblood.Filter.bandpass(300.0, 2400.0, RATE).apply(hiss(count, 12u32))
+    let close = Vec.filled<f32>(count, 0.0f32)
+    let music = Vec.filled<f32>(count, 0.0f32)
+    let rng = coldblood.Pcg64.seeded(31u32)
+    // Each take is typed in the third of a second before it.
+    for i in 1u64..AT.len() {
+        let keys = 3u64 + (if i == 3 { 3u64 } else { 0u64 })
+        for k in 0u64..keys {
+            strike(mut close, noise, AT[i].to_f64() - 0.32 + 0.30 * k.to_f64() / keys.to_f64() + rng.uniform(0.0, 0.02), rng.uniform(0.10, 0.17), rng.uniform(900.0, 1500.0), 0.008)
+        }
+        strike(mut close, noise, AT[i].to_f64(), 0.22, 620.0, 0.014)
+    }
+    for at in [AT[1].to_f64() + 0.06, AT[7].to_f64() + 0.06] {
+        strike(mut close, noise, at, 0.42, 1900.0, 0.010)
+        strike(mut close, noise, at + 0.035, 0.30, 320.0, 0.022)
+    }
+    // The lid meets its base.
+    strike(mut close, noise, AT[6].to_f64() + 0.80, 0.60, 105.0, 0.050)
+    strike(mut close, noise, AT[6].to_f64() + 0.81, 0.20, 740.0, 0.018)
+    // The button of the planner.
+    strike(mut close, noise, 10.15, 0.24, 1250.0, 0.012)
+
+    // Three notes when the colour turns; then the waltz they belong to.
+    for (at, note) in [(3.70f64, 66.0f64), (4.30, 69.0), (4.90, 74.0)] { pluck(mut music, at, note, 0.16, 0.9) }
+    let roots: [f64; 4] = [38.0, 35.0, 43.0, 45.0]
+    let chords: [[f64; 6]; 4] = [[62.0, 66.0, 69.0, 74.0, 69.0, 66.0], [62.0, 66.0, 71.0, 74.0, 71.0, 66.0], [62.0, 67.0, 71.0, 74.0, 79.0, 74.0], [64.0, 69.0, 73.0, 76.0, 81.0, 76.0]]
+    let tune: [[f64; 3]; 4] = [[78.0, 81.0, 86.0], [78.0, 81.0, 83.0], [86.0, 83.0, 79.0], [85.0, 88.0, 93.0]]
+    for bar in 0u64..4u64 {
+        let at = DOWNBEAT + BAR * bar.to_f64()
+        let grow = 0.75 + 0.12 * bar.to_f64()
+        pluck(mut music, at, roots[bar], 0.34 * grow, 1.3)
+        pluck(mut music, at, roots[bar] + 12.0, 0.16 * grow, 1.1)
+        for k in 0u64..6u64 { pluck(mut music, at + 0.3 * k.to_f64(), chords[bar][k], 0.10 * grow, 0.7) }
+        for k in 0u64..3u64 { pluck(mut music, at + 0.6 * k.to_f64(), tune[bar][k], 0.10 * grow, 0.9) }
+    }
+    for note in [38.0f64, 50.0, 62.0, 66.0, 69.0, 74.0, 78.0] { pluck(mut music, DOWNBEAT + 4.0 * BAR, note, 0.14, 1.5) }
+    // The same three notes, alone in the dark, one of them home.
+    for (at, note) in [(17.15f64, 66.0f64), (17.55, 69.0), (17.95, 74.0), (17.95, 50.0)] { pluck(mut music, at, note, 0.15, 1.2) }
+
+    for i in 0u64..count {
+        let t = i.to_f64() / 48000.0
+        // The music comes from the laptop: shut it and the tune stops.
+        let shut = 1.0 - coldblood.smoother((t - 15.55) / 0.35) * (if t < 17.1 { 1.0 } else { 0.0 })
+        music[i] = (music[i].to_f64() * shut).to_f32()
+        let surf = 0.10 * swell(t, 3.5, 4.1, 4.3, 5.8) + 0.07 * swell(t, 5.2, 6.3, 6.6, 8.0) + 0.17 * swell(t, 10.2, 10.9, 11.2, 12.0) + 0.30 * swell(t, 11.9, 12.7, 12.9, 14.6)
+        close[i] += (wash[i].to_f64() * surf + rumble[i].to_f64() * 0.10 * swell(t, 0.0, 0.05, seconds - 0.8, seconds)).to_f32()
+    }
+    let sides: Vec<Vec<f32>> = []
+    for side in 0u64..2u64 {
+        let tail = hiss(RATE * 2, 40u32 + side.to_u32())
+        for i in 0u64..tail.len() { tail[i] *= (0.016 * std.f64.exp(-i.to_f64() / 48000.0 * 4.6)).to_f32() }
+        let soft = coldblood.Filter.lowpass(4200.0, RATE).apply(tail)
+        let sent = Vec.filled<f32>(count, 0.0f32)
+        for i in 0u64..count { sent[i] = music[i] * 0.8 + close[i] * 0.35 }
+        let wet = coldblood.convolve(sent, soft)
+        for i in 0u64..count { wet[i] = wet[i] * 0.55 + close[i] * 0.6 + music[i] * 0.55 }
+        sides.push(wet[0u64..count].to_vec())
+    }
+    coldblood.write_wav(path, sides[0], sides[1], RATE)?
+}

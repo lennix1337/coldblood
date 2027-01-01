@@ -26,6 +26,8 @@ pub struct Models {
     priv environment: u64, priv env_cdf: u64, priv env_w: i32, priv env_h: i32, priv env_total: f32,
     /// Places of the pictures a lamp may project, in the order given to `open`.
     priv slides: Vec<[f32; 4]>,
+    /// Where the pixels of the playing screen start; 0 when the cast has none.
+    priv screen: u64,
     priv denoiser: Option<Denoiser>,
 }
 
@@ -52,7 +54,7 @@ pub fn Models.open(mut engine: Engine, paths: [str], instances: [u64], hdr: str 
 }
 
 pub fn Models.cast(mut engine: Engine, cast: Cast) -> Models needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
-    let atlas = TextureAtlas {}
+    let atlas = TextureAtlas { width: engine.width, height: engine.height }
     // White default material; the first texel keeps an untextured atlas non-empty.
     atlas.pixels.push_bytes([255u8; 4])
     let plain = plain_material()
@@ -119,11 +121,14 @@ pub fn Models.cast(mut engine: Engine, cast: Cast) -> Models needs { Native, std
     let models = Models { assets, trees: [], specs: [], still, room, memory, bytes: total,
         nodes: places[0], triangles: places[1], faces: places[2], vertices: places[3], instances: places[4], emitters: places[5],
         materials: places[6], pixels: places[7], table: places[8], layers: places[9],
-        environment: if env_w == 0 { 0u64 } else { places[10] }, env_cdf: places[11], env_w, env_h, env_total, slides, denoiser: .None }
+        environment: if env_w == 0 { 0u64 } else { places[10] }, env_cdf: places[11], env_w, env_h, env_total, slides, screen: 0, denoiser: .None }
     let sent = try upload_cast(mut engine, models, geometry, atlas, radiance.view_of(), sums.view_of())
     if sent is .Err(error) {
         engine.gpu.free(memory, total)?
         fail error
+    }
+    for i in 0u64..atlas.names.len() {
+        if atlas.names[i] == SCREEN { models.screen = models.pixels + (atlas.places[i][0].to_u64() + 65536 * atlas.places[i][1].to_u64()) * 4 }
     }
     models.trees = geometry.trees
     models.specs = atlas.materials
@@ -178,6 +183,16 @@ priv fn environment_sums(radiance: [u8], w: u64, h: u64) -> (Vec<f32>, f32) {
 pub fn Models.close(move cast: Models, mut engine: Engine) needs { Native } fails { Failure } {
     if cast.denoiser is .Some(d) { engine.gpu.free(d.memory, d.bytes())? }
     engine.gpu.free(cast.memory, cast.bytes)?
+}
+
+/// Puts the finished frame on the materials whose picture is `SCREEN`, for the models drawn after this.
+pub fn Engine.show_on(mut engine: Engine, cast: Models) needs { Native } fails { Failure } {
+    if cast.screen == 0 { fail Failure { what: "no material in the cast shows a screen" } }
+    engine.read_frame()?
+    let count = engine.width * engine.height
+    let rgba = Vec.filled<u8>(count * 4, 255u8)
+    for i in 0u64..count { for c in 0u64..3u64 { rgba[i * 4 + c] = engine.pixels[i * 3 + c] } }
+    engine.gpu.upload_bytes(cast.screen, rgba.view_of())?
 }
 
 /// Full-frame 36 mm gate. Focus in metres; zero f-number selects a pinhole.

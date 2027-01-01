@@ -43,7 +43,7 @@ priv fn decode_texture(bytes: [u8]) -> Picture needs { Native } fails { Failure 
 const MATERIAL_SIZE: u64 = 64
 
 /// Every picture of the cast in one run of texels, and where each file's pictures and materials start.
-priv struct TextureAtlas { pixels: Vec<u8> = [], materials: Vec<f32> = [], names: Vec<str> = [], places: Vec<[f32; 4]> = [] }
+priv struct TextureAtlas { pixels: Vec<u8> = [], materials: Vec<f32> = [], names: Vec<str> = [], places: Vec<[f32; 4]> = [], width: u64 = 0, height: u64 = 0 }
 
 fn TextureAtlas.add(mut atlas: TextureAtlas, image: Picture) -> [f32; 4] {
     let offset = atlas.pixels.len() / 4
@@ -51,11 +51,14 @@ fn TextureAtlas.add(mut atlas: TextureAtlas, image: Picture) -> [f32; 4] {
     [(offset % 65536).to_f32(), (offset / 65536).to_f32(), image.width.to_f32(), image.height.to_f32()]
 }
 
+/// A material whose picture has this name shows the frame `Engine.show_on` copied last: a screen that plays.
+pub const SCREEN: str = "screen:"
+
 /// A picture file, read once however many materials use it.
 fn TextureAtlas.file(mut atlas: TextureAtlas, path: str) -> [f32; 4] needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
     for i in 0u64..atlas.names.len() { if atlas.names[i] == path { return atlas.places[i] } }
-    let bytes = std.sys.Fs.read(path)?
-    let image = decode_texture(bytes.view_of())?
+    let image = if path == SCREEN { Picture { width: atlas.width, height: atlas.height, channels: 4, pixels: Vec.filled<u8>(atlas.width * atlas.height * 4, 128u8) } }
+        else { decode_texture(std.sys.Fs.read(path)?.view_of())? }
     let place = atlas.add(image)
     atlas.names.push(path.clone())
     atlas.places.push(place)

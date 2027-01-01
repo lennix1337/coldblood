@@ -1,0 +1,167 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// A launch video that shows the code it is made of: every change in the picture is one changed value in takes.blood.
+namespace launch
+
+struct Stage { desk: Desk, models: coldblood.Models, faces: Faces, takes: Vec<Vec<str>>, samples: i32, pace: str, facts: str }
+
+/// The common start of two lines and the part that differs, up to the comma.
+fn change(a: str, b: str) -> (str, str, str) {
+    let same = 0u64
+    while same < a.len && same < b.len && a[same..same + 1] == b[same..same + 1] { same += 1 }
+    // Whole values change, never half of one.
+    let from = 0u64
+    for i in 0u64..std.num.min(same + 1, a.len) { if a[i..i + 1] == " " { from = i + 1 } }
+    (a[0u64..from].clone(), a[from..a.len - 1].clone(), b[from..b.len - 1].clone())
+}
+
+fn mono(mut art: coldblood.Artboard, text: str, x: f32, y: f32, style: coldblood.TextStyle) fails { coldblood.Failure } {
+    let runs = coldblood.code_runs(text, style)
+    let block = art.set(runs.view_of())?
+    art.text(block, x, y)
+}
+
+/// The take being typed, over the picture.
+fn editor(mut art: coldblood.Artboard, stage: Stage, t: f32) fails { coldblood.Failure } {
+    let gone = coldblood.anim(t, 5.35, 0.45, .InCubic) - coldblood.anim(t, 12.95, 0.4, .OutCubic) + coldblood.anim(t, 16.95, 0.3, .InCubic)
+    if gone >= 1.0 { return }
+    let now = 0u64
+    for i in 1u64..AT.len() { if t >= AT[i] - 0.34 { now = i } }
+    let area = coldblood.rect(84.0 - 60.0 * gone, 262.0, 640.0, 520.0)
+    let white = coldblood.color(0xFFFFFFu32)
+    let style = coldblood.style(stage.faces.mono, 46.0, white)
+    art.save()
+    art.fade(1.0 - gone)
+    let shape = coldblood.box_path(area, 22.0)
+    art.backdrop(shape, coldblood.solid(coldblood.color(0x0B0D12u32, 0.80)), 40.0)
+    art.stroke(shape, coldblood.solid(white.alpha(0.10)), coldblood.Stroke { width: 1.5 })
+    let _ = art.label("takes.blood", area.x + 36.0, area.y + 50.0, coldblood.style(stage.faces.mono, 25.0, white.alpha(0.50)))?
+    let lines = stage.takes[now]
+    let wide = art.measure("0", style)?
+    for i in 0u64..lines.len() {
+        let x = area.x + 36.0
+        let y = area.y + 82.0 + 66.0 * i.to_f32()
+        let before = if now > 0 { stage.takes[now - 1][i].clone() } else { lines[i].clone() }
+        let marked = (now == 0 && i == 1) || before != lines[i]
+        if !marked { mono(mut art, lines[i], x, y, style)?; continue }
+        // The row glows from the change until its effect has settled.
+        let fresh = 1.0 - coldblood.anim(t, AT[now] + 0.9, 0.5, .InOutCubic)
+        art.block(coldblood.rect(area.x + 14.0, y - 4.0, area.w - 28.0, 62.0), 12.0, coldblood.solid(coldblood.color(0xFFC46Bu32, if now == 0 { 0.13 } else { 0.05 + 0.20 * fresh })))
+        let (start, old, new) = change(before, lines[i])
+        let typed = new.clone()
+        let u = (t - AT[now] + 0.34) / 0.34
+        if now > 0 && u < 1.0 {
+            let n = std.num.min((u * (new.len + 2).to_f32()).to_u64(), new.len)
+            typed = new[0u64..n].clone()
+        }
+        let caret = x + wide * (start.len + typed.len).to_f32()
+        mono(mut art, "$start$typed,", x, y, style)?
+        if fresh > 0.0 || now == 0 { art.block(coldblood.rect(caret - 2.0, y + 4.0, 4.0, 48.0), 2.0, coldblood.solid(coldblood.color(0xFFC46Bu32))) }
+    }
+    let _ = art.label("Each change is a new render.", area.x + 36.0, area.bottom() + 44.0, coldblood.style(stage.faces.regular, 27.0, white.alpha(0.80)))?
+    let _ = art.label(stage.pace, area.x + 36.0, area.bottom() + 80.0, coldblood.style(stage.faces.regular, 27.0, white.alpha(0.80)))?
+    art.restore()
+}
+
+fn shot(t: f32, width: u64) -> (coldblood.Lens, coldblood.Camera) {
+    let (_, _, _, distance) = take_at(t)
+    let (middle, face) = screen_middle(108.0)
+    let k = std.f32.clamp((1.25 - distance) / (1.25 - 0.30), 0.0, 1.0)
+    // From the chair to square in front of the picture, which then fills the frame.
+    let way = blend(coldblood.v3(-0.10 + 0.012 * std.f32.sin(t * 0.5), 0.34, 1.0).unit(), face, coldblood.smoother(k.to_f64() * 1.15).to_f32()).unit()
+    let eye = middle.add(way.scale(distance))
+    let aim = middle.add(coldblood.v3(-0.135, 0.0, 0.0).scale(1.0 - k))
+    let lens = coldblood.Lens { mm: 35.0, f_stop: coldblood.mix(2.8, 5.6, k), focus: distance * 0.985 }
+    (lens, lens.camera(eye, aim, width))
+}
+
+fn blend(a: coldblood.Vec3, b: coldblood.Vec3, k: f32) -> coldblood.Vec3 { a.scale(1.0 - k).add(b.scale(k)) }
+
+fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage, frame: coldblood.Frame) needs { coldblood.Native } fails { coldblood.Failure } {
+    let t = frame.t.to_f32()
+    let (lamp, lid, sea, _) = take_at(t)
+    // The lens arrives on the picture and the picture takes over, then gives the room back.
+    let inside = coldblood.anim(t, 6.15, 0.3, .InOutCubic) - coldblood.anim(t, 13.5, 0.25, .InOutCubic)
+    ebb(mut art, stage.faces, t, sea)?
+    engine.paint(mut art)?
+    if inside < 1.0 {
+        engine.show_on(stage.models)?
+        let actors = stage.desk.actors.clone()
+        for i in stage.desk.lid..(stage.desk.lid + 3) { actors[i].pitch = -lid * 0.017453293 }
+        let warm = coldblood.v3(0.170, 0.100, 0.046)
+        let at = LAMP.add(coldblood.v3(0.0, 0.295, 0.0))
+        let lights: Vec<coldblood.Light> = [
+            // The moon through a tall window, over the shelves and the edge of the desk.
+            coldblood.Light { at: coldblood.v3(-1.5, 1.9, -2.3), color: coldblood.v3(0.62, 0.95, 1.75), direction: coldblood.v3(1.55, -1.3, 1.2), radius: 0.20 },
+        ]
+        if lamp > 0.0 {
+            lights.push(coldblood.Light { at, color: warm.scale(0.17 * lamp), radius: 0.0 })
+            lights.push(coldblood.Light { at: at.add(coldblood.v3(0.0, -0.06, 0.0)), color: warm.scale(1.5 * lamp), direction: coldblood.v3(0.0, -1.0, 0.0), radius: 0.045 })
+        }
+        let (lens, open) = shot(t, engine.width)
+        let (_, close) = shot(t + 0.5 / engine.fps.to_f32(), engine.width)
+        let exposure = coldblood.Exposure { lens, open, close, samples: stage.samples, ambient: 0.075, ambient_tint: coldblood.v3(0.45, 0.66, 1.0), limit: 90.0, bounces: 5,
+            emission: 1.25 * coldblood.smoother((lid / 14.0).to_f64()).to_f32(), dust: 0.25 }
+        let none = coldblood.v3(0.0, 0.0, 0.0)
+        let look = coldblood.Look { sun: coldblood.v3(0.0, 1.0, 0.0), sun_color: none, zenith: none, horizon: none, fog: none, fog_density: 0.0 }
+        engine.draw_models(stage.models, actors.view_of(), lights.view_of(), exposure, look, t.to_f64())?
+        engine.finish(coldblood.Grade { film: true, exposure: 1.3, bloom: 0.05, vignette: 0.30, grain: 0.022, fringe: 1.5, contrast: 1.10, saturation: 1.08 }, frame.number)?
+        if inside > 0.0 {
+            art.push_layer(inside)
+            ebb(mut art, stage.faces, t, sea)?
+            art.pop_layer()
+        }
+    }
+    editor(mut art, stage, t)?
+    if t > 17.0 {
+        let white = coldblood.color(0xFFFFFFu32)
+        let runs: Vec<coldblood.Run> = [coldblood.run("Coldblood", coldblood.style(stage.faces.serif, 148.0, white, -0.03))]
+        let block = art.set(runs.view_of())?
+        art.reveal(block, 92.0, 330.0, coldblood.Reveal { unit: .Letter, entrance: .Rise, at: 0.0, stagger: 0.03, length: 0.5 }, t - 17.15)
+        art.save()
+        art.fade(coldblood.anim(t, 17.7, 0.4))
+        let _ = art.label("Launch videos, written in code.", 98.0, 590.0, coldblood.style(stage.faces.regular, 46.0, white.alpha(0.92)))?
+        art.restore()
+        art.save()
+        art.fade(coldblood.anim(t, 18.0, 0.4))
+        let _ = art.label(stage.facts, 98.0, 652.0, coldblood.style(stage.faces.regular, 29.0, white.alpha(0.66)))?
+        art.restore()
+    }
+    engine.paint(mut art)?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let wav = coldblood.option(args, "--sound", "")
+    if wav.len > 0 {
+        soundtrack(wav.clone(), 19.6)?
+        coldblood.loudness("ffmpeg", wav, "$wav.wav", -14.0, RATE)?
+        return
+    }
+    let engine = coldblood.Engine.open(coldblood.Format { width: 1920, height: 1080, fps: 30 }, coldblood.Tools.from_args(args))?
+    let art = engine.artboard()?
+    let fonts = coldblood.option(args, "--fonts", "C:/Windows/Fonts")
+    let faces = Faces { serif: art.font("$fonts/georgia.ttf")?, bold: art.font("$fonts/seguisb.ttf")?, regular: art.font("$fonts/segoeui.ttf")?, mono: art.font("$fonts/CascadiaMono.ttf")? }
+    let desk = furnish(coldblood.option(args, "--assets", "assets"))?
+    let models = coldblood.Models.cast(mut engine, desk.cast)?
+    let stage = Stage { desk, models, faces, takes: read_takes(coldblood.option(args, "--source", "takes.blood"))?,
+        samples: if coldblood.flag(args, "--rough") { 12i32 } else { 48i32 },
+        pace: coldblood.option(args, "--pace", "The waiting is cut out."), facts: coldblood.option(args, "--facts", " ") }
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "desk", start: 0.0, end: 6.5 },
+        coldblood.Shot { name: "ebb", start: 6.5, end: 13.5 },
+        coldblood.Shot { name: "back", start: 13.5, end: 19.6 },
+    ]
+    coldblood.render(mut engine, shots.view_of(), coldblood.Job.from_args(args)?) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try draw(mut e, mut art, stage, frame)
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try { run(std.os.args().view_of())?; 0u8 } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("launch: $what ($code)"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 }
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("ffmpeg gave no loudness"); 1u8 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 }
+        }
+    }
+}

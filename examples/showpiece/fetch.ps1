@@ -1,4 +1,4 @@
-# Downloads the models, surfaces and sky of this film from Poly Haven (CC0, https://polyhaven.com).
+# Downloads the models, surfaces and skies of this film and of examples/launch from Poly Haven (CC0, https://polyhaven.com).
 #   ./fetch.ps1 -Out assets
 param([string]$Out = "$PSScriptRoot\assets")
 $ErrorActionPreference = 'Stop'
@@ -12,7 +12,7 @@ $models = @{
         'hanging_picture_frame_01', 'marble_bust_01', 'vintage_suitcase', 'brass_goblets', 'vintage_binocular'
 }
 $surfaces = 'beige_wall_001', 'herringbone_parquet', 'brown_leather', 'dirty_carpet'
-$skies = @{ '4k' = 'qwantani_sunset_puresky' }
+$skies = @{ '4k' = 'qwantani_sunset_puresky', 'photo_studio_loft_hall' }
 
 function Save($url, $path) {
     if (Test-Path $path) { return }
