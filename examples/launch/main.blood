@@ -31,9 +31,9 @@ fn project(mut engine: coldblood.Engine, source: coldblood.LayerSource, x: f32, 
     engine.layer(source, coldblood.Layer { pose: coldblood.Transform { x, opacity } })?
 }
 
-/// What plays at `t`, with its middle at `x`.
-fn play(mut engine: coldblood.Engine, mut films: Films, t: f32, x: f32) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
-    let now = t.to_f64()
+/// What plays at `now`, with its middle at `x`. The clips need the whole number: half its digits miss a frame.
+fn play(mut engine: coldblood.Engine, mut films: Films, now: f64, x: f32) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure } {
+    let t = now.to_f32()
     let swap = coldblood.anim(t, 12.1, 0.2, .InOutCubic)
     if t < WHIP + 0.7 { let clip = engine.clip_frame(mut films.blocks, now)?; project(mut engine, clip, x, 1.0)? }
     if t > WHIP && swap < 1.0 {
@@ -122,7 +122,7 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage,
     if full < 1.0 {
         // On the screen of the laptop the planner slides away from the films.
         let slide = coldblood.anim(t, AT[4], 0.45, .InOutCubic)
-        if slide > 0.0 { play(mut engine, mut films, t, 0.0)?; engine.finish_composite()? }
+        if slide > 0.0 { play(mut engine, mut films, frame.t, 0.0)?; engine.finish_composite()? }
         if slide < 1.0 {
             let rest = coldblood.Path.new()
             rest.rectangle(coldblood.rect(0.0, 0.0, 1920.0 * (1.0 - slide), 1080.0))
@@ -138,9 +138,9 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, stage: Stage,
         if full < 1.0 {
             // Both are drawn: the film over a copy of the room.
             let seen = engine.finished()
-            play(mut engine, mut films, t, BESIDE)?
+            play(mut engine, mut films, frame.t, BESIDE)?
             engine.layer(seen, coldblood.Layer { pose: coldblood.Transform { opacity: 1.0 - full } })?
-        } else { play(mut engine, mut films, t, BESIDE)? }
+        } else { play(mut engine, mut films, frame.t, BESIDE)? }
         engine.finish_composite()?
     }
     column(mut art, stage.faces, stage.pages, t, stage.pace, stage.facts)?
