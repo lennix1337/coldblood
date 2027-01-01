@@ -13,6 +13,7 @@ pub struct Planet {
     priv night: u64, priv night_w: u64, priv night_h: u64,
     priv relief: u64, priv relief_w: u64, priv relief_h: u64,
     priv stream: u64,
+    priv bytes: [u64; 3],
     /// Length of the current in degrees of map.
     pub stream_length: f32,
 }
@@ -81,13 +82,22 @@ pub fn Engine.planet(mut engine: Engine, day: Picture, night: Picture, relief: P
     let stream = engine.gpu.alloc(STREAM_W * STREAM_H * 8)?
     let p = PathParams { points, out: stream, count: count.to_i32(), w: STREAM_W.to_i32(), h: STREAM_H.to_i32() }
     engine.gpu.path(engine.kernels.planet_path, p, STREAM_W, STREAM_H)?
+    engine.gpu.free(points, path.len() * 4)?
     let day_buffer = engine.upload_picture(day)?
     let night_buffer = engine.upload_picture(night)?
     let relief_buffer = engine.upload_picture(relief)?
     Planet {
         day: day_buffer, day_w: day.width, day_h: day.height, night: night_buffer, night_w: night.width, night_h: night.height,
         relief: relief_buffer, relief_w: relief.width, relief_h: relief.height, stream, stream_length: total,
+        bytes: [day.pixels.len(), night.pixels.len(), relief.pixels.len()],
     }
+}
+
+pub fn Engine.free_planet(mut engine: Engine, planet: Planet) needs { Native } fails { Failure } {
+    engine.gpu.free(planet.stream, STREAM_W * STREAM_H * 8)?
+    engine.gpu.free(planet.day, planet.bytes[0])?
+    engine.gpu.free(planet.night, planet.bytes[1])?
+    engine.gpu.free(planet.relief, planet.bytes[2])?
 }
 
 priv fn lane_params(lanes: [Lane], at: u64) -> [f32; 7] {

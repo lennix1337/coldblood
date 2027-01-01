@@ -1,0 +1,189 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Sound is mixed at 48 kHz. Times are seconds on the film clock; clip automation is relative to its start.
+namespace coldblood
+
+priv const MIX_RATE: u64 = 48000
+
+/// A linear automation point. Before and after the points, the end values hold.
+pub struct SoundKey { pub at: f64, pub value: f32 }
+
+pub struct SoundClip {
+    pub path: str,
+    pub start: f64,
+    pub source_in: f64 = 0.0,
+    /// Zero uses the remainder of the source. A longer duration needs `looped` to repeat it.
+    pub duration: f64 = 0.0,
+    pub gain_db: f32 = 0.0,
+    pub pan: f32 = 0.0,
+    pub gain: Vec<SoundKey> = [],
+    pub balance: Vec<SoundKey> = [],
+    /// Overlap clips and give them equal fade times for an equal-power crossfade.
+    pub fade_in: f64 = 0.0,
+    pub fade_out: f64 = 0.0,
+    pub looped: bool = false,
+}
+
+pub enum SoundRole { Effect, Voice, Music }
+
+pub struct SoundTrack {
+    pub clips: Vec<SoundClip>,
+    pub role: SoundRole = .Effect,
+    pub low_db: f32 = 0.0,
+    pub high_db: f32 = 0.0,
+    /// Optional impulse-response WAV. The dry path remains at its original sample position.
+    pub room: str = "",
+    pub wet: f32 = 0.15,
+}
+
+pub struct SoundTimeline {
+    pub tracks: Vec<SoundTrack> = [],
+    pub duck_db: f32 = 12.0,
+    pub lufs: f64 = -14.0,
+    pub true_peak: f64 = -1.0,
+}
+
+priv fn samples(seconds: f64) -> u64 { std.f64.round(seconds * MIX_RATE.to_f64()).to_u64() }
+priv fn ratio(db: f32) -> f32 { std.f32.pow(10.0, db / 20.0) }
+priv fn sound_time(t: f64) -> bool { t >= 0.0 && t <= 86400.0 }
+
+priv fn check_sound_keys(keys: [SoundKey]) needs { } fails { Failure } {
+    let last = -1.0
+    for k in keys {
+        if !sound_time(k.at) || k.at <= last || !(k.value >= -120.0 && k.value <= 120.0) {
+            fail Failure { what: "sound keys must be finite and strictly ordered" }
+        }
+        last = k.at
+    }
+}
+
+priv fn sound_value(keys: [SoundKey], at: f64, fallback: f32, mut current: u64) -> f32 {
+    if keys.len() == 0 { return fallback }
+    while current + 1 < keys.len() && at >= keys[current + 1].at { current += 1 }
+    let a = keys[current]
+    if at <= a.at || current + 1 == keys.len() { return a.value }
+    let b = keys[current + 1]
+    a.value + (b.value - a.value) * ((at - a.at) / (b.at - a.at)).to_f32()
+}
+
+priv fn timeline_source(path: str, ffmpeg: str, temp: str) -> StereoSound needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, Failure } {
+    if path.ends_with(".wav") || path.ends_with(".WAV") { return read_pcm_stereo(path, MIX_RATE)? }
+    let _ = run_ffmpeg(ffmpeg, ["-v", "error", "-y", "-i", path.clone(), "-map", "0:a:0", "-ac", "2", "-ar", "$MIX_RATE", "-c:a", "pcm_s16le", temp.clone()])?
+    defer { std.sys.Fs.remove(temp.clone()) catch { _ => {} } }
+    read_pcm_stereo(temp, MIX_RATE)?
+}
+
+priv fn mix_clip(clip: SoundClip, ffmpeg: str, temp: str, mut left: Vec<f32>, mut right: Vec<f32>)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Failure } {
+    if !sound_time(clip.start) || !sound_time(clip.source_in) || !sound_time(clip.duration) || !sound_time(clip.fade_in) || !sound_time(clip.fade_out) {
+        fail Failure { what: "invalid sound clip times: ${clip.path}" }
+    }
+    check_sound_keys(clip.gain.view_of())?
+    check_sound_keys(clip.balance.view_of())?
+    let start = samples(clip.start)
+    if start >= left.len() { return }
+    let pcm = timeline_source(clip.path, ffmpeg, temp)?
+    let offset = samples(clip.source_in)
+    if offset >= pcm.left.len() { fail Failure { what: "sound clip starts past its source: ${clip.path}" } }
+    let source = pcm.left.len() - offset
+    let requested = if clip.duration == 0.0 { source } else { samples(clip.duration) }
+    let length = if clip.looped { requested } else { std.num.min(requested, source) }
+    let first = samples(clip.fade_in).to_f32()
+    let last = samples(clip.fade_out).to_f32()
+    let gain_key = 0u64
+    let pan_key = 0u64
+    for i in 0u64..std.num.min(length, left.len() - start) {
+        let t = i.to_f64() / MIX_RATE.to_f64()
+        let gain = ratio(sound_value(clip.gain.view_of(), t, clip.gain_db, mut gain_key))
+        let pan = std.f32.clamp(sound_value(clip.balance.view_of(), t, clip.pan, mut pan_key), -1.0, 1.0)
+        let a = if first > 0.0 { std.f32.sin(1.5707963 * std.f32.min(i.to_f32() / first, 1.0)) } else { 1.0 }
+        let b = if last > 0.0 { std.f32.sin(1.5707963 * std.f32.min((length - 1 - i).to_f32() / last, 1.0)) } else { 1.0 }
+        let k = gain * a * b
+        let j = offset + i % source
+        left[start + i] += pcm.left[j] * k * std.f32.sqrt(1.0 - std.f32.max(pan, 0.0))
+        right[start + i] += pcm.right[j] * k * std.f32.sqrt(1.0 + std.f32.min(pan, 0.0))
+    }
+}
+
+priv fn track_eq(mut signal: Vec<f32>, low: f32, high: f32) {
+    if low != 0.0 {
+        let bass = Filter.lowpass(180.0, MIX_RATE).apply(signal.view_of())
+        let gain = ratio(low) - 1.0
+        for i in 0u64..signal.len() { signal[i] += gain * bass[i] }
+    }
+    if high != 0.0 {
+        let treble = Filter.highpass(3600.0, MIX_RATE).apply(signal.view_of())
+        let gain = ratio(high) - 1.0
+        for i in 0u64..signal.len() { signal[i] += gain * treble[i] }
+    }
+}
+
+priv fn sound_role(role: SoundRole) -> u64 { match role { .Voice => 0u64, .Music => 1u64, .Effect => 2u64 } }
+
+/// Mixes exactly the number of samples covered by the encoded frames, before the AAC encoder.
+priv fn mix_sound(timeline: SoundTimeline, output: str, ffmpeg: str, frames: u64, fps: u64) needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, Failure } {
+    if !(timeline.lufs >= -70.0 && timeline.lufs <= -5.0 && timeline.true_peak >= -9.0 && timeline.true_peak <= 0.0 && timeline.duck_db >= 0.0 && timeline.duck_db <= 60.0) {
+        fail Failure { what: "invalid loudness, true peak or ducking target" }
+    }
+    let length = samples(frames.to_f64() / fps.to_f64())
+    if length == 0 || length > 536870900u64 { fail Failure { what: "sound duration exceeds the WAV container" } }
+    let left: Vec<f32> = Vec.filled<f32>(length, 0.0)
+    let right: Vec<f32> = Vec.filled<f32>(length, 0.0)
+    let track_left: Vec<f32> = Vec.filled<f32>(length, 0.0)
+    let track_right: Vec<f32> = Vec.filled<f32>(length, 0.0)
+    let duck: Vec<f32> = Vec.filled<f32>(length, 1.0)
+    for pass in 0u64..3u64 {
+        if pass == 1 && timeline.duck_db > 0.0 {
+            let envelope: f32 = 0.0
+            for i in 0u64..length {
+                let level = std.f32.max(std.f32.abs(left[i]), std.f32.abs(right[i]))
+                let wanted = std.f32.clamp((level - 0.008) * 28.0, 0.0, 1.0)
+                envelope += (wanted - envelope) * (if wanted > envelope { 0.00208 } else { 0.00012 })
+                duck[i] = ratio(-timeline.duck_db * envelope)
+            }
+        }
+        for track in timeline.tracks {
+            if sound_role(track.role) != pass { continue }
+            for i in 0u64..length { track_left[i] = 0.0; track_right[i] = 0.0 }
+            for clip in track.clips { mix_clip(clip, ffmpeg, "$output.decode.wav", mut track_left, mut track_right)? }
+            track_eq(mut track_left, track.low_db, track.high_db)
+            track_eq(mut track_right, track.low_db, track.high_db)
+            if track.room.len() > 0 && track.wet != 0.0 {
+                let ir = read_pcm_stereo(track.room, MIX_RATE)?
+                let wet_left = convolve(track_left.view_of(), ir.left.view_of())
+                let wet_right = convolve(track_right.view_of(), ir.right.view_of())
+                for i in 0u64..length { track_left[i] += wet_left[i] * track.wet; track_right[i] += wet_right[i] * track.wet }
+            }
+            for i in 0u64..length {
+                let gain = if pass == 1 { duck[i] } else { 1.0 }
+                left[i] += gain * track_left[i]
+                right[i] += gain * track_right[i]
+            }
+        }
+    }
+    let raw = "$output.raw.wav"
+    write_float_wav(raw, left.view_of(), right.view_of(), MIX_RATE)?
+    defer { std.sys.Fs.remove(raw.clone()) catch { _ => {} } }
+    // AAC can raise reconstructed peaks slightly; keep a small margin before encoding it.
+    normalize_sound(ffmpeg, raw, output, timeline.lufs, std.f64.max(-9.0, timeline.true_peak - 0.3), MIX_RATE, true)?
+}
+
+/// AAC is lossy and can overshoot a WAV limiter. Check the encoded stream, and if it overshoots,
+/// tighten the limiter on the original master and encode again without changing its sample clock.
+priv fn encode_sound(ffmpeg: str, master: str, output: str, ceiling: f64) needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let limit = ceiling - 0.3
+    for attempt in 0u64..4u64 {
+        let filter = if attempt == 0 { "anull" } else { sound_limiter(limit) }
+        let _ = run_ffmpeg(ffmpeg, ["-v", "error", "-y", "-i", master.clone(), "-af", filter, "-ar", "$MIX_RATE",
+            "-c:a", "aac", "-b:a", "256k", output.clone()])?
+        let measured = sound_report(ffmpeg, output, "loudnorm=I=-14:TP=-1:LRA=14")?
+        let text = text_of(measured, "input_tp")?
+        if text == "-inf" { return }
+        let peak = try { std.num.parse_f64(text)? } catch { _ => fail Failure { what: "invalid AAC true peak: $text" } }
+        if peak <= ceiling { return }
+        limit -= peak - ceiling + 0.3
+        if limit < -24.0 { break }
+    }
+    fail Failure { what: "AAC true peak exceeds the mix ceiling of $ceiling dBTP" }
+}

@@ -39,9 +39,9 @@ priv fn decode_texture(bytes: [u8]) -> Picture needs { Native } fails { Failure 
     Picture { width: w.to_u64(), height: h.to_u64(), channels: 4, pixels }
 }
 
-priv struct Atlas { pixels: Vec<u8> = [], materials: Vec<f32> = [] }
+priv struct TextureAtlas { pixels: Vec<u8> = [], materials: Vec<f32> = [] }
 
-priv fn Atlas.materials_for(mut atlas: Atlas, doc: gltf.Document, buffers: [Vec<u8>], folder: str)
+priv fn TextureAtlas.materials_for(mut atlas: TextureAtlas, doc: gltf.Document, buffers: [Vec<u8>], folder: str)
     needs { Native, std.sys.Fs } fails { Failure, gltf.Error, std.sys.IoError } {
     let images: Vec<[f32; 4]> = []
     for i in 0u64..doc.images.len() {
@@ -94,7 +94,7 @@ priv fn triples(attributes: [gltf.Attribute], name: str, doc: gltf.Document, buf
     []
 }
 
-priv fn load_model(path: str, mut atlas: Atlas) -> MeshAsset needs { Native, std.sys.Fs } fails { gltf.Error, Failure, std.sys.IoError } {
+priv fn load_model(path: str, mut atlas: TextureAtlas) -> MeshAsset needs { Native, std.sys.Fs } fails { gltf.Error, Failure, std.sys.IoError } {
     let limits = gltf.Limits.default()
     let raw = std.sys.Fs.read(path)?
     let (doc, bin) = if raw.len() >= 4 && raw[0] == 'g' && raw[1] == 'l' && raw[2] == 'T' && raw[3] == 'F' {

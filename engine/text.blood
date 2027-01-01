@@ -188,31 +188,44 @@ priv fn soften(source: [f32], w: u64, h: u64, radius: f32) -> Vec<f32> {
     out
 }
 
+priv struct LabelLayout { glyphs: Vec<(text.font.GlyphId, f32)>, advance: f32 }
+
+priv fn label_layout(face: text.font.Face, value: str, scale: f32, spacing: u64) -> LabelLayout {
+    let total: f32 = 0.0
+    let glyphs: Vec<(text.font.GlyphId, f32)> = []
+    let prev: Option<text.font.GlyphId> = .None
+    for c in value.chars() {
+        let id = face.glyph_id(c) ?? text.font.GlyphId.NOTDEF
+        if prev is .Some(left) { total += face.kern_advance(left, id).to_f32() * scale }
+        glyphs.push((id, total))
+        total += face.advance_width(id).to_f32() * scale + spacing.to_f32()
+        prev = .Some(id)
+    }
+    LabelLayout { glyphs, advance: total }
+}
+
+priv fn text_advance(font: Font, value: str, size: u64, spacing: u64) -> f32 fails { Failure } {
+    let face = try { text.font.Face.from_bytes(font.bytes.view_of())? } catch { e => fail Failure { what: text.font.Error.message(e) } }
+    label_layout(face, value, size.to_f32() / face.metrics().units_per_em.to_f32(), spacing).advance
+}
+
 /// Rasterizes `value` at `size` pixels with `spacing` extra pixels after each character.
 pub fn Engine.label(mut engine: Engine, font: Font, value: str, size: u64, spacing: u64 = 1) -> Mark needs { Native } fails { Failure } {
     let face = try { text.font.Face.from_bytes(font.bytes.view_of())? } catch { e => fail Failure { what: text.font.Error.message(e) } }
     let metrics = face.metrics()
     let scale = size.to_f32() / metrics.units_per_em.to_f32()
     let ascent = std.f32.ceil(metrics.ascent.to_f32() * scale)
-    let total: f32 = 0.0
-    let glyphs: Vec<(text.font.GlyphId, f32)> = []
-    for c in value.chars() {
-        let id = face.glyph_id(c) ?? text.font.GlyphId.NOTDEF
-        // Hinted advances are whole pixels.
-        let advance = std.f32.round(face.advance_width(id).to_f32() * scale)
-        glyphs.push((id, advance))
-        total = total + advance + spacing.to_f32()
-    }
-    let width = total.to_u64() + 24
+    let layout = label_layout(face, value, scale, spacing)
+    let width = std.f32.ceil(layout.advance).to_u64() + 24
     let height = size * 3 / 2 + 24
     let pen = Pen {
         raster: Raster { width: width + 2, height, cells: Vec.filled<f32>((width + 2) * height, 0.0) },
         scale, ox: 12.0, oy: 12.0 + ascent, x: 0.0, y: 0.0, sx: 0.0, sy: 0.0,
     }
     let scratch = text.font.Scratch.new()
-    for (id, advance) in glyphs {
+    for (id, x) in layout.glyphs {
+        pen.ox = 12.0 + x
         try { face.outline_into(id, mut scratch, mut pen)? } catch { e => fail Failure { what: text.font.Error.message(e) } }
-        pen.ox = pen.ox + advance + spacing.to_f32()
     }
     let covered = pen.raster.coverage()
     let ink: Vec<f32> = Vec.with_capacity<f32>(width * height)
@@ -235,12 +248,20 @@ pub fn Engine.label(mut engine: Engine, font: Font, value: str, size: u64, spaci
 
 /// Composites a label on the finished frame; x, y is its top-left corner. `color` is 8-bit sRGB.
 pub fn Engine.stamp(mut engine: Engine, mark: Mark, x: i64, y: i64, alpha: f32, color: Vec3 = Vec3 { x: 236.0, y: 232.0, z: 224.0 }) needs { Native } fails { Failure } {
+    stamp_range(mut engine, mark, x, y, alpha, color, 0, 0, color)?
+}
+
+priv fn stamp_range(mut engine: Engine, mark: Mark, x: i64, y: i64, alpha: f32, color: Vec3, lo: i32, hi: i32, highlight: Vec3) needs { Native } fails { Failure } {
     if alpha <= 0.0 { return }
     let cx = std.num.max(0i64, std.num.min(x, engine.width.to_i64() - mark.width.to_i64()))
     let cy = std.num.max(0i64, std.num.min(y, engine.height.to_i64() - mark.height.to_i64()))
     let p = StampParams {
-        frame: engine.frame, mark: mark.buffer, w: engine.width.to_i32(), h: engine.height.to_i32(),
-        x: cx.to_i32(), y: cy.to_i32(), mw: mark.width.to_i32(), mh: mark.height.to_i32(), alpha, color: color.array(),
+        frame: engine.frame, mark: mark.buffer, wide: engine.wide_frame(), w: engine.width.to_i32(), h: engine.height.to_i32(),
+        x: cx.to_i32(), y: cy.to_i32(), mw: mark.width.to_i32(), mh: mark.height.to_i32(), alpha, color: color.array(), lo, hi, highlight: highlight.array(),
     }
     engine.gpu.stamp(engine.kernels.stamp, p, mark.width, mark.height)?
+}
+
+pub fn Engine.free_mark(mut engine: Engine, mark: Mark) needs { Native } fails { Failure } {
+    engine.gpu.free(mark.buffer, mark.width * mark.height * 8)?
 }

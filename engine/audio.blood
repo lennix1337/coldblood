@@ -7,32 +7,86 @@ const PI: f64 = 3.141592653589793
 
 /// The first channel of a 16-bit PCM WAV, at `rate` samples per second.
 pub fn read_wav(path: str, rate: u64) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let sound = read_pcm_stereo(path, rate)?
+    sound.left.clone()
+}
+
+priv struct StereoSound { left: Vec<f32>, right: Vec<f32> }
+
+priv fn wav_sample(b: [u8], at: u64, bytes: u64, encoding: u64) -> f32 {
+    if encoding == 3 { return std.f32.from_bits(u32_at(b, at).to_u32()) }
+    if bytes == 1 { return (b[at].to_f32() - 128.0) / 128.0 }
+    let raw = 0u64
+    for i in 0u64..bytes { raw |= b[at + i].to_u64() << (8 * i).to_u32() }
+    let half = 1u64 << (bytes * 8 - 1).to_u32()
+    (if raw < half { raw.to_i64() } else { raw.to_i64() - (2 * half).to_i64() }).to_f32() / half.to_f32()
+}
+
+priv fn read_pcm_stereo(path: str, rate: u64) -> StereoSound needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
     let data = read_bytes(path)?
     let b: [u8] = data.view_of()
-    let at: u64 = 12
-    let from: u64 = 0
-    let align: u64 = 0
-    let bits: u64 = 0
-    while at + 8 <= b.len() {
-        let len = u32_at(b, at + 4)
-        if same(b[at..at + 4], "fmt ") {
-            from = u32_at(b, at + 12)
-            align = u16_at(b, at + 20)
-            bits = u16_at(b, at + 22)
-        }
-        if same(b[at..at + 4], "data") {
-            if from == 0 || bits != 16 { break }
-            let count = std.num.min(len, b.len() - at - 8) / align
-            let out: Vec<f32> = Vec.with_capacity<f32>(count)
-            for i in 0u64..count {
-                let raw = u16_at(b, at + 8 + i * align).to_i64()
-                out.push((if raw >= 32768 { raw - 65536 } else { raw }).to_f32() / 32768.0)
+    let at = 12u64
+    let from = 0u64
+    let align = 0u64
+    let bits = 0u64
+    let encoding = 0u64
+    let channels = 0u64
+    if b.len() >= 12 && same(b[0..4], "RIFF") && same(b[8..12], "WAVE") {
+        while at + 8 <= b.len() {
+            let len = u32_at(b, at + 4)
+            if len > b.len() - at - 8 { break }
+            if same(b[at..at + 4], "fmt ") && len >= 16 {
+                encoding = u16_at(b, at + 8)
+                channels = u16_at(b, at + 10)
+                from = u32_at(b, at + 12)
+                align = u16_at(b, at + 20)
+                bits = u16_at(b, at + 22)
+                if encoding == 65534 && len >= 40 { encoding = u16_at(b, at + 32) }
             }
-            return if from == rate { out } else { resample(out.view_of(), rate, from) }
+            if same(b[at..at + 4], "data") {
+                let supported = (encoding == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) || (encoding == 3 && bits == 32)
+                let byte = bits / 8
+                if !supported || from == 0 || channels < 1 || channels > 2 || align != channels * byte || len < align { break }
+                let count = len / align
+                let left: Vec<f32> = Vec.with_capacity<f32>(count)
+                let right: Vec<f32> = Vec.with_capacity<f32>(count)
+                for i in 0u64..count {
+                    let j = at + 8 + i * align
+                    let l = wav_sample(b, j, byte, encoding)
+                    let r = if channels == 2 { wav_sample(b, j + byte, byte, encoding) } else { l }
+                    if !(std.f32.abs(l) <= 128.0 && std.f32.abs(r) <= 128.0) { fail Failure { what: "invalid WAV sample: $path" } }
+                    left.push(l)
+                    right.push(r)
+                }
+                if from != rate { return StereoSound { left: resample(left.view_of(), rate, from), right: resample(right.view_of(), rate, from) } }
+                return StereoSound { left, right }
+            }
+            at += 8 + len + (len & 1u64)
         }
-        at += 8 + len + (len & 1u64)
     }
-    fail Failure { what: "not a 16-bit PCM WAV: $path" }
+    fail Failure { what: "not a supported mono or stereo PCM WAV: $path" }
+}
+
+priv fn write_float_wav(path: str, left: [f32], right: [f32], rate: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = (left.len() * 8).to_u32()
+    let out = std.bytes.Bytes.with_capacity(left.len() * 8 + 56)
+    out.push_str("RIFF")
+    out.push_u32_le(size + 48u32)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(3u16)
+    out.push_u16_le(2u16)
+    out.push_u32_le(rate.to_u32())
+    out.push_u32_le((rate * 8).to_u32())
+    out.push_u16_le(8u16)
+    out.push_u16_le(32u16)
+    out.push_str("fact")
+    out.push_u32_le(4u32)
+    out.push_u32_le(left.len().to_u32())
+    out.push_str("data")
+    out.push_u32_le(size)
+    for i in 0u64..left.len() { out.push_u32_le(left[i].to_bits()); out.push_u32_le(right[i].to_bits()) }
+    std.sys.Fs.write(path, out.into_vec())?
 }
 
 /// Writes a 16-bit stereo WAV; samples outside -1..1 are clipped.
@@ -338,7 +392,34 @@ priv fn run_ffmpeg(ffmpeg: str, args: [str]) -> str needs { std.sys.Process } fa
 /// Writes `from` to `to` at the integrated loudness `target` (LUFS), measuring it first so the gain is linear.
 pub fn loudness(ffmpeg: str, from: str, to: str, target: f64, rate: u64) needs { std.sys.Process }
     fails { std.sys.IoError, std.json.Bad, Failure } {
-    let filter = "loudnorm=I=$target:TP=-1.5:LRA=14"
+    normalize_sound(ffmpeg, from, to, target, -1.5, rate)?
+}
+
+priv fn normalize_sound(ffmpeg: str, from: str, to: str, target: f64, peak: f64, rate: u64, floating: bool = false) needs { std.sys.Process }
+    fails { std.sys.IoError, Failure } {
+    let filter = "loudnorm=I=$target:TP=$peak:LRA=14"
+    let measured = sound_report(ffmpeg, from, filter)?
+    let integrated = text_of(measured, "input_i")?
+    let true_peak = text_of(measured, "input_tp")?
+    let offset = text_of(measured, "target_offset")?
+    // Below the R128 gate there is no integrated loudness value (e.g. silence or a very short click).
+    let limiter = sound_limiter(peak)
+    let chain = if integrated == "-inf" || true_peak == "-inf" || offset == "inf" || offset == "-inf" {
+        limiter.clone()
+    } else {
+        "$filter:measured_I=$integrated:measured_TP=$true_peak:measured_LRA=${text_of(measured, "input_lra")?}:measured_thresh=${text_of(measured, "input_thresh")?}:offset=$offset:linear=true,$limiter"
+    }
+    let args: Vec<str> = ["-v", "error", "-y", "-i", from.clone(), "-af", chain, "-ar", "$rate"]
+    if floating { args.push("-c:a"); args.push("pcm_f32le") }
+    args.push(to.clone())
+    let _ = run_ffmpeg(ffmpeg, args.view_of())?
+}
+
+priv fn sound_limiter(peak: f64) -> str {
+    "aresample=192000,alimiter=limit=${std.f64.pow(10.0, peak / 20.0)}:level=0:latency=1"
+}
+
+priv fn sound_report(ffmpeg: str, from: str, filter: str) -> std.json.Value needs { std.sys.Process } fails { std.sys.IoError, Failure } {
     let report = run_ffmpeg(ffmpeg, ["-hide_banner", "-i", from.clone(), "-af", "$filter:print_format=json", "-f", "null", "-"])?
     let after = ""
     for part in report.split("{") { after = part }
@@ -347,9 +428,7 @@ pub fn loudness(ffmpeg: str, from: str, to: str, target: f64, rate: u64) needs {
         body = part
         break
     }
-    let measured = std.json.Value.parse("{$body}")?
-    let second = "$filter:measured_I=${text_of(measured.clone(), "input_i")?}:measured_TP=${text_of(measured.clone(), "input_tp")?}:measured_LRA=${text_of(measured.clone(), "input_lra")?}:measured_thresh=${text_of(measured.clone(), "input_thresh")?}:offset=${text_of(measured, "target_offset")?}:linear=true"
-    let _ = run_ffmpeg(ffmpeg, ["-v", "error", "-y", "-i", from.clone(), "-af", second, "-ar", "$rate", to.clone()])?
+    try { std.json.Value.parse("{$body}")? } catch { e => fail Failure { what: "ffmpeg loudness report: ${e.format()}" } }
 }
 
 priv fn text_of(value: std.json.Value, key: str) -> str fails { Failure } {

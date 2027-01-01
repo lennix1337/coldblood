@@ -55,3 +55,6 @@ fn Engine.master_frame(mut engine: Engine) needs { Native } fails { Failure } {
     engine.gpu.download(engine.master, mut engine.master_pixels)?
     engine.master_written = false
 }
+
+/// The 16-bit frame when the compositor has already written it. Text and rules are then painted on both frames.
+fn Engine.wide_frame(engine: Engine) -> u64 { if engine.master_written { engine.master } else { 0u64 } }

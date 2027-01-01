@@ -53,14 +53,15 @@ pub struct GradeParams {
 
 @repr(C)
 pub struct StampParams {
-    pub frame: u64 = 0, pub mark: u64 = 0,
+    pub frame: u64 = 0, pub mark: u64 = 0, pub wide: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub mw: i32 = 0, pub mh: i32 = 0,
     pub alpha: f32 = 1.0, pub color: [f32; 3] = [0.0; 3],
+    pub lo: i32 = 0, pub hi: i32 = 0, pub highlight: [f32; 3] = [0.0; 3],
 }
 
 @repr(C)
 pub struct PlateParams {
-    pub frame: u64 = 0,
+    pub frame: u64 = 0, pub wide: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub x0: i32 = 0, pub y0: i32 = 0, pub x1: i32 = 0, pub y1: i32 = 0,
     pub cx: f32 = 0.0, pub cy: f32 = 0.0, pub rx: f32 = 1.0, pub ry: f32 = 1.0, pub strength: f32 = 0.0, pub edge: f32 = 4.0,
 }
@@ -119,7 +120,7 @@ pub struct ReliefParams {
 
 @repr(C)
 pub struct FillParams {
-    pub frame: u64 = 0,
+    pub frame: u64 = 0, pub wide: u64 = 0,
     pub w: i32 = 0, pub h: i32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub fw: i32 = 0, pub fh: i32 = 0,
     pub alpha: f32 = 1.0, pub color: [f32; 3] = [0.0; 3],
 }

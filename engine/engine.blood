@@ -15,6 +15,7 @@ priv struct Kernels {
     bloom_down: u64, blur_x: u64, blur_y: u64, bloom_up: u64, grade: u64, stamp: u64, plate: u64,
     solid_trace: u64, solid_paint: u64, solid_bake: u64, paper_sheet: u64, paper_focus: u64,
     planet_path: u64, planet_paint: u64, relief_paint: u64, fill: u64,
+    map_paint: u64, map_route: u64,
     img_resize: u64, img_blur: u64, img_dilate: u64, img_plane: u64, layer_view: u64, sheet_table: u64, sheet_view: u64, chalk_line: u64,
     chalk_over: u64,
     composite: u64,
@@ -51,7 +52,7 @@ pub struct Engine {
 
 pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
     let sources: Vec<str> = []
-    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "models.cu", "composite.cu"] {
+    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "models.cu", "composite.cu", "maps.cu"] {
         sources.push(std.sys.Fs.read_text("${tools.kernels}/$name")?)
     }
     let gpu = Gpu.open(tools.nvrtc, sources.view_of())?
@@ -77,6 +78,8 @@ pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.s
         planet_paint: gpu.kernel("planet_paint")?,
         relief_paint: gpu.kernel("relief_paint")?,
         fill: gpu.kernel("fill")?,
+        map_paint: gpu.kernel("map_paint")?,
+        map_route: gpu.kernel("map_route")?,
         img_resize: gpu.kernel("img_resize")?,
         img_blur: gpu.kernel("img_blur")?,
         img_dilate: gpu.kernel("img_dilate")?,

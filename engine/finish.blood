@@ -63,7 +63,7 @@ pub fn Engine.plate(mut engine: Engine, cx: f32, cy: f32, rx: f32, ry: f32, stre
     let y0 = std.num.max((cy - ry * down).to_i64(), 0i64)
     let y1 = std.num.min((cy + ry * down).to_i64(), h)
     if x1 <= x0 || y1 <= y0 { return }
-    let p = PlateParams { frame: engine.frame, w: w.to_i32(), h: h.to_i32(), x0: x0.to_i32(), y0: y0.to_i32(), x1: x1.to_i32(), y1: y1.to_i32(), cx, cy, rx, ry, strength, edge }
+    let p = PlateParams { frame: engine.frame, wide: engine.wide_frame(), w: w.to_i32(), h: h.to_i32(), x0: x0.to_i32(), y0: y0.to_i32(), x1: x1.to_i32(), y1: y1.to_i32(), cx, cy, rx, ry, strength, edge }
     engine.gpu.plate(engine.kernels.plate, p, (x1 - x0).to_u64(), (y1 - y0).to_u64())?
 }
 
@@ -71,7 +71,7 @@ pub fn Engine.plate(mut engine: Engine, cx: f32, cy: f32, rx: f32, ry: f32, stre
 pub fn Engine.fill(mut engine: Engine, x: i64, y: i64, width: u64, height: u64, color: Vec3, alpha: f32 = 1.0) needs { Native } fails { Failure } {
     if alpha <= 0.0 || width == 0 || height == 0 { return }
     let p = FillParams {
-        frame: engine.frame, w: engine.width.to_i32(), h: engine.height.to_i32(), x: x.to_i32(), y: y.to_i32(),
+        frame: engine.frame, wide: engine.wide_frame(), w: engine.width.to_i32(), h: engine.height.to_i32(), x: x.to_i32(), y: y.to_i32(),
         fw: width.to_i32(), fh: height.to_i32(), alpha, color: color.array(),
     }
     engine.gpu.fill(engine.kernels.fill, p, width, height)?

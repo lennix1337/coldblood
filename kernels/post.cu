@@ -125,9 +125,11 @@ extern "C" __global__ void grade(const Grade* G) {
 
 // A label (ink and soft shadow coverage) composited on the finished 8-bit frame.
 struct Stamp {
-    u64 frame, mark;  // mark: mw*mh*2 floats
+    u64 frame, mark, wide;  // wide: the 16-bit frame, or 0; mark: mw*mh*2 floats
     int w, h, x, y, mw, mh;
     float alpha, color[3];
+    int lo, hi;
+    float highlight[3];
 };
 
 extern "C" __global__ void stamp(const Stamp* S) {
@@ -138,17 +140,22 @@ extern "C" __global__ void stamp(const Stamp* S) {
     const float* mark = (const float*)S->mark + 2 * ((u64)j * S->mw + i);
     float ink = mark[0] * S->alpha, shadow = mark[1] * S->alpha * 0.75f;
     unsigned char* p = (unsigned char*)S->frame + 3 * ((u64)y * S->w + x);
+    const float* tone = i >= S->lo && i < S->hi ? S->highlight : S->color;
     for (int k = 0; k < 3; k++) {
         float c = p[k];
         c = c * (1.0f - shadow);
-        c = c * (1.0f - ink) + S->color[k] * ink;
+        c = c * (1.0f - ink) + tone[k] * ink;
         p[k] = (unsigned char)clampf(c, 0.0f, 255.0f);
+    }
+    if (S->wide) {
+        unsigned short* q = (unsigned short*)S->wide + 3 * ((u64)y * S->w + x);
+        for (int k = 0; k < 3; k++) q[k] = (unsigned short)clampf(q[k] * (1.0f - shadow) * (1.0f - ink) + tone[k] * 257.0f * ink, 0.0f, 65535.0f);
     }
 }
 
 // Darkens a soft-edged patch so that light text reads over bright ground.
 struct Plate {
-    u64 frame;
+    u64 frame, wide;
     int w, h, x0, y0, x1, y1;
     float cx, cy, rx, ry, strength, edge;
 };
@@ -160,10 +167,14 @@ extern "C" __global__ void plate(const Plate* P) {
     float shade = 1.0f - P->strength * expf(-(powf(fabsf(dx), P->edge) * 0.7f + powf(fabsf(dy), P->edge) * 0.7f));
     unsigned char* p = (unsigned char*)P->frame + 3 * ((u64)y * P->w + x);
     for (int k = 0; k < 3; k++) p[k] = (unsigned char)((float)p[k] * shade);
+    if (P->wide) {
+        unsigned short* q = (unsigned short*)P->wide + 3 * ((u64)y * P->w + x);
+        for (int k = 0; k < 3; k++) q[k] = (unsigned short)((float)q[k] * shade);
+    }
 }
 
 struct Fill {
-    u64 frame;
+    u64 frame, wide;
     int w, h, x, y, fw, fh;
     float alpha, color[3];
 };
@@ -175,4 +186,8 @@ extern "C" __global__ void fill(const Fill* F) {
     if (i >= F->fw || j >= F->fh || x < 0 || y < 0 || x >= F->w || y >= F->h) return;
     unsigned char* p = (unsigned char*)F->frame + 3ull * ((u64)y * F->w + x);
     for (int k = 0; k < 3; k++) p[k] = (unsigned char)clampf(p[k] * (1.0f - F->alpha) + F->color[k] * F->alpha, 0.0f, 255.0f);
+    if (F->wide) {
+        unsigned short* q = (unsigned short*)F->wide + 3ull * ((u64)y * F->w + x);
+        for (int k = 0; k < 3; k++) q[k] = (unsigned short)clampf(q[k] * (1.0f - F->alpha) + F->color[k] * 257.0f * F->alpha, 0.0f, 65535.0f);
+    }
 }

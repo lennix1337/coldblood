@@ -1,0 +1,247 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// SRT and timed-word subtitles, on the same film clock as `Frame.t`.
+namespace coldblood
+
+priv struct SubtitleWord { text: str, start: f64, end: f64 }
+priv struct SubtitleCue { start: f64, end: f64, words: Vec<SubtitleWord>, text: str }
+pub struct Subtitles { priv cues: Vec<SubtitleCue> }
+
+pub struct SubtitleStyle {
+    pub burn: bool = true,
+    pub embed: bool = false,
+    pub plate: f32 = 0.83,
+    pub color: Vec3 = Vec3 { x: 248.0, y: 245.0, z: 232.0 },
+    pub highlight: Vec3 = Vec3 { x: 249.0, y: 205.0, z: 121.0 },
+}
+
+priv fn json_field(value: std.json.Value, key: str) -> std.json.Value fails { Failure } {
+    try { value.get(key)? } catch { _ => fail Failure { what: "missing JSON field: $key" } }
+}
+
+priv fn json_item(value: std.json.Value, index: u64) -> std.json.Value fails { Failure } {
+    try { value.at(index)? } catch { _ => fail Failure { what: "missing JSON array element: $index" } }
+}
+
+priv fn json_number(value: std.json.Value) -> f64 fails { Failure } {
+    if value.as_f64() is .Some(number) { return number }
+    fail Failure { what: "expected JSON number" }
+}
+
+priv fn json_text(value: std.json.Value) -> str fails { Failure } {
+    if value.as_str() is .Some(text) { return text }
+    fail Failure { what: "expected JSON string" }
+}
+
+priv fn srt_time(value: str) -> f64 fails { Failure } {
+    let b: [u8] = value
+    if b.len() != 12 || b[2] != 58u8 || b[5] != 58u8 || (b[8] != 44u8 && b[8] != 46u8) {
+        fail Failure { what: "invalid SRT time: $value" }
+    }
+    let time = 0u64
+    for i in 0u64..12u64 {
+        if i == 2 || i == 5 || i == 8 {
+            time *= if i == 8 { 1000u64 } else { 60u64 }
+        } else {
+            let digit = b[i]
+            if digit < 48u8 || digit > 57u8 { fail Failure { what: "invalid SRT time: $value" } }
+            let weight = if i == 9 { 100u64 } else if i == 11 || i == 1 || i == 4 || i == 7 { 1u64 } else { 10u64 }
+            time += (digit - 48u8).to_u64() * weight
+        }
+    }
+    time.to_f64() / 1000.0
+}
+
+priv fn subtitle_range(start: f64, end: f64) needs { } fails { Failure } {
+    if !(start >= 0.0 && end > start && end < 360000.0) { fail Failure { what: "invalid subtitle range: $start to $end" } }
+}
+
+pub fn Subtitles.srt(path: str) -> Subtitles needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Failure } {
+    let raw = std.sys.Fs.read_text(path)?
+    let cues: Vec<SubtitleCue> = []
+    let body = ""
+    let start: f64 = -1.0
+    let end: f64 = 0.0
+    for line in "$raw\n\n".split("\n") {
+        let line = line.trim()
+        if line.len() == 0 {
+            if start >= 0.0 {
+                if body.len() == 0 { fail Failure { what: "subtitle cue has no text" } }
+                cues.push(SubtitleCue { start, end, words: [], text: body.clone() })
+                start = -1.0
+                body = ""
+            }
+        } else if start >= 0.0 {
+            if body.len() > 0 { body.push("\n") }
+            body.push(line)
+        } else if line.contains("-->") {
+            let pair = try { line.split_once("-->")? } catch { _ => fail Failure { what: "invalid SRT cue: $line" } }
+            start = srt_time(pair.before.trim())?
+            let until = pair.after.trim()
+            if until.len() < 12 { fail Failure { what: "invalid SRT cue: $line" } }
+            end = srt_time(until[0u64..12u64])?
+            subtitle_range(start, end)?
+        }
+    }
+    if cues.len() == 0 { fail Failure { what: "no SRT cues in $path" } }
+    Subtitles { cues }
+}
+
+/// JSON: `[{"words":[{"text":"Hello","start":0.25,"end":0.7}]}]`.
+/// One array element is one subtitle cue. Word times are absolute seconds and do not overlap.
+pub fn Subtitles.words(path: str) -> Subtitles needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Failure } {
+    let file = std.json.Value.parse(std.sys.Fs.read_text(path)?)?
+    let out: Vec<SubtitleCue> = []
+    if !file.is_array() || file.len() == 0 { fail Failure { what: "word subtitles need an array of cues" } }
+    for i in 0u64..file.len() {
+        let list = json_field(json_item(file, i)?, "words")?
+        let words: Vec<SubtitleWord> = []
+        let line = ""
+        let previous = 0.0
+        if !list.is_array() || list.len() == 0 { fail Failure { what: "subtitle cue has no words" } }
+        for j in 0u64..list.len() {
+            let word = json_item(list, j)?
+            let text = json_text(json_field(word, "text")?)?
+            let start = json_number(json_field(word, "start")?)?
+            let end = json_number(json_field(word, "end")?)?
+            subtitle_range(start, end)?
+            if start < previous || text.len() == 0 || text.contains(" ") || text.contains("\n") || text.contains("\r") {
+                fail Failure { what: "subtitle words must be single tokens with ordered, non-overlapping times" }
+            }
+            previous = end
+            if j > 0 { line.push(" ") }
+            line.push(text)
+            words.push(SubtitleWord { text, start, end })
+        }
+        let start = words[0].start
+        out.push(SubtitleCue { start, end: previous, words, text: line })
+    }
+    Subtitles { cues: out }
+}
+
+priv fn srt_digits(n: u64, places: u64) -> str {
+    let text = "$n"
+    let result = ""
+    for _ in text.len()..places { result.push("0") }
+    result.push(text)
+    result
+}
+
+priv fn srt_stamp(t: f64) -> str {
+    let n = std.f64.round(t * 1000.0).to_u64()
+    "${srt_digits(n / 3600000, 2)}:${srt_digits(n / 60000 % 60, 2)}:${srt_digits(n / 1000 % 60, 2)},${srt_digits(n % 1000, 3)}"
+}
+
+pub fn Subtitles.to_srt(subs: Subtitles) -> str {
+    let out = ""
+    for i in 0u64..subs.cues.len() {
+        let cue = subs.cues[i]
+        out.push("${i + 1}\n${srt_stamp(cue.start)} --> ${srt_stamp(cue.end)}\n${cue.text}\n\n")
+    }
+    out
+}
+
+priv struct SubtitleHit { start: f64, end: f64, left: i32, right: i32 }
+priv struct SubtitleLine { mark: Mark, hits: Vec<SubtitleHit> }
+priv struct SubtitleBlock { start: f64, end: f64, lines: Vec<SubtitleLine> }
+pub struct SubtitleLayer { priv blocks: Vec<SubtitleBlock>, priv style: SubtitleStyle, priv sidecar: str, priv cache_key: str }
+
+priv fn subtitle_words(cue: SubtitleCue) -> Vec<SubtitleWord> {
+    if cue.words.len() > 0 {
+        let words: Vec<SubtitleWord> = []
+        for w in cue.words { words.push(SubtitleWord { text: w.text.clone(), start: w.start, end: w.end }) }
+        return words
+    }
+    let words: Vec<SubtitleWord> = []
+    for line in cue.text.split("\n") {
+        for w in line.split(" ") {
+            if w.len() > 0 { words.push(SubtitleWord { text: w.clone(), start: -1.0, end: -1.0 }) }
+        }
+    }
+    words
+}
+
+/// Precomputes balanced line breaks and GPU text masks. Soft-only layers do not allocate any masks.
+pub fn Engine.subtitles(mut engine: Engine, subs: Subtitles, font: Font, style: SubtitleStyle = SubtitleStyle {}) -> SubtitleLayer
+    needs { Native } fails { Failure } {
+    let blocks: Vec<SubtitleBlock> = []
+    let sidecar = subs.to_srt()
+    let cache_key = "${std.hash.crc32(font.bytes.view_of())} ${engine.width} ${engine.height} ${style.plate} ${style.color.x} ${style.color.y} ${style.color.z} ${style.highlight.x} ${style.highlight.y} ${style.highlight.z}\n$sidecar"
+    if style.burn {
+        // A short line is preferable to tiny type, especially on a phone.
+        let max_width = engine.width.to_f32() * 0.84 - 24.0
+        for cue in subs.cues {
+            let words = subtitle_words(cue)
+            let size = std.num.max(std.num.min(engine.width, engine.height) * 42 / 1080, 8u64)
+            for word in words {
+                let wide = text_advance(font, word.text, size, 0)?
+                if wide > max_width { size = (size.to_f32() * max_width / wide).to_u64() }
+            }
+            let n = words.len()
+            let cost = Vec.filled<f32>(n + 1, 1.0e20)
+            let next = Vec.filled<u64>(n + 1, n)
+            cost[n] = 0.0
+            for back in 0u64..n {
+                let i = n - 1 - back
+                let line = ""
+                for j in i..n {
+                    if j > i { line.push(" ") }
+                    line.push(words[j].text)
+                    let width = text_advance(font, line, size, 0)?
+                    if width > max_width { break }
+                    let spare = 1.0 - width / max_width
+                    let price = 2.0 + spare * spare + cost[j + 1]
+                    if price < cost[i] { cost[i] = price; next[i] = j + 1 }
+                }
+            }
+            let lines: Vec<SubtitleLine> = []
+            let i = 0u64
+            while i < n {
+                let j = next[i]
+                let text = ""
+                let hits: Vec<SubtitleHit> = []
+                for k in i..j {
+                    if k > i { text.push(" ") }
+                    let lo = if k == i { 0 } else { (12.0 + text_advance(font, text, size, 0)? - 1.0).to_i32() }
+                    text.push(words[k].text)
+                    let hi = if k + 1 == j { 2147483647 } else { (12.0 + text_advance(font, text, size, 0)? + 2.0).to_i32() }
+                    hits.push(SubtitleHit { start: words[k].start, end: words[k].end, left: lo, right: hi })
+                    cache_key.push("${words[k].start} ${words[k].end} $lo $hi\n")
+                }
+                let mark = engine.label(font, text, size, 0)?
+                lines.push(SubtitleLine { mark, hits })
+                i = j
+            }
+            blocks.push(SubtitleBlock { start: cue.start, end: cue.end, lines })
+        }
+    }
+    SubtitleLayer { blocks, style: SubtitleStyle { burn: style.burn, embed: style.embed, plate: style.plate, color: style.color, highlight: style.highlight }, sidecar, cache_key }
+}
+
+priv fn paint_subtitles(mut engine: Engine, layer: SubtitleLayer, time: f64) needs { Native } fails { Failure } {
+    let bottom = engine.height * (if engine.width < engine.height { 84u64 } else { 91u64 }) / 100
+    // Stack overlapping cues in file order; the first one starts at the safe baseline.
+    let y = bottom.to_i64()
+    for cue in layer.blocks {
+        if time < cue.start || time >= cue.end || cue.lines.len() == 0 { continue }
+        let first = cue.lines[0].mark
+        let stride = ((first.height - 24) * 4 / 5).to_i64()
+        y -= first.height.to_i64() + (cue.lines.len() - 1).to_i64() * stride
+        let wide = 0u64
+        for line in cue.lines { wide = std.num.max(wide, line.mark.width) }
+        let center = engine.width.to_f32() * 0.5
+        let h = (first.height.to_i64() + (cue.lines.len() - 1).to_i64() * stride).to_f32()
+        engine.plate(center, y.to_f32() + h * 0.48, wide.to_f32() * 0.55, h * 0.43, layer.style.plate, 6.0)?
+        for i in 0u64..cue.lines.len() {
+            let line = cue.lines[i]
+            let (lo, hi) = (0i32, 0i32)
+            for hit in line.hits { if time >= hit.start && time < hit.end { lo = hit.left; hi = hit.right; break } }
+            let x = (engine.width.to_i64() - line.mark.width.to_i64()) / 2
+            stamp_range(mut engine, line.mark, x, y + i.to_i64() * stride, 1.0, layer.style.color, lo, hi, layer.style.highlight)?
+        }
+        y -= 8
+    }
+}
+
+pub fn Engine.free_subtitles(mut engine: Engine, layer: SubtitleLayer) needs { Native } fails { Failure } {
+    for cue in layer.blocks { for line in cue.lines { engine.free_mark(line.mark)? } }
+}

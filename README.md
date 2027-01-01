@@ -70,6 +70,10 @@ This is a first version. The list of what is missing is below.
 - **Timeline:** named shots, one video file per shot, joined at the end. A render that stops resumes
   at the first unfinished shot. Single frames can be saved as PNG.
 - **Frames of your own:** a frame can be handed over as raw RGB bytes, for example read from another clip.
+- **Films with sound and subtitles:** mix WAV and other audio clips on the film clock, master the mix, and join it as AAC.
+  Burn SRT or timed words over the picture, export `picture.srt`, and optionally mux a selectable subtitle track.
+- **Animated maps:** load GeoJSON countries, fly between places in Mercator or equal-area projection, draw moving routes,
+  and blend the existing globe into a tilted map. See [The Atlantic Crossing](examples/map).
 - **Output:** any frame size and frame rate per scene; H.264 by NVENC in bt709.
 
 The example uses the landscape, smoke, finish, text and timeline. The other parts draw and mix a 106 second
@@ -77,7 +81,7 @@ documentary that is not in this repository; they have no example yet.
 
 ## Not there yet
 
-Subtitles, animated maps, playing or recording audio. Models with compressed geometry, material
+Playing or recording audio. Models with compressed geometry, material
 extensions or extra UV sets. HDR output. Linux, macOS and non-NVIDIA cards are not supported.
 
 ## Build

@@ -35,6 +35,7 @@ extern service Cuda {
     @indirect fn to_device_path(fp: u64, to: u64, from: PathParams, bytes: u64) -> i32
     @indirect fn to_device_relief(fp: u64, to: u64, from: ReliefParams, bytes: u64) -> i32
     @indirect fn to_device_fill(fp: u64, to: u64, from: FillParams, bytes: u64) -> i32
+    @indirect fn to_device_map(fp: u64, to: u64, from: MapParams, bytes: u64) -> i32
     @indirect fn to_device_paper(fp: u64, to: u64, from: PaperParams, bytes: u64) -> i32
     @indirect fn to_host(fp: u64, @ptr to: [u8], from: u64, bytes: u64) -> i32
     @indirect fn to_host_f32(fp: u64, @ptr to: [f32], from: u64, bytes: u64) -> i32
@@ -298,6 +299,11 @@ fn Gpu.run(gpu: Gpu, function: u64, width: u64, height: u64, bx: u64, by: u64) n
     let gy = ((height + by - 1) / by).to_u32()
     check(Cuda.launch(gpu.table.launch, function, gx, gy, 1u32, bx.to_u32(), by.to_u32(), 1u32, 0u32, 0u64,
         gpu.arguments_address, 0u64), "cuLaunchKernel")?
+}
+
+priv fn launch_map(gpu: Gpu, function: u64, p: MapParams, width: u64, height: u64) needs { Native } fails { Failure } {
+    check(Cuda.to_device_map(gpu.table.to_device, gpu.params, p, std.mem.size_of<MapParams>()), "map params")?
+    gpu.run(function, width, height, 16u64, 8u64)?
 }
 
 pub fn Gpu.land(gpu: Gpu, function: u64, p: Land, width: u64, height: u64) needs { Native } fails { Failure } {
