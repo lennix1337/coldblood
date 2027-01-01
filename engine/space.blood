@@ -3,11 +3,6 @@
 /// and cards in 3D seen by a camera with motion blur and depth of field.
 namespace coldblood
 
-@derive(Copy)
-pub struct Point { pub x: f32 = 0.0, pub y: f32 = 0.0 }
-
-pub fn point(x: f32, y: f32) -> Point { Point { x, y } }
-
 // ---- homography --------------------------------------------------------------------------------------------
 
 /// A 3 x 3 projective map of the plane, row by row.
@@ -308,19 +303,19 @@ pub fn Engine.free_deck(mut engine: Engine, move deck: Deck) needs { Native } fa
 @derive(Copy)
 pub struct Focus { pub aperture: f32 = 0.0, pub distance: f32 = 5.0 }
 
-priv struct Bounds { x0: f32, y0: f32, x1: f32, y1: f32, travel: f32 }
+priv struct CardBounds { x0: f32, y0: f32, x1: f32, y1: f32, travel: f32 }
 
-priv fn card_bounds(engine: Engine, open: Card, close: Card, first: Camera, last: Camera, focus: Focus) -> Bounds {
+priv fn card_bounds(engine: Engine, open: Card, close: Card, first: Camera, last: Camera, focus: Focus) -> CardBounds {
     let w = engine.width.to_f32()
     let h = engine.height.to_f32()
-    let b = Bounds { x0: w, y0: h, x1: 0.0, y1: 0.0, travel: 0.0 }
+    let b = CardBounds { x0: w, y0: h, x1: 0.0, y1: 0.0, travel: 0.0 }
     let spread: f32 = 0.0
     for corner in 0u64..4u64 {
         let su: f32 = if corner == 1 || corner == 2 { 1.0 } else { -1.0 }
         let sv: f32 = if corner >= 2 { 1.0 } else { -1.0 }
         let a = first.project(open.at.add(open.right.scale(su)).add(open.down.scale(sv)), engine.width, engine.height)
         let c = last.project(close.at.add(close.right.scale(su)).add(close.down.scale(sv)), engine.width, engine.height)
-        if a.z < 0.1 || c.z < 0.1 { return Bounds { x0: 0.0, y0: 0.0, x1: w, y1: h, travel: 24.0 } }
+        if a.z < 0.1 || c.z < 0.1 { return CardBounds { x0: 0.0, y0: 0.0, x1: w, y1: h, travel: 24.0 } }
         for p in [a, c] {
             b.x0 = std.f32.min(b.x0, p.x)
             b.y0 = std.f32.min(b.y0, p.y)

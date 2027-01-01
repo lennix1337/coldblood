@@ -140,9 +140,9 @@ pub fn Quad.between(a: Quad, b: Quad, k: f32) -> Quad {
 }
 
 /// One quad for each frame of the film.
-pub struct Track { pub frames: Vec<Quad> }
+pub struct ScreenTrack { pub frames: Vec<Quad> }
 
-pub fn Track.at(track: Track, frame: u64) -> Quad {
+pub fn ScreenTrack.at(track: ScreenTrack, frame: u64) -> Quad {
     if track.frames.len() == 0 { return Quad.rect(0.0, 0.0, 0.0, 0.0) }
     track.frames[std.num.min(frame, track.frames.len() - 1)]
 }
@@ -154,7 +154,7 @@ priv fn fixed(v: f32) -> str {
     "$scaled"
 }
 
-pub fn Track.save(track: Track, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn ScreenTrack.save(track: ScreenTrack, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let text = "$TRACK_HEAD\n"
     for i in 0u64..track.frames.len() {
         let q = track.frames[i]
@@ -176,7 +176,7 @@ pub fn Track.save(track: Track, path: str) needs { std.sys.Fs } fails { std.sys.
 }
 
 /// Reads a saved track. Frames must be in order, starting at zero.
-pub fn Track.load(path: str) -> Track needs { std.sys.Fs } fails { Failure, std.sys.IoError, std.Malformed } {
+pub fn ScreenTrack.load(path: str) -> ScreenTrack needs { std.sys.Fs } fails { Failure, std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text(path)?
     let frames: Vec<Quad> = []
     for row in text.split("\n") {
@@ -205,12 +205,12 @@ pub fn Track.load(path: str) -> Track needs { std.sys.Fs } fails { Failure, std.
         q.key = words[words.len() - 1] == "key"
         frames.push(q)
     }
-    Track { frames }
+    ScreenTrack { frames }
 }
 
 /// Moves the hand-set frames of `keys` into the track and carries their correction to the frames around them: in a
 /// straight line from one key to the next, and fading over `fade` frames before the first and after the last.
-pub fn Track.correct(mut track: Track, keys: Track, fade: u64 = 12) {
+pub fn ScreenTrack.correct(mut track: ScreenTrack, keys: ScreenTrack, fade: u64 = 12) {
     let at: Vec<u64> = []
     for i in 0u64..std.num.min(track.frames.len(), keys.frames.len()) {
         if keys.frames[i].key { at.push(i) }
@@ -251,7 +251,7 @@ pub fn Track.correct(mut track: Track, keys: Track, fade: u64 = 12) {
 
 /// Takes the jitter out of a track without slowing real movement: each corner moves to a parabola fitted to the
 /// frames `radius` on each side, less and less where the parabola does not explain them.
-pub fn Track.smooth(mut track: Track, radius: u64 = 3, tolerance: f32 = 1.2) {
+pub fn ScreenTrack.smooth(mut track: ScreenTrack, radius: u64 = 3, tolerance: f32 = 1.2) {
     let n = track.frames.len()
     if n < 2 * radius + 1 || radius == 0 { return }
     let source: Vec<Quad> = []
@@ -743,7 +743,7 @@ priv fn refine(pixels: [u8], w: u64, h: u64, guess: Quad, shape: Quad, reach: f3
 /// Follows a green screen through `count` frames of the footage. The guess for the first frame is `first`, or the
 /// largest green area when it is `.None`. Edges are found to a fraction of a pixel; what covers them (fingers, hair)
 /// or leaves the picture is bridged by the straight lines of the rest.
-pub fn Engine.track_green(mut engine: Engine, mut f: Footage, count: u64, first: Option<view Quad> = .None) -> Track
+pub fn Engine.track_green(mut engine: Engine, mut f: Footage, count: u64, first: Option<view Quad> = .None) -> ScreenTrack
     needs { Native, std.sys.Process } fails { Failure } {
     let frames: Vec<Quad> = []
     let w = f.width
@@ -790,5 +790,5 @@ pub fn Engine.track_green(mut engine: Engine, mut f: Footage, count: u64, first:
         fine.noise = guess.noise
         frames.push(fine)
     }
-    Track { frames }
+    ScreenTrack { frames }
 }

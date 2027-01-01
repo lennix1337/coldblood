@@ -143,7 +143,7 @@ priv fn item_bound(a: Item, b: Item) -> Bound {
     }
 }
 
-priv fn centre(b: Bound, axis: u64) -> f32 { b.lo[axis] + b.hi[axis] }
+priv fn bound_centre(b: Bound, axis: u64) -> f32 { b.lo[axis] + b.hi[axis] }
 
 /// A median-split tree over the boxes. Nodes are eight floats: low corner, first, high corner, count (or the
 /// negated second child).
@@ -165,7 +165,7 @@ priv fn build_tree(bounds: [Bound], mut order: Vec<u32>, mut nodes: Vec<f32>, fi
         if hi[k] - lo[k] > hi[axis] - lo[axis] { axis = k }
     }
     let part: Vec<(f32, u32)> = Vec.with_capacity<(f32, u32)>(count)
-    for i in first..first + count { part.push((centre(bounds[order[i].to_u64()], axis), order[i])) }
+    for i in first..first + count { part.push((bound_centre(bounds[order[i].to_u64()], axis), order[i])) }
     part.sort_by { a, b => rank(a.0, b.0) }
     for i in 0u64..count { order[first + i] = part[i].1 }
     let half = count / 2

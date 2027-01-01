@@ -211,7 +211,7 @@ priv fn follow(image: Pyramid, model: Template, start: Fit) -> Fit {
 }
 
 /// Follows a plane whose four corners are `corners` in frame `at` through frames `0..count`.
-pub fn Engine.track_plane(mut engine: Engine, mut f: Footage, count: u64, corners: Quad, at: u64 = 0) -> Track
+pub fn Engine.track_plane(mut engine: Engine, mut f: Footage, count: u64, corners: Quad, at: u64 = 0) -> ScreenTrack
     needs { Native, std.sys.Process } fails { Failure } {
     if count == 0 || at >= count { fail Failure { what: "the reference frame must be one of the tracked frames" } }
     let w = f.width
@@ -255,5 +255,5 @@ pub fn Engine.track_plane(mut engine: Engine, mut f: Footage, count: u64, corner
         frames[i].noise = noise
         frames[i].soft = 1.2
     }
-    Track { frames }
+    ScreenTrack { frames }
 }

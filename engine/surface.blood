@@ -20,14 +20,14 @@ pub struct Screen {
 }
 
 /// The buffers of screen inserts, one per footage.
-pub struct Insert { priv params: u64, priv reference: u64, priv reference_frame: i64 = -1, priv bytes: u64 }
+pub struct ScreenInsert { priv params: u64, priv reference: u64, priv reference_frame: i64 = -1, priv bytes: u64 }
 
-pub fn Engine.insert(mut engine: Engine) -> Insert needs { Native } fails { Failure } {
+pub fn Engine.insert(mut engine: Engine) -> ScreenInsert needs { Native } fails { Failure } {
     let bytes = engine.width * engine.height * 3
-    Insert { params: engine.gpu.alloc(160 * 4)?, reference: engine.gpu.alloc(bytes)?, bytes }
+    ScreenInsert { params: engine.gpu.alloc(160 * 4)?, reference: engine.gpu.alloc(bytes)?, bytes }
 }
 
-pub fn Engine.free_insert(mut engine: Engine, move i: Insert) needs { Native } fails { Failure } {
+pub fn Engine.free_insert(mut engine: Engine, move i: ScreenInsert) needs { Native } fails { Failure } {
     engine.gpu.free(i.params, 160 * 4)?
     engine.gpu.free(i.reference, i.bytes)?
 }
@@ -36,7 +36,7 @@ const SHUTTER_SAMPLES: u64 = 9
 
 /// Replaces the screen of `frame` of the footage by a texture. The footage frame must be the one last read from `f`
 /// and already on the canvas. What covers the screen stays in front of it.
-pub fn Engine.replace_screen(mut engine: Engine, mut insert: Insert, mut f: Footage, track: Track, frame: u64,
+pub fn Engine.replace_screen(mut engine: Engine, mut insert: ScreenInsert, mut f: Footage, track: ScreenTrack, frame: u64,
     picture: Texture, s: Screen = Screen {}) needs { Native, std.sys.Process } fails { Failure } {
     if s.opacity <= 0.0 { return }
     if s.reference is .Some(n) {

@@ -363,9 +363,9 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     // add `key` to its line: the correction is carried smoothly to the frames around it.
     std.sys.Fs.make_dir_all(job.out)?
     let saved = "${job.out}/track_${width}x${height}.txt"
-    let track = coldblood.Track { frames: [] }
+    let track = coldblood.ScreenTrack { frames: [] }
     if std.sys.Fs.exists(saved)? {
-        track = coldblood.Track.load(saved)?
+        track = coldblood.ScreenTrack.load(saved)?
     } else {
         let begun = std.perf.now_ns()
         track = e.track_green(mut footage, FRAMES)?
@@ -374,7 +374,7 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
         track.save(saved)?
     }
     let keys = "${job.out}/track_${width}x${height}.keys.txt"
-    if std.sys.Fs.exists(keys)? { track.correct(coldblood.Track.load(keys)?) }
+    if std.sys.Fs.exists(keys)? { track.correct(coldblood.ScreenTrack.load(keys)?) }
 
     let bold = coldblood.option(args, "--bold", "C:/Windows/Fonts/segoeuib.ttf")
     let plain = coldblood.option(args, "--plain", "C:/Windows/Fonts/segoeui.ttf")
