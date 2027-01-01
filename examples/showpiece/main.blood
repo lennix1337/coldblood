@@ -1,0 +1,193 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// None of this was filmed. A ship, a desk, a projector, and what they are made of.
+namespace showpiece
+
+/// Eased 0 to 1 between two moments.
+fn ease(t: f32, from: f32, to: f32) -> f32 { coldblood.smoother(((t - from) / (to - from)).to_f64()).to_f32() }
+fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+fn blend(a: coldblood.Vec3, b: coldblood.Vec3, k: f32) -> coldblood.Vec3 { a.scale(1.0 - k).add(b.scale(k)) }
+
+@derive(Copy)
+struct View { eye: coldblood.Vec3, aim: coldblood.Vec3, lens: coldblood.Lens }
+
+/// The direction of the beam, as an angle about the vertical: 0 lands on the wall behind the ship.
+const BEAM: f32 = 0.02
+
+/// An edge that crosses what the camera sees between two moments, and the rest of the circle quickly after.
+fn edge(t: f32, from: f32, to: f32) -> f32 {
+    let u = (t - from) / (to - from)
+    std.f32.clamp(-1.5 + 2.5 * u + 5.0 * std.f32.max(u - 1.0, 0.0), -3.5, 3.6)
+}
+
+/// Focused on the point `sharp`.
+fn close_up(eye: coldblood.Vec3, sharp: coldblood.Vec3, mm: f32, f_stop: f32) -> View {
+    View { eye, aim: sharp, lens: coldblood.Lens { mm, f_stop, focus: sharp.sub(eye).length() } }
+}
+
+fn view(shot: u64, t: f32) -> View {
+    if shot == 0 {
+        // One take: along the ship, then back until the desk and the room are around it.
+        let k = ease(t, 2.9, 7.9)
+        let drift = t - 2.0
+        let eye = blend(coldblood.v3(0.36 - 0.028 * drift, 0.735, 0.42), coldblood.v3(0.62, 1.02, 0.62), k)
+        let aim = blend(coldblood.v3(0.13 - 0.018 * drift, 0.872, -1.1), coldblood.v3(0.24, 0.68, -1.0), k)
+        return View { eye, aim, lens: coldblood.Lens { mm: mix(74.0, 40.0, k), f_stop: mix(11.0, 2.8, ease(t, 3.2, 6.5)), focus: mix(1.52, 1.50, ease(t, 5.2, 7.4)) } }
+    }
+    if shot == 1 {
+        let u = t - 9.0
+        return close_up(coldblood.v3(0.335 + 0.014 * u, 0.655, -0.535), coldblood.v3(0.484, 0.584, -0.842), 85.0, 8.0)
+    }
+    if shot == 2 {
+        let u = t - 11.3
+        return close_up(coldblood.v3(0.225 + 0.012 * u, 0.622, -0.60), coldblood.v3(0.30, 0.583, -0.829), 90.0, 8.0)
+    }
+    if shot == 3 {
+        let u = t - 13.6
+        return close_up(coldblood.v3(0.00 + 0.01 * u, 0.70, -0.60), coldblood.v3(0.12, 0.562, -0.825), 80.0, 8.0)
+    }
+    if shot == 4 {
+        let u = t - 16.0
+        return close_up(coldblood.v3(-0.12 + 0.02 * u, 0.80, -0.42), coldblood.v3(-0.61, 0.715, -1.09), 42.0, 2.8)
+    }
+    // One slow push towards the shadow, which stays on the wall while the room around it changes.
+    let u = std.f32.min((t - 18.6) / 10.4, 1.0)
+    let u = 1.0 - (1.0 - u) * (1.0 - u)
+    View { eye: blend(coldblood.v3(-1.52, 1.42, 1.42), coldblood.v3(-1.16, 1.20, 0.98), u), aim: blend(coldblood.v3(0.95, 1.10, -0.70), coldblood.v3(1.05, 1.02, -0.58), u), lens: coldblood.Lens { mm: 24.0, f_stop: 4.0, focus: 2.7 } }
+}
+
+/// The close shots leave before their light stops moving: what each shot skips of the time the scene runs on.
+const CUT: [f32; 7] = [0.0, 0.0, 1.0, 2.4, 3.8, 3.8, 3.8]
+
+struct Stage { room: Room, movers: Movers, models: coldblood.Models, page: coldblood.Mark, card: Vec<coldblood.Mark>, samples: i32 }
+
+fn draw(mut engine: coldblood.Engine, stage: Stage, frame: coldblood.Frame) needs { coldblood.Native } fails { coldblood.Failure } {
+    let shot = frame.shot
+    let t = frame.t.to_f32() + CUT[shot]
+    if shot == 6 {
+        engine.finish(coldblood.Grade { exposure: 0.0, bloom: 0.0, grain: 0.012 }, frame.number)?
+        let middle = (engine.width / 2).to_i64()
+        for i in 0u64..stage.card.len() {
+            let appear = ease(t, 30.5 + 0.9 * i.to_f32(), 31.1 + 0.9 * i.to_f32())
+            if appear > 0.0 { engine.stamp(stage.card[i], middle - (stage.card[i].width / 2).to_i64(), [330i64, 500, 562, 720][i], appear)? }
+        }
+        return
+    }
+    let m = stage.movers
+    let actors = stage.room.still.clone()
+    let dusk = shot >= 4
+    // For the beam the ship stands across the light, so that its masts and sails fall apart on the wall.
+    let berth = if dusk { coldblood.v3(0.24, SHIP.y, -1.02) } else { SHIP }
+    let heading = if dusk { 1.12f32 } else { 0.62 }
+    for i in [m.ship, m.sail, m.ropes] { actors[i].at = berth; actors[i].yaw = heading; actors[i].scale = 0.018 }
+    for i in [m.board, m.posts] { actors[i].at = coldblood.v3(berth.x, TABLE, berth.z); actors[i].yaw = heading }
+    if dusk {
+        actors[m.compass].at = coldblood.v3(0.0, TABLE, -0.84)
+    }
+    actors[m.projector].yaw = 1.5708 - BEAM
+    let run = ease(t, 16.5, 18.2)
+    let reel = if t > 16.5 { (std.f32.min(t, 18.2) - 16.5) * 1.6 + std.f32.max(t - 18.2, 0.0) * 3.2 } else { 0.0 }
+    let turns: Vec<coldblood.Turn> = [
+        coldblood.Turn { actor: m.projector, node: "filmstrip_projector_8mm_spool_takeup", axis: coldblood.v3(1.0, 0.0, 0.0), angle: reel, speed: run * 3.2 },
+        coldblood.Turn { actor: m.projector, node: "filmstrip_projector_8mm_spool_feed", axis: coldblood.v3(1.0, 0.0, 0.0), angle: reel, speed: run * 3.2 },
+        coldblood.Turn { actor: m.watch, node: "vintage_pocket_watch_second_hand", axis: coldblood.v3(0.0, 0.0, 1.0), angle: -0.10472 * std.f32.floor(t * 1.0 + 0.5) },
+    ]
+    let lights: Vec<coldblood.Light> = []
+    let haze = coldblood.Haze { density: mix(0.24, 0.030, ease(t, 2.6, 7.0)), forward: 0.72, uneven: 0.5, drift: t, color: coldblood.v3(1.0, 0.95, 0.88) }
+    if shot == 0 {
+        // A bounce card behind the camera, for the faces of what stands on the desk.
+        let at = coldblood.v3(-0.9, 1.7, 1.3)
+        lights.push(coldblood.Light { at, color: coldblood.v3(2.6, 2.1, 1.6).scale(ease(t, 2.6, 6.5)), direction: coldblood.v3(0.35, 0.6, -1.0).sub(at), radius: 0.35 })
+    }
+    let bulb = ease(t, 16.9, 18.3)
+    if shot >= 1 && shot <= 3 {
+        // A large soft source beside the lens, sliding along the metal.
+        let from = [1.0f32, 9.0, 11.3, 13.6][shot]
+        let subject = [coldblood.v3(0.0, 0.0, 0.0), coldblood.v3(0.48, 0.58, -0.84), coldblood.v3(0.30, 0.58, -0.83), coldblood.v3(0.12, 0.56, -0.83)][shot]
+        let slide = (t - from) / 2.3
+        let at = subject.add(coldblood.v3(-0.75 + 0.55 * slide, 0.50, 0.10 - 0.25 * slide))
+        lights.push(coldblood.Light { at, color: coldblood.v3(1.5, 1.15, 0.80), direction: subject.sub(at), radius: 0.14 })
+    }
+    if shot == 4 {
+        // The last of the daylight from the other side of the room.
+        let at = coldblood.v3(-0.9, 1.5, 0.7)
+        lights.push(coldblood.Light { at, color: coldblood.v3(0.46, 0.52, 0.76), direction: PROJECTOR.sub(at), radius: 0.3 })
+    }
+    if dusk {
+        let c = std.f32.cos(BEAM)
+        let s = std.f32.sin(BEAM)
+        let front = 0.139f32
+        let side = -0.0645f32
+        // The model looks along +z; its +x goes to the left of the beam.
+        let at = PROJECTOR.add(coldblood.v3(c * front + s * side, 0.0855, s * front - c * side))
+        let flicker = 1.0 + 0.05 * std.f32.sin(t * 61.0) * std.f32.sin(t * 23.0)
+        lights.push(coldblood.Light { at, color: coldblood.v3(16.0, 12.0, 7.6).scale(bulb * flicker), direction: coldblood.v3(c, 0.27, s), radius: 0.003, throw_x: 0.48, throw_y: 0.40, seen: true })
+        haze = coldblood.Haze { density: if shot == 4 { 0.022 } else { mix(0.060, 0.030, ease(t, 21.0, 24.5)) }, forward: 0.6, uneven: if shot == 4 { 0.75 } else { 1.15f32 }, drift: t, color: coldblood.v3(1.0, 1.0, 1.0) }
+    }
+    let v = view(shot, t)
+    let w = view(shot, t + 1.0 / 48.0)
+    let exposure = coldblood.Exposure { lens: v.lens, open: v.lens.camera(v.eye, v.aim, engine.width), close: w.lens.camera(w.eye, w.aim, engine.width),
+        samples: stage.samples, sun_radius: 0.0055, ambient: if dusk { if shot == 4 { mix(0.20, 0.10, bulb) } else { 0.05 + 0.05 * ease(t, 22.5, 26.0) } } else { 1.0f32 }, ambient_tint: if dusk { coldblood.v3(0.22, 0.46, 1.0) } else { coldblood.v3(1.0, 1.0, 1.0) }, limit: if dusk { 3.0 } else { 12.0f32 }, turn_sky: -2.02, bounces: if dusk { 5 } else { 6i32 }, haze, turns, dust: 0.6 }
+    if shot == 5 {
+        // The edge goes around the room from the window: clay, wire, then the source itself.
+        exposure.reveal = coldblood.ModelReveal { pivot: PROJECTOR, clay: edge(t, 20.9, 23.9), wire: edge(t, 23.3, 26.3), code: edge(t, 25.3, 28.3),
+            width: 0.06, gain: 6.0, scroll: (std.f32.min(t, 30.5) - 18.6) * 40.0 }
+        exposure.page = .Some(stage.page)
+    }
+    let size = coldblood.v3(3.6, 1.7, 3.2)
+    exposure.motes = coldblood.Motes { corner: coldblood.v3(-1.3, 0.45, -2.1), size, count: 14000, radius: 0.00022, gain: if shot == 5 { 1.0 - ease(t, 25.0, 28.0) } else { 1.0f32 } }
+    let none = coldblood.v3(0.0, 0.0, 0.0)
+    let look = coldblood.Look { sun: coldblood.v3(0.07, 0.107, -1.0), sun_color: if dusk { none } else { coldblood.v3(2.6, 1.35, 0.50) }, zenith: none, horizon: none, fog: none, fog_density: 0.0 }
+    engine.draw_models(stage.models, actors.view_of(), lights.view_of(), exposure, look, t.to_f64())?
+    let grade = coldblood.Grade { film: true, exposure: if shot == 4 { 0.9 } else if dusk { mix(2.0, 2.6, ease(t, 24.4, 26.0)) * (1.0 - ease(t, 29.4, 30.4)) } else if shot == 0 { mix(0.30, 0.66, ease(t, 3.0, 7.0)) } else { 0.9f32 }, bloom: 0.10, vignette: 0.28, grain: 0.026, fringe: 2.5, contrast: 1.16, saturation: 1.12, lift: 0.0 }
+    engine.finish(grade, frame.number)?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let wav = coldblood.option(args, "--sound", "")
+    if wav.len > 0 {
+        soundtrack(wav.clone(), 35.5)?
+        coldblood.loudness("ffmpeg", wav, "$wav.wav", -14.0, RATE)?
+        return
+    }
+    let engine = coldblood.Engine.open(coldblood.Format { width: 1920, height: 1080, fps: 24 }, coldblood.Tools.from_args(args))?
+    let (room, movers) = furnish(coldblood.option(args, "--assets", "assets"))?
+    let models = coldblood.Models.cast(mut engine, room.cast)?
+    let mono = coldblood.Font.load(coldblood.option(args, "--mono", "C:/Windows/Fonts/CascadiaMono.ttf"))?
+    let lines: Vec<str> = []
+    for name in ["model_light.cu", "models.cu"] {
+        for line in std.sys.Fs.read_text("${coldblood.option(args, "--kernels", "kernels")}/$name")?.split("\n") {
+            let text = line.trim_end()
+            if text.len > 0 && lines.len() < 150 { lines.push(text.clone()) }
+        }
+    }
+    let page = engine.page(mono, lines.view_of(), 24, 31, engine.width, 36.0)?
+    let face = coldblood.Font.load(coldblood.option(args, "--face", "C:/Windows/Fonts/georgia.ttf"))?
+    let card = [engine.label(face, "None of this was filmed.", 92)?, engine.label(mono, coldblood.option(args, "--fact1", " "), 36)?,
+        engine.label(mono, coldblood.option(args, "--fact2", " "), 36)?, engine.label(face, "Coldblood", 128, 5)?].to_vec()
+    let samples = if coldblood.flag(args, "--rough") { 12i32 } else { 40i32 }
+    let stage = Stage { room, movers, models, page, card, samples }
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "ship", start: 0.0, end: 9.0 },
+        coldblood.Shot { name: "glass", start: 9.0, end: 10.3 },
+        coldblood.Shot { name: "watch", start: 10.3, end: 11.2 },
+        coldblood.Shot { name: "compass", start: 11.2, end: 12.2 },
+        coldblood.Shot { name: "start", start: 12.2, end: 14.8 },
+        coldblood.Shot { name: "beam", start: 14.8, end: 26.65 },
+        coldblood.Shot { name: "card", start: 26.65, end: 31.7 },
+    ]
+    let job = coldblood.Job.from_args(args)?
+    coldblood.render(mut engine, shots.view_of(), job) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try draw(mut e, stage, frame)
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try { run(std.os.args().view_of())?; 0u8 } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("showpiece: $what ($code)"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 }
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("ffmpeg gave no loudness"); 1u8 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 }
+        }
+    }
+}

@@ -1,0 +1,87 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The denoiser that comes with the NVIDIA display driver (OptiX). It sees one frame at a time, with its guides.
+namespace coldblood
+
+extern service Optix {
+    @indirect fn query(fp: u64, abi: i32, count: u32, keys: u64, values: u64, @ptr mut table: [u64], bytes: u64) -> i32
+    @indirect fn context(fp: u64, cuda: u64, options: u64, mut out: u64) -> i32
+    @indirect fn create(fp: u64, context: u64, kind: i32, @ptr options: [u32], mut out: u64) -> i32
+    @indirect fn sizes(fp: u64, denoiser: u64, w: u32, h: u32, @ptr mut out: [u64]) -> i32
+    @indirect fn setup(fp: u64, denoiser: u64, stream: u64, w: u32, h: u32, state: u64, state_bytes: u64, scratch: u64, scratch_bytes: u64) -> i32
+    @indirect fn average(fp: u64, denoiser: u64, stream: u64, @ptr image: [u64], out: u64, scratch: u64, scratch_bytes: u64) -> i32
+    @indirect fn invoke(fp: u64, denoiser: u64, stream: u64, @ptr params: [u64], state: u64, state_bytes: u64, @ptr guides: [u64], @ptr layers: [u64],
+        count: u32, x: u32, y: u32, scratch: u64, scratch_bytes: u64) -> i32
+}
+
+priv struct Denoiser { table: Vec<u64>, handle: u64, memory: u64, state: u64, scratch: u64, w: u64, h: u64 }
+
+// Places in the driver's function table, version 118 of its interface.
+const OPTIX_ABI: i32 = 118i32
+const OPTIX_CONTEXT: u64 = 2
+const OPTIX_CREATE: u64 = 52
+const OPTIX_SIZES: u64 = 54
+const OPTIX_SETUP: u64 = 55
+const OPTIX_INVOKE: u64 = 56
+const OPTIX_AVERAGE: u64 = 58
+
+/// The library beside the CUDA driver that this process already runs: the store may keep the files of older drivers too.
+priv fn optix_library() -> str needs { Windows } fails { Failure } {
+    let module = Windows.loaded(wide("nvcuda64.dll").view_of())
+    let buffer = Vec.filled<u8>(1024, 0u8)
+    let length = if module == 0u64 { 0u64 } else { Windows.module_path(module, mut buffer, 1024u32).to_u64() }
+    if length == 0 || length >= 1024 { fail Failure { what: "cannot find the folder of the NVIDIA driver; set denoise to false", code: Windows.last_error().to_i64() } }
+    let cut = std.bytes.rfind_byte(buffer[0..length], 92u8) ?? 0u64
+    "${std.text.from_utf8_lossy(buffer[0..cut])}\\nvoptix.dll"
+}
+
+fn Denoiser.open(mut gpu: Gpu, w: u64, h: u64) -> Denoiser needs { Native } fails { Failure } {
+    let driver = library(optix_library()?)?
+    let table = Vec.filled<u64>(60, 0u64)
+    check(Optix.query(symbol(driver, "optixQueryFunctionTable")?, OPTIX_ABI, 0u32, 0u64, 0u64, mut table, 480u64), "the denoiser needs NVIDIA driver 590 or newer (OptiX 9.1); set denoise to false")?
+    let context: u64 = 0
+    check(Optix.context(table[OPTIX_CONTEXT], 0u64, 0u64, mut context), "OptiX context")?
+    let handle: u64 = 0
+    let options: [u32; 3] = [1u32, 1u32, 0u32]
+    // 0x2324 keeps texture sharper than the plain colour model: it weighs real neighbours and invents nothing.
+    check(Optix.create(table[OPTIX_CREATE], context, 0x2324i32, options, mut handle), "OptiX denoiser")?
+    let sizes = Vec.filled<u64>(8, 0u64)
+    check(Optix.sizes(table[OPTIX_SIZES], handle, w.to_u32(), h.to_u32(), mut sizes), "OptiX denoiser size")?
+    // The same scratch memory serves the average colour and the denoiser.
+    let scratch = std.num.max(sizes[2], sizes[4])
+    let memory = gpu.alloc(256 + sizes[0] + scratch)?
+    let state = memory + 256
+    check(Optix.setup(table[OPTIX_SETUP], handle, 0u64, w.to_u32(), h.to_u32(), state, sizes[0], state + sizes[0], scratch), "OptiX denoiser setup")?
+    Denoiser { table, handle, memory, state: sizes[0], scratch, w, h }
+}
+
+fn Denoiser.bytes(d: Denoiser) -> u64 { 256 + d.state + d.scratch }
+
+fn Denoiser.image(d: Denoiser, at: u64) -> [u64; 4] {
+    [at, d.w | (d.h << 32u32), (d.w * 12) | (12u64 << 32u32), 0x2203u64]
+}
+
+/// Three floats per pixel. The albedo is cleaned by the same weights into `spare` and put back: out of focus it is as
+/// noisy as the light.
+fn Denoiser.run(d: Denoiser, color: u64, albedo: u64, normal: u64, out: u64, spare: u64) needs { Native } fails { Failure } {
+    let state = d.memory + 256
+    let scratch = state + d.state
+    let input = d.image(color)
+    check(Optix.average(d.table[OPTIX_AVERAGE], d.handle, 0u64, input, d.memory, scratch, d.scratch), "denoiser exposure")?
+    let guides: [u64; 24] = [0u64; 24]
+    let layers: [u64; 26] = [0u64; 26]
+    let a = d.image(albedo)
+    let n = d.image(normal)
+    let o = d.image(out)
+    let q = d.image(spare)
+    for i in 0u64..4u64 {
+        guides[i] = a[i]
+        guides[4 + i] = n[i]
+        layers[i] = input[i]
+        layers[8 + i] = o[i]
+        layers[13 + i] = a[i]
+        layers[21 + i] = q[i]
+    }
+    // Parameters: intensity, blend, average colour, temporal flag and flow scale.
+    let params: [u64; 5] = [0u64, 0u64, d.memory, 0u64, 0u64]
+    check(Optix.invoke(d.table[OPTIX_INVOKE], d.handle, 0u64, params, state, d.state, guides, layers, 2u32, 0u32, 0u32, scratch, d.scratch), "denoiser")?
+}

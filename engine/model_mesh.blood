@@ -1,0 +1,94 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Meshes and materials written in the scene: walls, lenses, panes, and new dress for the parts of a file.
+namespace coldblood
+
+/// Linear colours. Pictures are PNG or JPEG files; `surface` holds occlusion, roughness and metalness in red, green and
+/// blue. An empty name leaves the plain value, or the picture the file already had.
+pub struct ModelMaterial {
+    pub color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub rough: f32 = 0.6, pub metal: f32 = 0.0,
+    pub glow: Vec3 = Vec3 {},
+    /// Share of light that goes through. `solid` glass bends it and needs a closed mesh; a thin pane does not.
+    pub glass: f32 = 0.0, pub solid: bool = false, pub ior: f32 = 1.5, pub dispersion: f32 = 0.0,
+    /// Colour left after `depth` metres of glass.
+    pub tint: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub depth: f32 = 0.0,
+    /// Tint of the reflection: a lens coating.
+    pub shine: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    pub coat: f32 = 0.0, pub coat_rough: f32 = 0.05,
+    /// Light that seeps through a leaf, paper, cloth or wax.
+    pub thin: Vec3 = Vec3 {},
+    pub picture: str = "", pub surface: str = "", pub normal: str = "", pub glow_picture: str = "",
+    pub relief: f32 = 1.0, pub tile: f32 = 1.0,
+}
+
+/// Replaces the named material of a model, keeping its pictures unless new ones are given.
+pub struct Dress { pub model: u64, pub name: str, pub material: ModelMaterial }
+
+pub struct Mesh {
+    pub points: Vec<Vec3> = [], pub normals: Vec<Vec3> = [], pub uv: Vec<[f32; 2]> = [], pub triangles: Vec<u32> = [],
+    pub material: ModelMaterial = ModelMaterial {},
+}
+
+pub fn Mesh.vertex(mut mesh: Mesh, at: Vec3, normal: Vec3, u: f32, v: f32) -> u32 {
+    mesh.points.push(at)
+    mesh.normals.push(normal)
+    mesh.uv.push([u, v])
+    (mesh.points.len() - 1).to_u32()
+}
+
+/// A flat rectangle from a corner along two edges; its front is where `across` turns towards `up`. UV is in metres.
+pub fn Mesh.sheet(mut mesh: Mesh, corner: Vec3, across: Vec3, up: Vec3) {
+    let n = across.cross(up).unit()
+    let w = across.length()
+    let h = up.length()
+    let a = mesh.vertex(corner, n, 0.0, h)
+    let b = mesh.vertex(corner.add(across), n, w, h)
+    let c = mesh.vertex(corner.add(across).add(up), n, w, 0.0)
+    let d = mesh.vertex(corner.add(up), n, 0.0, 0.0)
+    for i in [a, b, c, a, c, d] { mesh.triangles.push(i) }
+}
+
+pub fn Mesh.block(mut mesh: Mesh, lo: Vec3, hi: Vec3) {
+    let s = hi.sub(lo)
+    let x = v3(s.x, 0.0, 0.0)
+    let y = v3(0.0, s.y, 0.0)
+    let z = v3(0.0, 0.0, s.z)
+    mesh.sheet(v3(lo.x, lo.y, hi.z), x, y)
+    mesh.sheet(v3(hi.x, lo.y, lo.z), x.scale(-1.0), y)
+    mesh.sheet(v3(hi.x, lo.y, hi.z), z.scale(-1.0), y)
+    mesh.sheet(lo, z, y)
+    mesh.sheet(v3(lo.x, hi.y, hi.z), x, z.scale(-1.0))
+    mesh.sheet(lo, x, z)
+}
+
+/// Turns a profile of (radius, place along z) points around the z axis. The outside is on the left of its direction
+/// when z points right and the radius up. `smooth` shades along the profile as well; the turn is always smooth.
+pub fn Mesh.lathe(mut mesh: Mesh, profile: [[f32; 2]], sides: u64 = 128, smooth: bool = false) fails { Failure } {
+    let count = profile.len()
+    if count < 2 || sides < 3 { fail Failure { what: "a lathe needs two points and three sides" } }
+    for i in 0u64..(count - 1) {
+        let p = profile[i]
+        let q = profile[i + 1]
+        let first = lathe_normal(p, q)
+        let last = first
+        if smooth {
+            if i > 0 { first = first.add(lathe_normal(profile[i - 1], p)).unit() }
+            if i + 2 < count { last = last.add(lathe_normal(q, profile[i + 2])).unit() }
+        }
+        let base = mesh.points.len().to_u32()
+        for k in 0u64..(sides + 1) {
+            let turn = k.to_f32() / sides.to_f32()
+            let angle = turn * 6.2831853
+            let c = std.f32.cos(angle)
+            let s = std.f32.sin(angle)
+            let _ = mesh.vertex(v3(p[0] * c, p[0] * s, p[1]), v3(first.x * c, first.x * s, first.z), turn, i.to_f32() / (count - 1).to_f32())
+            let _ = mesh.vertex(v3(q[0] * c, q[0] * s, q[1]), v3(last.x * c, last.x * s, last.z), turn, (i + 1).to_f32() / (count - 1).to_f32())
+        }
+        for k in 0u64..sides {
+            let a = base + (2 * k).to_u32()
+            if p[0] > 0.0 { for j in [a, a + 2u32, a + 1u32] { mesh.triangles.push(j) } }
+            if q[0] > 0.0 { for j in [a + 2u32, a + 3u32, a + 1u32] { mesh.triangles.push(j) } }
+        }
+    }
+}
+
+priv fn lathe_normal(p: [f32; 2], q: [f32; 2]) -> Vec3 { v3(q[1] - p[1], 0.0, p[0] - q[0]).unit() }

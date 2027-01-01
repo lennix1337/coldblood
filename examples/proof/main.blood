@@ -1,0 +1,90 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The white furnace: a room that is white on every side, and balls that absorb nothing. Each should be as bright as
+/// the room, so a ball that prints less than 1 loses light and one that prints more makes it.
+namespace proof
+
+/// Radiance HDR, 32 by 16 pixels, every one of them 1.
+fn white_room(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 16 +X 32\n")
+    for _ in 0u64..512u64 { bytes.push_bytes([128u8, 128u8, 128u8, 129u8]) }
+    std.sys.Fs.write(path, bytes)?
+}
+
+/// The light behind a finished value: the tone curve of the engine, turned around.
+fn light_of(value: u8) -> f64 {
+    let y = std.f64.pow(value.to_f64() / 255.0, 2.2)
+    let a = 2.43 * y - 2.51
+    let b = 0.59 * y - 0.03
+    (-b - std.f64.sqrt(b * b - 0.56 * a * y)) / (2.0 * a)
+}
+
+fn ball(at: coldblood.Vec3, r: f32, move material: coldblood.ModelMaterial) -> coldblood.Mesh fails { coldblood.Failure } {
+    let profile: Vec<[f32; 2]> = []
+    for i in 0u64..65u64 {
+        let a = 3.14159265 * i.to_f32() / 64.0
+        profile.push([if i == 0 || i == 64 { 0.0 } else { r * std.f32.sin(a) }, -r * std.f32.cos(a)])
+    }
+    let mesh = coldblood.Mesh { material }
+    mesh.lathe(profile.view_of(), 128, true)?
+    for i in 0u64..mesh.points.len() { mesh.points[i] = mesh.points[i].add(at) }
+    mesh
+}
+
+fn white(rough: f32, metal: f32, glass: f32, coat: f32, solid: bool) -> coldblood.ModelMaterial {
+    coldblood.ModelMaterial { rough, metal, glass, coat, solid }
+}
+
+fn furnace(mut engine: coldblood.Engine, room: str) needs { coldblood.Native, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError } {
+    white_room(room)?
+    let cast = coldblood.Cast { hdr: room.clone(), instances: [], denoise: false }
+    let kinds = [white(0.5, 0.0, 0.0, 0.0, false), white(0.05, 1.0, 0.0, 0.0, false), white(0.3, 1.0, 0.0, 0.0, false), white(1.0, 1.0, 0.0, 0.0, false),
+        white(0.02, 0.0, 1.0, 0.0, true), white(0.4, 0.0, 1.0, 0.0, true), white(0.6, 0.0, 0.0, 1.0, false), white(0.1, 0.0, 0.0, 0.0, false)]
+    let actors: Vec<coldblood.Instance> = []
+    for i in 0u64..8u64 {
+        cast.meshes.push(ball(coldblood.v3((i % 4).to_f32() * 1.1 - 1.65, 0.55 - 1.1 * (i / 4).to_f32(), 0.0), 0.5, move kinds[i].clone())?)
+        cast.instances.push(i)
+        actors.push(coldblood.Instance { model: i, at: coldblood.v3(0.0, 0.0, 0.0) })
+    }
+    let models = coldblood.Models.cast(mut engine, cast)?
+    let lens = coldblood.Lens { f_stop: 0.0, mm: 50.0 }
+    let eye = coldblood.v3(0.0, 0.0, 6.5)
+    let cam = lens.camera(eye, coldblood.v3(0.0, 0.0, 0.0), engine.width)
+    let none = coldblood.v3(0.0, 0.0, 0.0)
+    let look = coldblood.Look { sun: coldblood.v3(0.0, 1.0, 0.0), sun_color: none, zenith: none, horizon: none, fog: none, fog_density: 0.0 }
+    engine.draw_models(models, actors.view_of(), [], coldblood.Exposure { lens, open: cam.clone(), close: cam, samples: 256, bounces: 64, ambient: 0.4 }, look, 0.0)?
+    engine.finish(coldblood.Grade { vignette: 0.0, grain: 0.0, bloom: 0.0 }, 0)?
+    engine.read_frame()?
+    let bytes = engine.frame_bytes()
+    let whole = light_of(bytes[0])
+    let names = ["diffuse", "metal, rough 0.05", "metal, rough 0.3", "metal, rough 1", "clear glass", "frosted glass", "clear coat", "plastic"]
+    let metre = engine.width.to_f32() * 50.0 / 36.0 / 6.5
+    for i in 0u64..8u64 {
+        let x = engine.width.to_f32() * 0.5 + ((i % 4).to_f32() * 1.1 - 1.65) * metre
+        let y = engine.height.to_f32() * 0.5 - (0.55 - 1.1 * (i / 4).to_f32()) * metre
+        let sum = 0.0f64
+        let count = 0.0f64
+        for py in 0u64..engine.height { for px in 0u64..engine.width {
+            let dx = px.to_f32() - x
+            let dy = py.to_f32() - y
+            if dx * dx + dy * dy > 95.0 * 95.0 { continue }
+            for c in 0u64..3u64 { sum += light_of(bytes[(py * engine.width + px) * 3 + c]); count += 1.0 }
+        } }
+        std.sys.Stdio.eprintln("${names[i]}: ${(sum / count / whole * 1000.0 + 0.5).to_u64().to_f64() / 1000.0}")
+    }
+    models.close(mut engine)?
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let engine = coldblood.Engine.open(coldblood.Format { width: 960, height: 540, fps: 24 }, coldblood.Tools.from_args(args))?
+    furnace(mut engine, coldblood.option(args, "--room", "white.hdr"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try { run(std.os.args().view_of())?; 0u8 } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("proof: $what ($code)"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 }
+        }
+    }
+}

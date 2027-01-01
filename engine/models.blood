@@ -1,110 +1,403 @@
 // Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
-/// One copy of each model and texture. Instances select a clip and place it in metres.
+/// Path-traced models. One copy of each model and texture; instances place it in metres, turn it and select a clip.
 namespace coldblood
 
 @derive(Copy)
 pub struct Instance {
     pub model: u64, pub at: Vec3, pub scale: f32 = 1.0, pub yaw: f32 = 0.0,
     pub track: i64 = -1, pub clip: i64 = -1, pub time: f32 = 0.0, pub speed: f32 = 1.0, pub velocity: Vec3 = Vec3 {},
+    /// Radians about the object's own x and z axes, before `yaw`. `spin` is radians a second about the vertical.
+    pub pitch: f32 = 0.0, pub roll: f32 = 0.0, pub spin: f32 = 0.0,
 }
 
+/// Turns a named node of one instance about an axis of its own: a clock hand, a reel. `speed` blurs it.
+pub struct Turn { pub actor: u64, pub node: str, pub axis: Vec3, pub angle: f32, pub speed: f32 = 0.0 }
+
+/// Counts of nodes, triangles, vertices, instances and emitters.
+@derive(Copy)
+priv struct Room { nodes: u64 = 0, faces: u64 = 0, vertices: u64 = 0, instances: u64 = 0, emitters: u64 = 0 }
+
 pub struct Models {
-    priv assets: Vec<MeshAsset>, priv pixels: u64, priv materials: u64,
-    priv geometry: u64, priv capacity: u64, priv bytes: u64,
-    priv environment: u64, priv env_w: i32, priv env_h: i32,
+    priv assets: Vec<MeshAsset>, priv trees: Vec<Tree>, priv specs: Vec<f32>,
+    priv still: Room, priv room: Room,
+    priv memory: u64, priv bytes: u64,
+    priv nodes: u64, priv triangles: u64, priv faces: u64, priv vertices: u64, priv instances: u64, priv emitters: u64,
+    priv materials: u64, priv pixels: u64, priv table: u64, priv layers: u64,
+    priv environment: u64, priv env_cdf: u64, priv env_w: i32, priv env_h: i32, priv env_total: f32,
+    /// Places of the pictures a lamp may project, in the order given to `open`.
+    priv slides: Vec<[f32; 4]>,
+    priv denoiser: Option<Denoiser>,
+}
+
+/// What the cast is made of. Meshes come after the files in the numbering of models.
+pub struct Cast {
+    pub files: Vec<str> = [], pub meshes: Vec<Mesh> = [], pub dresses: Vec<Dress> = [],
+    /// Pictures that lamps project.
+    pub slides: Vec<str> = [],
+    /// The model of each instance in the largest shot.
+    pub instances: Vec<u64> = [],
+    /// Equirectangular HDR picture of the surroundings.
+    pub hdr: str = "",
+    /// Cleans each frame with the denoiser of the NVIDIA driver.
+    pub denoise: bool = true,
 }
 
 /// Reserve for the largest shot, listing the model index of each instance in it.
-pub fn Models.open(mut engine: Engine, paths: [str], instances: [u64], hdr: str = "") -> Models
+pub fn Models.open(mut engine: Engine, paths: [str], instances: [u64], hdr: str = "", denoise: bool = true) -> Models
     needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let cast = Cast { hdr: hdr.clone(), denoise }
+    for p in paths { cast.files.push(p.clone()) }
+    for i in instances { cast.instances.push(i) }
+    Models.cast(mut engine, cast)?
+}
+
+pub fn Models.cast(mut engine: Engine, cast: Cast) -> Models needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
     let atlas = TextureAtlas {}
     // White default material; the first texel keeps an untextured atlas non-empty.
     atlas.pixels.push_bytes([255u8; 4])
-    atlas.materials = Vec.filled<f32>(32, 0.0)
-    for i in 0u64..4u64 { atlas.materials[i] = 1.0 }
-    atlas.materials[7] = 1.0
-    atlas.materials[8] = 1.0
-    atlas.materials[9] = -1.0
+    let plain = plain_material()
+    atlas.push(mut plain)
+    let geometry = Geometry {}
     let assets: Vec<MeshAsset> = []
-    for path in paths {
-        let asset = load_model(path, mut atlas) catch {
+    for d in cast.dresses { if d.model >= cast.files.len() { fail Failure { what: "no model file for the material named ${d.name}" } } }
+    for path in cast.files {
+        let asset = load_model(path, mut atlas, mut geometry, assets.len(), cast.dresses.view_of()) catch {
             gltf.Error { message, offset, .. } => { fail Failure { what: "$path: $message", code: offset.to_i64() } }
             _ => ?
         }
         assets.push(move asset)
     }
-    let capacity: u64 = 0
-    for id in instances {
-        if id >= assets.len() { fail Failure { what: "unknown model index" } }
-        capacity += assets[id].vertices * 12 + assets[id].triangles * 22
+    for mesh in cast.meshes {
+        let spec = plain_material()
+        atlas.dress(mut spec, mesh.material)?
+        let material = atlas.materials.len() / MATERIAL_SIZE
+        atlas.push(mut spec)
+        let shape = Triangles {}
+        let position: Vec<[f32; 3]> = []
+        let normal: Vec<[f32; 3]> = []
+        for p in mesh.points { position.push(p.array()) }
+        for n in mesh.normals { normal.push(n.array()) }
+        shape.add(position.view_of(), normal.view_of(), mesh.uv.view_of(), mesh.triangles.view_of(), material)
+        if shape.corners.len() == 0 { fail Failure { what: "empty mesh" } }
+        let tree = geometry.plant(shape, atlas.materials.view_of())
+        // An empty document with one node stands for the file it never had.
+        let doc = gltf.parse(std.bytes.of_str(r#"{"asset":{"version":"2.0"},"nodes":[{}]}"#).view_of(), gltf.Limits.default()) catch {
+            gltf.Error { message, .. } => { fail Failure { what: message } }
+        }
+        assets.push(MeshAsset { doc, buffers: [], parts: [Part { node: 0, tree }], surfaces: [], vertices: 0, triangles: 0 })
     }
-    if capacity == 0 { fail Failure { what: "empty cast" } }
-    let (env_w, env_h, radiance) = if hdr.len() > 0 { read_environment(engine.ffmpeg, hdr)? } else { (0i32, 0i32, Vec.new<u8>()) }
-    let total = capacity * 4 + atlas.materials.len() * 4 + atlas.pixels.len() + radiance.len()
-    let geometry = engine.gpu.alloc(total)?
-    let materials = geometry + capacity * 4
-    let pixels = materials + atlas.materials.len() * 4
-    let env = pixels + atlas.pixels.len()
-    let result = try upload_assets(engine.gpu, pixels, materials, env, atlas, radiance.view_of())
-    if result is .Err(error) {
-        engine.gpu.free(geometry, total)?
+    let still = Room { nodes: geometry.nodes.len() / 16, faces: geometry.triangles.len() / 12, vertices: geometry.vertices.len() / 9 }
+    let room = still
+    for id in cast.instances {
+        if id >= assets.len() { fail Failure { what: "unknown model index" } }
+        room.instances += assets[id].parts.len() + 1
+        room.faces += assets[id].triangles * 2
+        room.nodes += assets[id].triangles
+        room.vertices += assets[id].vertices
+        room.emitters += assets[id].triangles
+        for part in assets[id].parts { room.emitters += geometry.trees[part.tree].glows.len() }
+    }
+    if room.instances == 0 { fail Failure { what: "empty cast" } }
+    room.nodes += room.instances + 1
+    room.emitters += 1
+    if room.faces > 16777216 || room.vertices > 16777216 || room.nodes > 16777216 { fail Failure { what: "more than 16 million triangles" } }
+    let slides: Vec<[f32; 4]> = []
+    for path in cast.slides { slides.push(atlas.file(path)?) }
+    let (env_w, env_h, radiance) = if cast.hdr.len() > 0 { read_environment(engine.ffmpeg, cast.hdr)? } else { (0i32, 0i32, Vec.new<u8>()) }
+    let (sums, env_total) = environment_sums(radiance.view_of(), env_w.to_u64(), env_h.to_u64())
+    let pixels = engine.width * engine.height
+    let sizes = [room.nodes * 64, room.faces * 48, room.faces * 16, room.vertices * 36, room.instances * 112, room.emitters * 16,
+        atlas.materials.len() * 4, atlas.pixels.len(), 8192u64, pixels * 60, radiance.len(), sums.len() * 4]
+    let places: [u64; 12] = [0u64; 12]
+    let total: u64 = 0
+    for i in 0u64..12u64 {
+        places[i] = total
+        total += (sizes[i] + 255) / 256 * 256
+    }
+    let memory = engine.gpu.alloc(total)?
+    for i in 0u64..12u64 { places[i] += memory }
+    let models = Models { assets, trees: [], specs: [], still, room, memory, bytes: total,
+        nodes: places[0], triangles: places[1], faces: places[2], vertices: places[3], instances: places[4], emitters: places[5],
+        materials: places[6], pixels: places[7], table: places[8], layers: places[9],
+        environment: if env_w == 0 { 0u64 } else { places[10] }, env_cdf: places[11], env_w, env_h, env_total, slides, denoiser: .None }
+    let sent = try upload_cast(mut engine, models, geometry, atlas, radiance.view_of(), sums.view_of())
+    if sent is .Err(error) {
+        engine.gpu.free(memory, total)?
         fail error
     }
-    Models { assets, pixels, materials, geometry, capacity, bytes: total, env_w, env_h,
-        environment: if env_w == 0 { 0u64 } else { env } }
+    models.trees = geometry.trees
+    models.specs = atlas.materials
+    if cast.denoise { models.denoiser = .Some(Denoiser.open(mut engine.gpu, engine.width, engine.height)?) }
+    models
 }
 
-priv fn upload_assets(gpu: Gpu, pixels: u64, materials: u64, env: u64, atlas: TextureAtlas, radiance: [u8]) needs { Native } fails { Failure } {
-    gpu.upload_bytes(pixels, atlas.pixels.view_of())?
-    gpu.upload(materials, atlas.materials.view_of())?
-    if radiance.len() > 0 { gpu.upload_bytes(env, radiance)? }
+priv fn upload_cast(mut engine: Engine, cast: Models, geometry: Geometry, atlas: TextureAtlas, radiance: [u8], sums: [f32]) needs { Native } fails { Failure } {
+    let gpu = engine.gpu
+    if cast.still.faces > 0 {
+        gpu.upload(cast.nodes, geometry.nodes.view_of())?
+        gpu.upload(cast.triangles, geometry.triangles.view_of())?
+        gpu.upload(cast.faces, geometry.faces.view_of())?
+        gpu.upload(cast.vertices, geometry.vertices.view_of())?
+    }
+    gpu.upload(cast.materials, atlas.materials.view_of())?
+    gpu.upload_bytes(cast.pixels, atlas.pixels.view_of())?
+    if radiance.len() > 0 {
+        gpu.upload_bytes(cast.environment, radiance)?
+        gpu.upload(cast.env_cdf, sums)?
+    }
+    gpu.model_params(ModelParams { table: cast.table })?
+    gpu.run(engine.kernels.model_table, 32, 32, 16, 8)?
+}
+
+/// Running sums of brightness times solid angle: one per row, then along each row. Their total is the whole sphere.
+priv fn environment_sums(radiance: [u8], w: u64, h: u64) -> (Vec<f32>, f32) {
+    if w == 0 || h < 2 { return ([], 0.0) }
+    let out = Vec.filled<f32>(h + w * h, 0.0)
+    let total: f64 = 0.0
+    for y in 0u64..h {
+        let step = 3.141592653589793 / (h - 1).to_f64()
+        let top = std.f64.max((y.to_f64() - 0.5) * step, 0.0)
+        let bottom = std.f64.min((y.to_f64() + 0.5) * step, 3.141592653589793)
+        let angle = (std.f64.cos(top) - std.f64.cos(bottom)) * 6.283185307179586 / w.to_f64()
+        let row: f64 = 0.0
+        for x in 0u64..w {
+            let c: [f32; 3] = [0.0; 3]
+            for a in 0u64..3u64 {
+                let i = ((y * w + x) * 3 + a) * 4
+                c[a] = std.f32.from_bits(radiance[i].to_u32() | (radiance[i + 1].to_u32() << 8u32) | (radiance[i + 2].to_u32() << 16u32) | (radiance[i + 3].to_u32() << 24u32))
+            }
+            row += (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).to_f64()
+            out[h + y * w + x] = row.to_f32()
+        }
+        total += row * angle
+        out[y] = total.to_f32()
+    }
+    (out, total.to_f32())
 }
 
 pub fn Models.close(move cast: Models, mut engine: Engine) needs { Native } fails { Failure } {
-    engine.gpu.free(cast.geometry, cast.bytes)?
+    if cast.denoiser is .Some(d) { engine.gpu.free(d.memory, d.bytes())? }
+    engine.gpu.free(cast.memory, cast.bytes)?
 }
 
 /// Full-frame 36 mm gate. Focus in metres; zero f-number selects a pinhole.
 @derive(Copy)
 pub struct Lens {
     pub mm: f32 = 50.0, pub f_stop: f32 = 4.0, pub focus: f32 = 5.0, pub shutter: f32 = 180.0,
+    /// Iris blades (0 is round) and how much the barrel cuts into the blur at the corners.
+    pub blades: f32 = 9.0, pub cat_eye: f32 = 0.45,
+    /// How much of the true change of picture size a focus pull shows: 1 is a simple lens, 0 a corrected one.
+    pub breathing: f32 = 0.35,
 }
 
 pub fn Lens.camera(lens: Lens, eye: Vec3, aim: Vec3, width: u64) -> Camera {
     let c = Camera.look(eye, aim, 40.0, width)
-    c.focal = width.to_f32() * lens.mm / 36.0
+    let f = lens.mm * 0.001
+    c.focal = width.to_f32() * lens.mm / 36.0 * (1.0 + lens.breathing * f / std.f32.max(lens.focus - f, f))
     c
 }
 
 /// A point, spot (positive cone cosine) or disk (positive radius). Direction points outwards.
+/// `color` is the irradiance one metre away, divided by pi.
 @derive(Copy)
 pub struct Light {
     pub at: Vec3, pub color: Vec3, pub direction: Vec3 = Vec3 { y: -1.0 },
     pub radius: f32 = 0.0, pub cone: f32 = -1.0,
+    /// Half width and height of a projected picture one metre away, and which slide of the cast it is (-1 is plain).
+    pub throw_x: f32 = 0.0, pub throw_y: f32 = 0.0, pub slide: i64 = -1,
+    /// The camera sees the disk itself.
+    pub seen: bool = false,
+}
+
+/// Dust or smoke in the air: what share of light it turns aside per metre, and how much of that goes on forward.
+@derive(Copy)
+pub struct Haze {
+    pub density: f32 = 0.0, pub forward: f32 = 0.55, pub drift: f32 = 0.0, pub uneven: f32 = 0.0,
+    pub color: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub from: f32 = 0.0,
+}
+
+/// Specks of dust adrift in a box, up to 65536 of them. `radius` is in metres.
+@derive(Copy)
+pub struct Motes { pub corner: Vec3 = Vec3 {}, pub size: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub count: u64 = 0, pub radius: f32 = 0.0003, pub gain: f32 = 1.0 }
+
+/// Undoes the picture as an edge sweeps around a vertical axis: bare clay, then wire, then whatever is under it.
+/// The fronts are angles in radians.
+@derive(Copy)
+pub struct ModelReveal {
+    pub pivot: Vec3 = Vec3 {}, pub clay: f32 = -10.0, pub wire: f32 = -10.0, pub code: f32 = -10.0, pub width: f32 = 0.0,
+    /// How strongly the light of the scene shows in the wires and letters, and the first row of the page on screen.
+    pub gain: f32 = 1.0, pub scroll: f32 = 0.0,
 }
 
 pub struct Exposure {
     pub lens: Lens, pub open: Camera, pub close: Camera, pub samples: i32 = 8,
-    pub sun_radius: f32 = 0.00465, pub emission: f32 = 1.0, pub ambient: f32 = 1.0,
+    /// Dust on what faces up and dull marks on what shines, 0 to 1.
+    pub dust: f32 = 0.0,
+    pub sun_radius: f32 = 0.00465, pub emission: f32 = 1.0, pub ambient: f32 = 1.0, pub ambient_tint: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+    pub bounces: i32 = 8,
+    /// Brightest single sample kept where it fell. Light above it is spread around the pixel, not thrown away.
+    pub limit: f32 = 20.0,
+    /// Turns the surroundings about the vertical, in radians.
+    pub turn_sky: f32 = 0.0,
+    pub haze: Haze = Haze {}, pub motes: Motes = Motes {}, pub reveal: ModelReveal = ModelReveal {}, pub turns: Vec<Turn> = [],
+    /// The page the sweep ends in, from `Engine.page`.
+    pub page: Option<Mark> = .None,
 }
 
 @repr(C)
 priv struct ModelParams {
-    land: Land, close: CameraParams, samples: i32, aperture: f32, focus: f32,
-    vertices: u64, faces: u64, nodes: u64, materials: u64, pixels: u64, accumulation: u64,
-    environment: u64 = 0, env_w: i32 = 0, env_h: i32 = 0,
-    count: i32, lights: i32, sun_radius: f32, emission: f32, ambient: f32,
-    lamps: [f32; 176] = [0.0; 176],
+    land: Land = Land {}, close: CameraParams = CameraParams {}, samples: i32 = 1, first: i32 = 0, batch: i32 = 1, bounces: i32 = 0,
+    aperture: f32 = 0.0, focus: f32 = 1.0, blades: f32 = 0.0, blade_turn: f32 = 0.3, cat_eye: f32 = 0.0, limit: f32 = 0.0,
+    nodes: u64 = 0, triangles: u64 = 0, faces: u64 = 0, vertices: u64 = 0, instances: u64 = 0, materials: u64 = 0, pixels: u64 = 0,
+    environment: u64 = 0, env_cdf: u64 = 0, emitters: u64 = 0,
+    table: u64 = 0, sum: u64 = 0, excess: u64 = 0, albedo: u64 = 0, normal: u64 = 0, wire: u64 = 0, code: u64 = 0,
+    code_w: i32 = 0, code_h: i32 = 0, code_y: f32 = 0.0, code_gain: f32 = 1.0,
+    env_w: i32 = 0, env_h: i32 = 0, root: i32 = 0, lights: i32 = 0, emitter_count: i32 = 0,
+    emitter_total: f32 = 0.0, env_total: f32 = 0.0, env_turn: f32 = 0.0, env_gain: f32 = 1.0, sun_radius: f32 = 0.0, emission: f32 = 1.0, env_tint: [f32; 3] = [1.0; 3],
+    haze: [f32; 8] = [0.0; 8], reveal: [f32; 8] = [0.0; 8],
+    motes: [f32; 10] = [0.0; 10],
+    lamps: [f32; 320] = [0.0; 320],
+    dust: f32 = 0.0,
+}
+
+/// Inverse of a matrix without perspective, as three rows of four.
+priv fn inverse_rows(m: [f64; 16]) -> ([f32; 12], f64) {
+    let out: [f32; 12] = [0.0; 12]
+    let det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5])
+    for i in 0u64..3u64 {
+        let moved: f64 = 0.0
+        for j in 0u64..3u64 {
+            let a = (j + 1) % 3
+            let b = (j + 2) % 3
+            let c = (i + 1) % 3
+            let d = (i + 2) % 3
+            let x = (m[4 * c + a] * m[4 * d + b] - m[4 * d + a] * m[4 * c + b]) / det
+            out[4 * i + j] = x.to_f32()
+            moved -= x * m[12 + j]
+        }
+        out[4 * i + 3] = moved.to_f32()
+    }
+    (out, det)
+}
+
+priv fn world_box(mut box: [f32; 6], nodes: [f32; 6], m: [f64; 16]) {
+    for corner in 0u64..8u64 {
+        let p: [f64; 3] = [nodes[if corner & 1 == 0 { 0u64 } else { 3u64 }].to_f64(), nodes[if corner & 2 == 0 { 1u64 } else { 4u64 }].to_f64(), nodes[if corner & 4 == 0 { 2u64 } else { 5u64 }].to_f64()]
+        let q: [f32; 6] = [0.0; 6]
+        for a in 0u64..3u64 {
+            q[a] = (m[a] * p[0] + m[4 + a] * p[1] + m[8 + a] * p[2] + m[12 + a]).to_f32()
+            q[3 + a] = q[a]
+        }
+        join(mut box, q)
+    }
+}
+
+/// The frame's instances, the tree over them, and the glowing triangles. Returns the root, how many glow and how much.
+priv fn stage_models(cast: Models, gpu: Gpu, actors: [Instance], turns: [Turn], shutter: f32) -> (u64, u64, f32)
+    needs { Native } fails { Failure, gltf.Error } {
+    let fresh = Geometry { first_node: cast.still.nodes, first_face: cast.still.faces, first_vertex: cast.still.vertices }
+    let boxes: Vec<[f32; 6]> = []
+    let rows: Vec<[f32; 28]> = []
+    let lit: Vec<[f32; 4]> = []
+    let owners: Vec<u64> = []
+    for index in 0u64..actors.len() {
+        let actor = actors[index]
+        if actor.model >= cast.assets.len() { fail Failure { what: "unknown cast member" } }
+        let asset = cast.assets[actor.model]
+        let first = placement(actor, 0.0)
+        let last = placement(actor, shutter)
+        let doc = posed_document(asset, actor, index, turns, 0.0)?
+        let after = posed_document(asset, actor, index, turns, shutter)?
+        let world = posed_world(asset, actor, doc, 0.0)?
+        let later = posed_world(asset, actor, after, shutter)?
+        for part in asset.parts {
+            let tree = cast.trees[part.tree]
+            let a = gltf.mat4_mul(first, world[part.node])
+            let b = gltf.mat4_mul(last, later[part.node])
+            let box = NO_BOX
+            world_box(mut box, tree.bounds, a)
+            world_box(mut box, tree.bounds, b)
+            let (open, det) = inverse_rows(a)
+            let (close, _) = inverse_rows(b)
+            let row: [f32; 28] = [0.0; 28]
+            for i in 0u64..12u64 { row[i] = open[i]; row[12 + i] = close[i] }
+            row[24] = tree.root.to_f32()
+            let scale = std.f64.pow(std.f64.abs(det), 2.0 / 3.0).to_f32()
+            // The kernels pick a point on a glowing part as if its scale were the same on every axis.
+            if tree.glows.len() > 0 {
+                for i in 0u64..3u64 {
+                    let axis = std.f64.sqrt(a[4 * i] * a[4 * i] + a[4 * i + 1] * a[4 * i + 1] + a[4 * i + 2] * a[4 * i + 2])
+                    if std.f64.abs(axis * axis - scale.to_f64()) > 0.01 * scale.to_f64() { fail Failure { what: "a part that gives off light needs the same scale on every axis" } }
+                }
+            }
+            for g in tree.glows {
+                lit.push([g.light * g.area * scale, g.face.to_f32(), 0.0, g.area * scale])
+                owners.push(rows.len())
+            }
+            rows.push(row)
+            boxes.push(box)
+        }
+        if asset.surfaces.len() > 0 {
+            let shape = Triangles {}
+            pose(asset, doc, world.view_of(), first, mut shape, false)?
+            let turning = false
+            for t in turns { if t.actor == index && t.speed != 0.0 { turning = true } }
+            if shutter > 0.0 && (turning || actor.track >= 0 || actor.clip >= 0 || actor.velocity.length() > 0.0 || actor.spin != 0.0) { pose(asset, after, later.view_of(), last, mut shape, true)? }
+            let at = fresh.plant(shape, cast.specs.view_of())
+            let row: [f32; 28] = [0.0; 28]
+            for i in [0u64, 5u64, 10u64, 12u64, 17u64, 22u64] { row[i] = 1.0 }
+            row[24] = fresh.trees[at].root.to_f32()
+            row[25] = fresh.trees[at].closing.to_f32()
+            for g in fresh.trees[at].glows {
+                lit.push([g.light * g.area, g.face.to_f32(), 0.0, g.area])
+                owners.push(rows.len())
+            }
+            rows.push(row)
+            boxes.push(fresh.trees[at].bounds)
+        }
+    }
+    let order: Vec<u32> = []
+    for i in 0u64..boxes.len() { order.push(i.to_u32()) }
+    if boxes.len() == 0 { fail Failure { what: "no instances to draw" } }
+    let root = tree_over(boxes.view_of(), mut order, mut fresh.nodes, 1, [fresh.first_node, 0])
+    let room = cast.room
+    if rows.len() > room.instances || lit.len() > room.emitters || fresh.first_node + fresh.nodes.len() / 16 > room.nodes
+        || fresh.first_face + fresh.triangles.len() / 12 > room.faces || fresh.first_vertex + fresh.vertices.len() / 9 > room.vertices {
+        fail Failure { what: "more models than the cast reserved" }
+    }
+    let instances: Vec<f32> = []
+    let moved = Vec.filled<u64>(rows.len(), 0u64)
+    for i in 0u64..order.len() {
+        moved[order[i].to_u64()] = i
+        for f in rows[order[i].to_u64()] { instances.push(f) }
+    }
+    let total: f64 = 0.0
+    for l in lit { total += l[0].to_f64() }
+    let emitters: Vec<f32> = []
+    let sum: f64 = 0.0
+    for i in 0u64..lit.len() {
+        sum += lit[i][0].to_f64()
+        for f in [(sum / total).to_f32(), lit[i][1], moved[owners[i]].to_f32(), lit[i][3]] { emitters.push(f) }
+    }
+    gpu.upload(cast.instances, instances.view_of())?
+    gpu.upload(cast.nodes + fresh.first_node * 64, fresh.nodes.view_of())?
+    if fresh.triangles.len() > 0 {
+        gpu.upload(cast.triangles + fresh.first_face * 48, fresh.triangles.view_of())?
+        gpu.upload(cast.faces + fresh.first_face * 16, fresh.faces.view_of())?
+        gpu.upload(cast.vertices + fresh.first_vertex * 36, fresh.vertices.view_of())?
+    }
+    if emitters.len() > 0 { gpu.upload(cast.emitters, emitters.view_of())? }
+    (root, lit.len(), total.to_f32())
 }
 
 pub fn Engine.draw_models(mut engine: Engine, cast: Models, actors: [Instance], lights: [Light],
     exposure: Exposure, look: Look, t: f64, landscape: Option<view Landscape> = .None) needs { Native } fails { Failure } {
     let lens = exposure.lens
-    if exposure.samples <= 0 || lens.mm <= 0.0 || lens.focus <= 0.0 || lens.shutter < 0.0 || lights.len() > 16 {
+    if exposure.samples <= 0 || exposure.samples > 65536 || lens.mm <= 0.0 || lens.focus <= 0.0 || lens.shutter < 0.0 || lights.len() > 16 {
         fail Failure { what: "invalid model exposure or too many lights" }
     }
     let shutter = lens.shutter / (360.0 * engine.fps.to_f32())
-    let (faces, nodes, count) = rebuild_models(cast, engine.gpu, actors, shutter) catch {
+    let (root, glowing, glow) = stage_models(cast, engine.gpu, actors, exposure.turns.view_of(), shutter) catch {
         gltf.Error { message, offset, .. } => { fail Failure { what: "animation: $message", code: offset.to_i64() } }
         _ => ?
     }
@@ -116,19 +409,55 @@ pub fn Engine.draw_models(mut engine: Engine, cast: Models, actors: [Instance], 
             horizon: look.horizon.array(), fog: look.fog.array(), fog_density: look.fog_density, fog_falloff: look.fog_falloff,
             clouds: look.clouds, t: t.to_f32() }
     }
+    let layer = engine.width * engine.height * 12
+    let haze = exposure.haze
+    let reveal = exposure.reveal
     let p = ModelParams { land, close: if shutter > 0.0 { exposure.close.params() } else { exposure.open.params() }, samples: exposure.samples,
+        bounces: exposure.bounces,
         aperture: if lens.f_stop > 0.0 { lens.mm * 0.0005 / lens.f_stop } else { 0.0 }, focus: lens.focus,
-        vertices: cast.geometry, faces, nodes, materials: cast.materials, pixels: cast.pixels, accumulation: engine.paint,
-        environment: cast.environment, env_w: cast.env_w, env_h: cast.env_h,
-        count, lights: lights.len().to_i32(), sun_radius: exposure.sun_radius, emission: exposure.emission, ambient: exposure.ambient }
+        blades: lens.blades, cat_eye: lens.cat_eye, limit: exposure.limit,
+        nodes: cast.nodes, triangles: cast.triangles, faces: cast.faces, vertices: cast.vertices, instances: cast.instances,
+        materials: cast.materials, pixels: cast.pixels, environment: cast.environment, env_cdf: cast.env_cdf, emitters: cast.emitters,
+        table: cast.table, sum: cast.layers, excess: cast.layers + layer, albedo: cast.layers + 2 * layer, normal: cast.layers + 3 * layer,
+        wire: cast.layers + 4 * layer,
+        env_w: cast.env_w, env_h: cast.env_h, root: root.to_i32(), lights: lights.len().to_i32(), emitter_count: glowing.to_i32(),
+        emitter_total: glow, env_total: cast.env_total, env_turn: exposure.turn_sky, env_gain: exposure.ambient, dust: exposure.dust,
+        sun_radius: exposure.sun_radius, emission: exposure.emission, env_tint: exposure.ambient_tint.array(),
+        haze: [haze.density, haze.forward, haze.drift, haze.uneven, haze.color.x, haze.color.y, haze.color.z, haze.from],
+        reveal: [reveal.pivot.x, reveal.pivot.y, reveal.pivot.z, reveal.clay, reveal.wire, reveal.code, reveal.width, 0.0] }
+    let motes = exposure.motes
+    p.motes = [motes.corner.x, motes.corner.y, motes.corner.z, motes.size.x, motes.size.y, motes.size.z, motes.count.to_f32(), motes.radius, motes.gain, 0.0]
+    p.code_gain = reveal.gain
+    p.code_y = reveal.scroll
+    if exposure.page is .Some(page) {
+        p.code = page.buffer
+        p.code_w = page.width.to_i32()
+        p.code_h = page.height.to_i32()
+    }
     for i in 0u64..lights.len() {
         let l = lights[i]
         let d = l.direction.unit()
-        let values = [l.at.x, l.at.y, l.at.z, l.color.x, l.color.y, l.color.z, d.x, d.y, d.z, l.radius, l.cone]
-        for j in 0u64..11u64 { p.lamps[11 * i + j] = values[j] }
+        let slide: [f32; 4] = if l.slide >= 0 && l.slide.to_u64() < cast.slides.len() { cast.slides[l.slide.to_u64()] } else { [0.0; 4] }
+        let values = [l.at.x, l.at.y, l.at.z, l.color.x, l.color.y, l.color.z, d.x, d.y, d.z, l.radius, l.cone, l.throw_x, l.throw_y,
+            if l.seen { 1.0f32 } else { 0.0f32 }, slide[0], slide[1], slide[2], slide[3]]
+        for j in 0u64..18u64 { p.lamps[20 * i + j] = values[j] }
     }
     let gpu = engine.gpu
-    check(Cuda.to_device_models(gpu.table.to_device, gpu.params, p, std.mem.size_of<ModelParams>()), "model parameters")?
-    gpu.run(engine.kernels.models, engine.width, engine.height, 16u64, 8u64)?
-    gpu.run(engine.kernels.model_filter, engine.width, engine.height, 16u64, 8u64)?
+    // Short launches: the desktop shares the card.
+    while p.first < exposure.samples {
+        p.batch = std.num.min(4i32, exposure.samples - p.first)
+        gpu.model_params(p)?
+        gpu.run(engine.kernels.models, engine.width, engine.height, 16u64, 8u64)?
+        gpu.synchronize()?
+        p.first += p.batch
+    }
+    gpu.run(engine.kernels.model_spread_x, engine.width, engine.height, 16u64, 8u64)?
+    gpu.run(engine.kernels.model_spread_y, engine.width, engine.height, 16u64, 8u64)?
+    gpu.run(engine.kernels.model_resolve, engine.width, engine.height, 16u64, 8u64)?
+    if cast.denoiser is .Some(d) {
+        d.run(p.sum, p.albedo, p.normal, engine.color, p.excess)?
+        gpu.duplicate(p.albedo, p.excess, layer)?
+    } else { gpu.duplicate(engine.color, p.sum, layer)? }
+    gpu.run(engine.kernels.model_compose, engine.width, engine.height, 16u64, 8u64)?
+    if motes.count > 0 { gpu.run(engine.kernels.model_motes, 512, std.num.min(motes.count / 512 + 1, 128u64), 16u64, 8u64)? }
 }

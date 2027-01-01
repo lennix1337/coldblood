@@ -10,7 +10,7 @@ pub struct Format { pub width: u64 = 1920, pub height: u64 = 1080, pub fps: u64 
 pub struct Tools { pub ffmpeg: str = "ffmpeg", pub ffprobe: str = "ffprobe", pub nvrtc: str = "nvrtc64_120_0.dll", pub kernels: str = "kernels" }
 
 priv struct Kernels {
-    models: u64, model_filter: u64,
+    models: u64, model_table: u64, model_resolve: u64, model_compose: u64, model_motes: u64, model_spread_x: u64, model_spread_y: u64,
     land: u64, splat_clear: u64, splat_add: u64, splat_over: u64,
     bloom_down: u64, blur_x: u64, blur_y: u64, bloom_up: u64, grade: u64, stamp: u64, plate: u64,
     solid_trace: u64, solid_paint: u64, solid_bake: u64, paper_sheet: u64, paper_focus: u64,
@@ -53,12 +53,15 @@ pub struct Engine {
 
 pub fn Engine.open(format: Format, tools: Tools) -> Engine needs { Native, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError, std.Malformed } {
     let sources: Vec<str> = []
-    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "models.cu", "composite.cu", "maps.cu", "vector.cu", "ugc.cu", "space.cu", "objects.cu", "insert.cu"] {
+    for name in ["common.cu", "terrain.cu", "particles.cu", "post.cu", "solids.cu", "paper.cu", "planet.cu", "pictures.cu", "model_trace.cu", "model_light.cu", "models.cu", "composite.cu", "maps.cu", "vector.cu", "ugc.cu", "space.cu", "objects.cu", "insert.cu"] {
         sources.push(std.sys.Fs.read_text("${tools.kernels}/$name")?)
     }
     let gpu = Gpu.open(tools.nvrtc, sources.view_of())?
     let kernels = Kernels {
-        models: gpu.kernel("models")?, model_filter: gpu.kernel("model_filter")?,
+        models: gpu.kernel("models")?, model_table: gpu.kernel("model_table")?,
+        model_resolve: gpu.kernel("model_resolve")?, model_compose: gpu.kernel("model_compose")?,
+        model_motes: gpu.kernel("model_motes")?,
+        model_spread_x: gpu.kernel("model_spread_x")?, model_spread_y: gpu.kernel("model_spread_y")?,
         land: gpu.kernel("land")?,
         splat_clear: gpu.kernel("splat_clear")?,
         splat_add: gpu.kernel("splat_add")?,

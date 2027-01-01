@@ -63,8 +63,24 @@ struct Grade {
     int w, h;
     u32 seed;
     float exposure, bloom_amount, saturation, contrast, vignette, grain, lift, fade;
-    float shadow[3], light[3];
+    float shadow[3], light[3], film, fringe;
 };
+
+// Film response: channels lean on each other, so strong colours pale towards white as they brighten instead of
+// clipping. Matrices and curve fit of AgX (Troy Sobotka; fit by Benjamin Wrensch).
+__device__ inline void film_curve(float v[3]) {
+    const float in[9] = {0.842479f, 0.078434f, 0.079224f, 0.042328f, 0.878469f, 0.079166f, 0.042376f, 0.078434f, 0.879143f};
+    const float out[9] = {1.196879f, -0.098021f, -0.099030f, -0.052897f, 1.151903f, -0.098961f, -0.052972f, -0.098043f, 1.151074f};
+    float w[3];
+    for (int k = 0; k < 3; k++) {
+        float s = in[3 * k] * v[0] + in[3 * k + 1] * v[1] + in[3 * k + 2] * v[2];
+        s = clamp01((log2f(fmaxf(s, 1e-10f)) + 12.47393f) / 16.5f);
+        float s2 = s * s, s4 = s2 * s2;
+        w[k] = 15.5f * s4 * s2 - 40.14f * s4 * s + 31.96f * s4 - 6.868f * s2 * s + 0.4298f * s2 + 0.1191f * s - 0.00232f;
+    }
+    for (int k = 0; k < 3; k++) v[k] = clamp01(out[3 * k] * w[0] + out[3 * k + 1] * w[1] + out[3 * k + 2] * w[2]);
+}
+
 
 __device__ inline u32 mix32(u32 x) {
     x ^= x >> 16;
@@ -83,15 +99,34 @@ __device__ inline float gauss(u32 seed, int x, int y) {
     return sqrtf(-2.0f * logf(u1)) * cosf(6.28318530718f * u2);
 }
 
+// Light at a place between pixels.
+__device__ inline v3 between(const Grade* G, float x, float y) {
+    x = clampf(x, 0.0f, G->w - 1.001f); y = clampf(y, 0.0f, G->h - 1.001f);
+    int x0 = (int)x, y0 = (int)y;
+    const float* image = (const float*)G->image;
+    u64 i = (u64)y0 * G->w + x0;
+    float fx = x - x0, fy = y - y0;
+    return mix(mix(read3(image, i), read3(image, i + 1), fx), mix(read3(image, i + G->w), read3(image, i + G->w + 1), fx), fy);
+}
+
 extern "C" __global__ void grade(const Grade* G) {
     int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= G->w || y >= G->h) return;
     u64 i = (u64)y * G->w + x;
-    v3 c = read3((const float*)G->image, i) * G->exposure;
-    if (G->bloom_amount != 0.0f) c = c + read3((const float*)G->bloom, i) * G->bloom_amount;
+    v3 c = read3((const float*)G->image, i);
+    if (G->fringe != 0.0f) {
+        // A lens draws red a little larger than blue, more so towards the corners.
+        float dx = (x - 0.5f * G->w) / (0.5f * G->w), dy = (y - 0.5f * G->h) / (0.5f * G->w);
+        float far = G->fringe * (dx * dx + dy * dy);
+        c.x = between(G, x - dx * far, y - dy * far).x;
+        c.z = between(G, x + dx * far, y + dy * far).z;
+    }
+    c = c * G->exposure;
+    if (G->bloom_amount != 0.0f) c = c * (G->film != 0.0f ? 1.0f - G->bloom_amount : 1.0f) + read3((const float*)G->bloom, i) * G->bloom_amount;
     float v[3] = {c.x, c.y, c.z};
+    if (G->film != 0.0f) film_curve(v);
     // ACES fitted curve, then display gamma.
-    for (int k = 0; k < 3; k++) {
+    else for (int k = 0; k < 3; k++) {
         float s = v[k];
         s = (s * (2.51f * s + 0.03f)) / (s * (2.43f * s + 0.59f) + 0.14f);
         v[k] = powf(clamp01(s), 1.0f / 2.2f);

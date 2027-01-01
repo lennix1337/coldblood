@@ -46,8 +46,10 @@ This is a first version. The list of what is missing is below.
 
 ## What runs
 
-- **[3D models](examples/stage):** glTF and GLB, skeletal and morph animation, ray-traced lighting,
-  shadows and reflections, a thin lens and shutter blur, with or without the landscape.
+- **[3D models](examples/stage):** glTF and GLB, skeletal and morph animation, path-traced light that
+  bounces, glass, clear coat and thin cloth, lamps and projectors in haze and dust, a real lens with shaped
+  blur, and a guided denoiser, with or without the landscape. See the [showpiece film](examples/showpiece).
+  [proof](examples/proof) prints how much light each kind of surface returns in a room that is white on every side.
 - **Landscape:** height fields (a detailed one near, a coarse one far), stamped trees and box houses,
   sky and clouds, sun shadows, water with waves and reflections, height fog. The scene chooses the
   colours of ground, rock and foliage, and can lay snow.
@@ -107,12 +109,13 @@ documentary that is not in this repository; they have no example yet.
 
 ## Not there yet
 
-Playing or recording audio. Models with compressed geometry, material
-extensions or extra UV sets. HDR output. Linux, macOS and non-NVIDIA cards are not supported.
+Playing or recording audio. Models with compressed geometry, extra UV sets,
+or the sheen, anisotropy and iridescence extensions. HDR output. Linux, macOS and non-NVIDIA cards are not supported.
 
 ## Build
 
-You need Windows x64 and an NVIDIA GPU with a recent driver (tested: RTX 4070 SUPER, driver 621.24), and:
+You need Windows x64 and an NVIDIA GPU with a recent driver (tested: RTX 4070 SUPER, driver 621.24). The denoiser of the 3D models needs driver 590 or newer;
+without it, set `denoise: false` in `Cast`. You also need:
 
 - Visual Studio 2022 Build Tools with "Desktop development with C++" and "C++ Clang tools";
 - Git (the first build fetches the locked Blood packages);

@@ -16,30 +16,70 @@ priv fn transform_vertex(m: [f64; 16], p: Vec3, n: Vec3) -> (Vec3, Vec3) {
     (position, if a.dot(x) < 0.0 { normal.scale(-1.0) } else { normal })
 }
 
-priv fn pose(asset: MeshAsset, actor: Instance, dt: f32, mut vertices: Vec<f32>, start: u64, closing: bool)
-    fails { gltf.Error, Failure } {
+/// Where an instance stands at the start (`dt` 0) or the end of the shutter.
+priv fn placement(actor: Instance, dt: f32) -> [f64; 16] {
+    let at = actor.at.add(actor.velocity.scale(dt))
+    let turn = quaternion(v3(0.0, 1.0, 0.0), actor.yaw + actor.spin * dt)
+    turn = quaternion_mul(turn, quaternion(v3(1.0, 0.0, 0.0), actor.pitch))
+    turn = quaternion_mul(turn, quaternion(v3(0.0, 0.0, 1.0), actor.roll))
+    gltf.trs_to_mat4([at.x.to_f64(), at.y.to_f64(), at.z.to_f64()], turn, [actor.scale.to_f64(); 3])
+}
+
+priv fn quaternion(axis: Vec3, angle: f32) -> [f64; 4] {
+    let half = angle.to_f64() * 0.5
+    let s = std.f64.sin(half)
+    let a = axis.unit()
+    [a.x.to_f64() * s, a.y.to_f64() * s, a.z.to_f64() * s, std.f64.cos(half)]
+}
+
+priv fn quaternion_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
+}
+
+/// The node tree of an instance at one moment: its clip, then the turns asked for by name.
+priv fn posed_document(asset: MeshAsset, actor: Instance, index: u64, turns: [Turn], dt: f32) -> gltf.Document fails { gltf.Error, Failure } {
     validate_animation(asset, actor)?
     let doc = asset.doc.clone()
     if actor.clip >= 0 {
         stride.sample(mut doc, asset.buffers.view_of(), actor.clip.to_u64(), actor.time + dt * actor.speed)?
     }
-    let world = if actor.track >= 0 {
-        asset.tracks[actor.track.to_u64()].pose((actor.time + dt * actor.speed).to_f64())?
-    } else { gltf.world_matrices(doc)? }
-    let angle = actor.yaw.to_f64() * 0.5
-    let at = actor.at.add(actor.velocity.scale(dt))
-    let placement = gltf.trs_to_mat4([at.x.to_f64(), at.y.to_f64(), at.z.to_f64()],
-        [0.0, std.f64.sin(angle), 0.0, std.f64.cos(angle)], [actor.scale.to_f64(); 3])
-    let offset = start
+    for t in turns {
+        if t.actor != index { continue }
+        if actor.track >= 0 { fail Failure { what: "a node of an actor on a motion track cannot be turned" } }
+        let found = false
+        for n in 0u64..doc.nodes.len() {
+            if (doc.nodes[n].name ?? "") == t.node {
+                doc.nodes[n].rotation = quaternion_mul(doc.nodes[n].rotation, quaternion(t.axis, t.angle + t.speed * dt))
+                found = true
+            }
+        }
+        if !found { fail Failure { what: "no node named ${t.node}" } }
+    }
+    doc
+}
+
+/// Node matrices of an instance: from its motion track, or from its posed document.
+priv fn posed_world(asset: MeshAsset, actor: Instance, doc: gltf.Document, dt: f32) -> Vec<[f64; 16]> fails { gltf.Error } {
+    if actor.track >= 0 { return asset.tracks[actor.track.to_u64()].pose((actor.time + dt * actor.speed).to_f64())? }
+    gltf.world_matrices(doc)?
+}
+
+/// Skinned and morphed surfaces in world space.
+priv fn pose(asset: MeshAsset, doc: gltf.Document, world: [[f64; 16]], place: [f64; 16], mut shape: Triangles, closing: bool) fails { gltf.Error, Failure } {
     for s in asset.surfaces {
         let node = doc.nodes[s.node]
-        let transform = gltf.mat4_mul(placement, world[s.node])
+        let transform = gltf.mat4_mul(place, world[s.node])
         let joints: Vec<[f64; 16]> = []
         if node.skin is .Some(skin) {
-            let matrices = gltf.skin_matrices(doc, world.view_of(), asset.buffers.view_of(), skin, gltf.Limits.default())?
-            for m in matrices { joints.push(gltf.mat4_mul(placement, m)) }
+            let matrices = gltf.skin_matrices(doc, world, asset.buffers.view_of(), skin, gltf.Limits.default())?
+            for m in matrices { joints.push(gltf.mat4_mul(place, m)) }
             if s.joints.len() != s.position.len() || s.weights.len() != s.position.len() { fail Failure { what: "missing skin attributes" } }
         }
+        let positions = Vec.with_capacity<[f32; 3]>(s.position.len())
+        let normals = Vec.with_capacity<[f32; 3]>(s.position.len())
         for i in 0u64..s.position.len() {
             let p = vector3(s.position[i])
             let n = if i < s.normal.len() { vector3(s.normal[i]) } else { Vec3 {} }
@@ -62,16 +102,10 @@ priv fn pose(asset: MeshAsset, actor: Instance, dt: f32, mut vertices: Vec<f32>,
                 }
             }
             let (pos, norm) = transform_vertex(m, p, n)
-            if closing {
-                vertices[offset + 3] = pos.x
-                vertices[offset + 4] = pos.y
-                vertices[offset + 5] = pos.z
-            } else {
-                let uv: [f32; 2] = if i < s.uv.len() { s.uv[i] } else { [0.0; 2] }
-                let normal = norm.unit()
-                for f in [pos.x, pos.y, pos.z, pos.x, pos.y, pos.z, normal.x, normal.y, normal.z, uv[0], uv[1], 0.0] { vertices.push(f) }
-            }
-            offset += 12
+            positions.push(pos.array())
+            normals.push(norm.unit().array())
         }
+        if closing { for p in positions { shape.close.push(p) } }
+        else { shape.add(positions.view_of(), normals.view_of(), s.uv.view_of(), s.indices.view_of(), s.material) }
     }
 }

@@ -4,6 +4,8 @@ namespace coldblood
 
 extern service Windows {
     fn load_library(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn loaded(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
+    fn module_path(module: u64, @ptr mut path: [u8], size: u32) -> u32 = "GetModuleFileNameA"
     fn get_proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
     fn last_error() -> u32 = "GetLastError"
     fn set_dll_directory(@ptr path: [u16]) -> i32 = "SetDllDirectoryW"
@@ -40,6 +42,7 @@ extern service Cuda {
     @indirect fn to_host(fp: u64, @ptr to: [u8], from: u64, bytes: u64) -> i32
     @indirect fn to_host_f32(fp: u64, @ptr to: [f32], from: u64, bytes: u64) -> i32
     @indirect fn free(fp: u64, address: u64) -> i32
+    @indirect fn device_copy(fp: u64, to: u64, from: u64, bytes: u64) -> i32
     @indirect fn to_device_vector(fp: u64, to: u64, from: VectorParams, bytes: u64) -> i32
     @indirect fn to_device_composite(fp: u64, to: u64, from: CompParams, bytes: u64) -> i32
     @indirect fn to_device_image(fp: u64, to: u64, from: ImageParams, bytes: u64) -> i32
@@ -59,7 +62,7 @@ extern service Rtc {
     @indirect fn ptx_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
 }
 
-pub bundle Native = { Windows, Cuda, Rtc, Com, Ort, Draw }
+pub bundle Native = { Windows, Cuda, Rtc, Com, Ort, Draw, Optix }
 
 /// Anything that stops a render: what was being done and, for a device call, its status code.
 pub struct Failure { pub what: str, pub code: i64 = 0 }
@@ -118,7 +121,7 @@ priv fn symbol(module: u64, name: str) -> u64 needs { Windows } fails { Failure 
 
 priv struct Table {
     init: u64, device_get: u64, context_retain: u64, context_set: u64, alloc: u64, to_device: u64,
-    to_host: u64, module_load: u64, module_function: u64, launch: u64, synchronize: u64, memory_info: u64, free: u64,
+    to_host: u64, module_load: u64, module_function: u64, launch: u64, synchronize: u64, memory_info: u64, free: u64, device_copy: u64,
 }
 
 pub struct Gpu {
@@ -151,6 +154,7 @@ pub fn Gpu.open(nvrtc_path: str, sources: [str]) -> Gpu needs { Native, std.sys.
         synchronize: symbol(driver, "cuCtxSynchronize")?,
         memory_info: symbol(driver, "cuMemGetInfo_v2")?,
         free: symbol(driver, "cuMemFree_v2")?,
+        device_copy: symbol(driver, "cuMemcpyDtoD_v2")?,
     }
     check(Cuda.init(table.init, 0u32), "cuInit")?
     let device: i32 = 0
@@ -247,6 +251,14 @@ pub fn Gpu.download_f32(gpu: Gpu, from: u64, mut to: Vec<f32>) needs { Native } 
 fn Gpu.composite(gpu: Gpu, function: u64, p: CompParams, width: u64, height: u64) needs { Native } fails { Failure } {
     check(Cuda.to_device_composite(gpu.table.to_device, gpu.params, p, std.mem.size_of<CompParams>()), "compositor parameters")?
     gpu.run(function, width, height, 16u64, 8u64)?
+}
+
+fn Gpu.model_params(gpu: Gpu, p: ModelParams) needs { Native } fails { Failure } {
+    check(Cuda.to_device_models(gpu.table.to_device, gpu.params, p, std.mem.size_of<ModelParams>()), "model parameters")?
+}
+
+fn Gpu.duplicate(gpu: Gpu, to: u64, from: u64, bytes: u64) needs { Native } fails { Failure } {
+    check(Cuda.device_copy(gpu.table.device_copy, to, from, bytes), "cuMemcpyDtoD")?
 }
 
 /// Runs a picture kernel over `width` x `height` threads.

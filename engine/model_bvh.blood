@@ -1,94 +1,242 @@
 // Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
-/// A depth-first, threaded BVH. Each node knows where to jump on a miss, so even shadow
-/// and reflected rays need no traversal stack. Both shutter endpoints contribute to each box.
+/// Triangles and the surface-area trees over them, in the layout of `kernels/model_trace.cu`.
 namespace coldblood
 
-@derive(Copy)
-priv struct Face { a: u64, b: u64, c: u64, material: u64, center: [f32; 3] }
-
-priv fn bvh(vertices: [f32], mut faces: Vec<Face>, first: u64, end: u64, mut tree: Vec<f32>) {
-    let lo: [f32; 3] = [1.0e30; 3]
-    let hi: [f32; 3] = [-1.0e30; 3]
-    for i in first..end {
-        let face = faces[i]
-        for v in [face.a, face.b, face.c] {
-            for a in 0u64..3u64 {
-                let x = vertices[v * 12 + a]
-                let y = vertices[v * 12 + a + 3]
-                lo[a] = std.f32.min(lo[a], std.f32.min(x, y))
-                hi[a] = std.f32.max(hi[a], std.f32.max(x, y))
-            }
-        }
-    }
-    let offset = tree.len()
-    let leaf = end - first <= 4
-    for f in [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], first.to_f32(), if leaf { (end - first).to_f32() } else { 0.0 }, 0.0] { tree.push(f) }
-    if !leaf {
-        let axis: u64 = 0
-        for i in 1u64..3u64 { if hi[i] - lo[i] > hi[axis] - lo[axis] { axis = i } }
-        let pivot = (hi[axis] + lo[axis]) * 0.5
-        let middle = first
-        for i in first..end {
-            if faces[i].center[axis] < pivot {
-                let tmp = faces[middle]
-                faces[middle] = faces[i]
-                faces[i] = tmp
-                middle += 1
-            }
-        }
-        // Bound recursion even for coincident triangles.
-        if middle - first <= (end - first) / 8 || end - middle <= (end - first) / 8 { middle = (first + end) / 2 }
-        bvh(vertices, mut faces, first, middle, mut tree)
-        bvh(vertices, mut faces, middle, end, mut tree)
-    }
-    let skip = tree.len() / 9
-    tree[offset + 8] = skip.to_f32()
+/// Triangles on their way into a tree. `close` has the positions at the end of the shutter, when they differ.
+priv struct Triangles {
+    position: Vec<[f32; 3]> = [], close: Vec<[f32; 3]> = [], normal: Vec<[f32; 3]> = [], uv: Vec<[f32; 2]> = [],
+    /// Three corners and a material.
+    corners: Vec<[u32; 4]> = [],
 }
 
-priv fn rebuild_models(cast: Models, gpu: Gpu, actors: [Instance], shutter: f32) -> (u64, u64, i32)
-    needs { Native } fails { Failure, gltf.Error } {
-    let nv: u64 = 0
-    let nf: u64 = 0
-    for actor in actors {
-        if actor.model >= cast.assets.len() { fail Failure { what: "unknown cast member" } }
-        nv += cast.assets[actor.model].vertices
-        nf += cast.assets[actor.model].triangles
+fn Triangles.add(mut shape: Triangles, position: [[f32; 3]], normal: [[f32; 3]], uv: [[f32; 2]], indices: [u32], material: u64) {
+    let base = shape.position.len().to_u32()
+    for i in 0u64..position.len() {
+        shape.position.push(position[i])
+        shape.normal.push(if i < normal.len() { normal[i] } else { [0.0; 3] })
+        shape.uv.push(if i < uv.len() { uv[i] } else { [0.0; 2] })
     }
-    if nf == 0 || nv * 12 + nf * 22 > cast.capacity || nv > 16777216 || nf > 8388608 {
-        fail Failure { what: "model count outside reserved geometry capacity" }
+    for i in 0u64..(indices.len() / 3) {
+        shape.corners.push([base + indices[3 * i], base + indices[3 * i + 1], base + indices[3 * i + 2], material.to_u32()])
     }
-    let vertices = Vec.with_capacity<f32>(nv * 12)
-    let faces = Vec.with_capacity<Face>(nf)
-    for actor in actors {
-        let asset = cast.assets[actor.model]
-        let start = vertices.len()
-        pose(asset, actor, 0.0, mut vertices, start, false)?
-        if shutter > 0.0 && (actor.track >= 0 || actor.clip >= 0 || actor.velocity.length() > 0.0) {
-            pose(asset, actor, shutter, mut vertices, start, true)?
+}
+
+/// A triangle that gives off light: its place in the list, how bright its material is, and its area.
+@derive(Copy)
+priv struct Glow { face: u64, light: f32, area: f32 }
+priv struct Tree { root: u64, closing: u64, bounds: [f32; 6], glows: Vec<Glow> }
+
+/// Host copies of what goes on the card. The offsets count what is already there.
+priv struct Geometry {
+    nodes: Vec<f32> = [], triangles: Vec<f32> = [], faces: Vec<f32> = [], vertices: Vec<f32> = [], trees: Vec<Tree> = [],
+    first_node: u64 = 0, first_face: u64 = 0, first_vertex: u64 = 0,
+}
+
+const NO_BOX: [f32; 6] = [1.0e30, 1.0e30, 1.0e30, -1.0e30, -1.0e30, -1.0e30]
+
+priv fn join(mut a: [f32; 6], b: [f32; 6]) {
+    for i in 0u64..3u64 {
+        if b[i] < a[i] { a[i] = b[i] }
+        if b[3 + i] > a[3 + i] { a[3 + i] = b[3 + i] }
+    }
+}
+
+priv fn half_area(b: [f32; 6]) -> f32 {
+    let x = b[3] - b[0]
+    let y = b[4] - b[1]
+    let z = b[5] - b[2]
+    if x < 0.0 { 0.0 } else { x * y + y * z + z * x }
+}
+
+priv fn push_node(mut nodes: Vec<f32>, a: [f32; 6], b: [f32; 6]) {
+    for f in [a[0], a[3], a[1], a[4], b[0], b[3], b[1], b[4], a[2], a[5], b[2], b[5], 0.0, 0.0, 0.0, 0.0] { nodes.push(f) }
+}
+
+/// Two's complement: leaves are negative.
+priv fn code_bits(x: i32) -> u32 { if x < 0i32 { 0xffff_ffffu32 - (-1i32 - x).to_u32() } else { x.to_u32() } }
+
+priv fn link(mut nodes: Vec<f32>, at: u64, a: i32, b: i32) {
+    nodes[16 * at + 12] = std.f32.from_bits(code_bits(a))
+    nodes[16 * at + 13] = std.f32.from_bits(code_bits(b))
+}
+
+const BINS: u64 = 16
+
+/// Splits where the surface-area cost is lowest over 16 slices of each axis. Returns the child code and its box.
+priv fn split_boxes(boxes: [[f32; 6]], mut order: Vec<u32>, mut nodes: Vec<f32>, first: u64, end: u64, leaf: u64, depth: u64, base: [u64; 2]) -> (i32, [f32; 6]) {
+    let all = NO_BOX
+    let middle = NO_BOX
+    for i in first..end {
+        let b = boxes[order[i].to_u64()]
+        join(mut all, b)
+        let c: [f32; 6] = [0.0; 6]
+        for a in 0u64..3u64 {
+            c[a] = (b[a] + b[3 + a]) * 0.5
+            c[3 + a] = c[a]
         }
-        let base = start / 12
-        for s in asset.surfaces {
-            for i in 0u64..(s.indices.len() / 3) {
-                let a = base + s.indices[3 * i].to_u64()
-                let b = base + s.indices[3 * i + 1].to_u64()
-                let c = base + s.indices[3 * i + 2].to_u64()
-                let center: [f32; 3] = [0.0; 3]
-                for j in 0u64..3u64 { center[j] = (vertices[a * 12 + j] + vertices[b * 12 + j] + vertices[c * 12 + j]) / 3.0 }
-                faces.push(Face { a, b, c, material: s.material, center })
+        join(mut middle, c)
+    }
+    let count = end - first
+    if count <= leaf {
+        let code = (((base[1] + first) << 3u32) | (count - 1)).to_i32()
+        return (-1i32 - code, all)
+    }
+    let best: f32 = 1.0e30
+    let axis: u64 = 0
+    let cut: u64 = 0
+    if depth < 30 {
+        for a in 0u64..3u64 {
+            let wide = middle[3 + a] - middle[a]
+            if !(wide > 0.0) { continue }
+            let scale = BINS.to_f32() * 0.9999 / wide
+            let held: [[f32; 6]; 16] = [NO_BOX; 16]
+            let counts: [u64; 16] = [0u64; 16]
+            for i in first..end {
+                let b = boxes[order[i].to_u64()]
+                let k = (((b[a] + b[3 + a]) * 0.5 - middle[a]) * scale).to_u64()
+                counts[k] += 1
+                join(mut held[k], b)
             }
-            base += s.position.len()
+            let right: [f32; 16] = [0.0; 16]
+            let sum = NO_BOX
+            let n: u64 = 0
+            for back in 1u64..BINS {
+                let k = BINS - back
+                join(mut sum, held[k])
+                n += counts[k]
+                right[k] = half_area(sum) * n.to_f32()
+            }
+            sum = NO_BOX
+            n = 0
+            for k in 1u64..BINS {
+                join(mut sum, held[k - 1])
+                n += counts[k - 1]
+                if n == 0 || n == count { continue }
+                let cost = half_area(sum) * n.to_f32() + right[k]
+                if cost < best { best = cost; axis = a; cut = k }
+            }
         }
     }
-    let tree = Vec.with_capacity<f32>(nf * 18)
-    bvh(vertices.view_of(), mut faces, 0, nf, mut tree)
-    let indices = Vec.with_capacity<f32>(nf * 4)
-    for f in faces {
-        for x in [f.a, f.b, f.c, f.material] { indices.push(x.to_f32()) }
+    let half = first
+    if cut > 0 {
+        let scale = BINS.to_f32() * 0.9999 / (middle[3 + axis] - middle[axis])
+        for i in first..end {
+            let b = boxes[order[i].to_u64()]
+            if (((b[axis] + b[3 + axis]) * 0.5 - middle[axis]) * scale).to_u64() < cut {
+                let other = order[half]
+                order[half] = order[i]
+                order[i] = other
+                half += 1
+            }
+        }
     }
-    let triangles = cast.geometry + vertices.len() * 4
-    let nodes = triangles + indices.len() * 4
-    gpu.upload(cast.geometry, vertices.view_of())?
-    gpu.upload(triangles, indices.view_of())?
-    gpu.upload(nodes, tree.view_of())?
-    (triangles, nodes, (tree.len() / 9).to_i32())
+    // Items on one spot, or a tree already too deep: halve the list.
+    if half == first || half == end { half = (first + end) / 2 }
+    let at = nodes.len() / 16
+    push_node(mut nodes, NO_BOX, NO_BOX)
+    let (a, box_a) = split_boxes(boxes, mut order, mut nodes, first, half, leaf, depth + 1, base)
+    let (b, box_b) = split_boxes(boxes, mut order, mut nodes, half, end, leaf, depth + 1, base)
+    let pair = [box_a[0], box_a[3], box_a[1], box_a[4], box_b[0], box_b[3], box_b[1], box_b[4], box_a[2], box_a[5], box_b[2], box_b[5]]
+    for i in 0u64..12u64 { nodes[16 * at + i] = pair[i] }
+    link(mut nodes, at, a, b)
+    ((base[0] + at).to_i32(), all)
+}
+
+/// Builds a tree whose root is always an inner node. Returns the root, counted from the first node on the card.
+priv fn tree_over(boxes: [[f32; 6]], mut order: Vec<u32>, mut nodes: Vec<f32>, leaf: u64, base: [u64; 2]) -> u64 {
+    if boxes.len() > leaf {
+        let (root, _) = split_boxes(boxes, mut order, mut nodes, 0, boxes.len(), leaf, 0, base)
+        return root.to_u64()
+    }
+    let at = nodes.len() / 16
+    let (code, all) = split_boxes(boxes, mut order, mut nodes, 0, boxes.len(), leaf, 0, base)
+    push_node(mut nodes, all, NO_BOX)
+    link(mut nodes, at, code, code)
+    base[0] + at
+}
+
+priv fn push_triangle(mut out: Vec<f32>, a: Vec3, b: Vec3, c: Vec3, material: u32, sheer: bool) {
+    let e = b.sub(a)
+    let g = c.sub(a)
+    for f in [a.x, a.y, a.z, material.to_f32(), e.x, e.y, e.z, if sheer { 1.0 } else { 0.0 }, g.x, g.y, g.z, 0.0] { out.push(f) }
+}
+
+/// Adds a shape and its tree. Returns the index of the tree.
+fn Geometry.plant(mut geometry: Geometry, shape: Triangles, materials: [f32]) -> u64 {
+    let moving = shape.close.len() > 0
+    let boxes = Vec.with_capacity<[f32; 6]>(shape.corners.len())
+    let along = Vec.filled<Vec3>(shape.position.len(), Vec3 {})
+    let across = Vec.filled<Vec3>(shape.position.len(), Vec3 {})
+    for f in shape.corners {
+        let box = NO_BOX
+        for k in 0u64..3u64 {
+            let p = shape.position[f[k].to_u64()]
+            join(mut box, [p[0], p[1], p[2], p[0], p[1], p[2]])
+            if moving {
+                let q = shape.close[f[k].to_u64()]
+                join(mut box, [q[0], q[1], q[2], q[0], q[1], q[2]])
+            }
+        }
+        boxes.push(box)
+        // Tangents follow the picture's right and up, summed over the triangles of each corner.
+        let a = vector3(shape.position[f[0].to_u64()])
+        let e = vector3(shape.position[f[1].to_u64()]).sub(a)
+        let g = vector3(shape.position[f[2].to_u64()]).sub(a)
+        let ta = shape.uv[f[0].to_u64()]
+        let tb = shape.uv[f[1].to_u64()]
+        let tc = shape.uv[f[2].to_u64()]
+        let du1 = tb[0] - ta[0]
+        let dv1 = tb[1] - ta[1]
+        let du2 = tc[0] - ta[0]
+        let dv2 = tc[1] - ta[1]
+        let det = du1 * dv2 - du2 * dv1
+        if det == 0.0 { continue }
+        let sign: f32 = if det < 0.0 { -1.0 } else { 1.0 }
+        let t = e.scale(dv2 * sign).sub(g.scale(dv1 * sign))
+        let b = e.scale(du2 * sign).sub(g.scale(du1 * sign))
+        for k in 0u64..3u64 {
+            let i = f[k].to_u64()
+            along[i] = along[i].add(t)
+            across[i] = across[i].add(b)
+        }
+    }
+    let bounds = NO_BOX
+    for b in boxes { join(mut bounds, b) }
+    let order = Vec.with_capacity<u32>(boxes.len())
+    for i in 0u64..boxes.len() { order.push(i.to_u32()) }
+    let base_face = geometry.first_face + geometry.triangles.len() / 12
+    let base_vertex = geometry.first_vertex + geometry.vertices.len() / 9
+    let root = tree_over(boxes.view_of(), mut order, mut geometry.nodes, 4, [geometry.first_node, base_face])
+    for i in 0u64..shape.position.len() {
+        let n = vector3(shape.normal[i])
+        let t = along[i]
+        if t.length() > 0.0 { t = t.unit() }
+        let side: f32 = if n.cross(t).dot(across[i]) < 0.0 { -1.0 } else { 1.0 }
+        for f in [n.x, n.y, n.z, shape.uv[i][0], shape.uv[i][1], t.x, t.y, t.z, side] { geometry.vertices.push(f) }
+    }
+    let glows: Vec<Glow> = []
+    for i in order {
+        let f = shape.corners[i.to_u64()]
+        let m = f[3].to_u64() * MATERIAL_SIZE
+        let a = vector3(shape.position[f[0].to_u64()])
+        let b = vector3(shape.position[f[1].to_u64()])
+        let c = vector3(shape.position[f[2].to_u64()])
+        if materials[m + 51] > 0.0 {
+            let area = b.sub(a).cross(c.sub(a)).length() * 0.5
+            if area > 0.0 { glows.push(Glow { face: geometry.first_face + geometry.triangles.len() / 12, light: materials[m + 51], area }) }
+        }
+        push_triangle(mut geometry.triangles, a, b, c, f[3], materials[m + 9] != -1.0 || materials[m + 32] > 0.0)
+        for k in 0u64..3u64 { geometry.faces.push((base_vertex + f[k].to_u64()).to_f32()) }
+        geometry.faces.push(f[3].to_f32())
+    }
+    if moving {
+        for i in order {
+            let f = shape.corners[i.to_u64()]
+            push_triangle(mut geometry.triangles, vector3(shape.close[f[0].to_u64()]), vector3(shape.close[f[1].to_u64()]), vector3(shape.close[f[2].to_u64()]), f[3], false)
+            // The closing triangles take a place in the list of faces too, so one number finds both.
+            for _ in 0u64..4u64 { geometry.faces.push(0.0) }
+        }
+    }
+    geometry.trees.push(Tree { root, closing: if moving { order.len() } else { 0u64 }, bounds, glows })
+    geometry.trees.len() - 1
 }

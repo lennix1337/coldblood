@@ -1,0 +1,114 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The sound of the film, made here from noise and sines: air, a watch, the projector, one swell, and keys.
+namespace showpiece
+
+const RATE: u64 = 48000
+const TAU: f64 = 6.283185307179586
+
+/// Eased 0 to 1 to 0 between four moments.
+fn swell(t: f64, a: f64, b: f64, c: f64, d: f64) -> f64 { coldblood.smoother((t - a) / (b - a)) * (1.0 - coldblood.smoother((t - c) / (d - c))) }
+
+fn hiss(count: u64, seed: u32) -> Vec<f32> {
+    let rng = coldblood.Pcg64.seeded(seed)
+    let out = Vec.filled<f32>(count, 0.0f32)
+    for i in 0u64..count { out[i] = rng.uniform(-1.0, 1.0).to_f32() }
+    out
+}
+
+/// A short hit: three damped tones and a breath of noise.
+fn strike(mut into: Vec<f32>, noise: [f32], at: f64, gain: f64, tone: f64, decay: f64) {
+    let from = std.f64.max(at * 48000.0, 0.0).to_u64()
+    for i in 0u64..std.num.min((decay * 7.0 * 48000.0).to_u64(), into.len() - std.num.min(from, into.len())) {
+        let t = i.to_f64() / 48000.0
+        let ring = std.f64.sin(TAU * tone * t) + 0.6 * std.f64.sin(TAU * tone * 2.31 * t) * std.f64.exp(-t / (decay * 0.5)) + 0.4 * std.f64.sin(TAU * tone * 4.07 * t) * std.f64.exp(-t / (decay * 0.3))
+        let rough = noise[(from * 7 + i) % noise.len()].to_f64() * std.f64.exp(-t / (decay * 0.12))
+        let rise = std.f64.min(t * 4000.0, 1.0)
+        into[from + i] += (gain * rise * std.f64.exp(-t / decay) * (0.5 * ring + 0.8 * rough)).to_f32()
+    }
+}
+
+fn soundtrack(path: str, seconds: f64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = (seconds * 48000.0).to_u64()
+    let noise = hiss(count, 11u32)
+    let rumble = coldblood.Filter.lowpass(190.0, RATE).apply(noise)
+    let wind = coldblood.Filter.bandpass(280.0, 900.0, RATE).apply(hiss(count, 12u32))
+    let motor = coldblood.Filter.bandpass(700.0, 2600.0, RATE).apply(hiss(count, 13u32))
+    let close = Vec.filled<f32>(count, 0.0f32)
+    let hall = Vec.filled<f32>(count, 0.0f32)
+    // The watch: one tick for each step of its hand, and its fainter answer.
+    for n in 5u64..21u64 {
+        let at = n.to_f64() + 0.5
+        let near = 0.05 + 0.20 * swell(at, 10.6, 11.4, 13.4, 14.4)
+        strike(mut close, noise, at, near, 3100.0, 0.010)
+        strike(mut close, noise, at + 0.17, near * 0.35, 2500.0, 0.008)
+    }
+    // The switch, then the gate of the projector, 24 pictures a second.
+    strike(mut close, noise, 16.45, 0.55, 240.0, 0.030)
+    strike(mut close, noise, 16.52, 0.30, 900.0, 0.015)
+    let turned = 0.0f64
+    let next = 1.0f64
+    for i in (16.5f64 * 48000.0).to_u64()..std.num.min(count, (29.4f64 * 48000.0).to_u64()) {
+        let t = i.to_f64() / 48000.0
+        let speed = coldblood.smoother((t - 16.5) / 1.7)
+        turned += 24.0 * speed / 48000.0
+        if turned >= next {
+            next += 1.0
+            let level = speed * (1.0 - 0.6 * coldblood.smoother((t - 18.6) / 1.2)) * (1.0 - coldblood.smoother((t - 25.0) / 4.0))
+            strike(mut close, noise, t, 0.10 * level * (0.9 + 0.2 * noise[i].to_f64()), 520.0, 0.009)
+        }
+    }
+    // Keys, once the room turns into text. The pace grows, then stops dead.
+    let rng = coldblood.Pcg64.seeded(31u32)
+    let at = 24.6f64
+    while at < 29.3 {
+        let k = (at - 24.6) / 4.7
+        strike(mut close, noise, at, rng.uniform(0.05, 0.11) * (0.5 + 0.7 * k), rng.uniform(1100.0, 1900.0), 0.006)
+        at += rng.uniform(0.05, 0.17) * (1.25 - 0.75 * k)
+    }
+    // Low notes: the sea of the first shot, the swell of the beam, and the last card.
+    let beds: [[f64; 6]; 12] = [
+        [55.0, 0.0, 1.6, 3.4, 6.6, 0.20], [82.41, 0.0, 2.2, 3.6, 6.2, 0.12], [110.0, 0.2, 2.8, 3.8, 6.4, 0.07], [164.81, 0.6, 3.0, 3.8, 6.0, 0.035],
+        [43.65, 18.0, 21.5, 26.5, 29.3, 0.24], [65.41, 18.3, 22.0, 27.0, 29.3, 0.15], [130.81, 19.5, 23.0, 27.5, 29.35, 0.09], [196.0, 20.5, 24.5, 28.0, 29.35, 0.07],
+        [261.63, 21.5, 26.0, 28.6, 29.4, 0.05], [329.63, 23.0, 27.5, 28.9, 29.4, 0.045], [65.41, 33.0, 33.3, 33.8, 35.4, 0.20], [196.0, 33.0, 33.3, 33.7, 35.4, 0.07]]
+    for i in 0u64..count {
+        let t = i.to_f64() / 48000.0
+        let sum = 0.0f64
+        for b in beds {
+            if t < b[1] || t > b[4] { continue }
+            let level = b[5] * swell(t, b[1], b[2], b[3], b[4])
+            let waver = 1.0 + 0.12 * std.f64.sin(TAU * 0.21 * t + b[0])
+            for d in [0.9985f64, 1.0, 1.0017] {
+                let w = TAU * b[0] * d * t
+                sum += level * waver * 0.33 * (std.f64.sin(w) + 0.35 * std.f64.sin(2.0 * w + 0.4) + 0.14 * std.f64.sin(3.0 * w))
+            }
+        }
+        hall[i] = sum.to_f32()
+        let gust = 0.7 + 0.3 * std.f64.sin(TAU * 0.13 * t)
+        let fan = coldblood.smoother((t - 16.5) / 1.7) * (1.0 - 0.55 * coldblood.smoother((t - 18.6) / 1.2)) * (1.0 - coldblood.smoother((t - 25.5) / 3.8))
+        let air = 1.0 - coldblood.smoother((t - 28.8) / 0.6)
+        let dry = wind[i].to_f64() * 0.30 * gust * swell(t, 0.0, 0.8, 3.0, 6.5) + rumble[i].to_f64() * 0.16 * air + motor[i].to_f64() * 0.055 * fan
+            + 0.035 * fan * (std.f64.sin(TAU * 96.0 * t) + 0.5 * std.f64.sin(TAU * 192.0 * t))
+        close[i] += dry.to_f32()
+    }
+    // A wooden room: a tail of fading noise, a different one for each ear.
+    let sides: Vec<Vec<f32>> = []
+    for side in 0u64..2u64 {
+        let tail = hiss(RATE * 2, 40u32 + side.to_u32())
+        for i in 0u64..tail.len() { tail[i] *= (0.018 * std.f64.exp(-i.to_f64() / 48000.0 * 4.2)).to_f32() }
+        let soft = coldblood.Filter.lowpass(3800.0, RATE).apply(tail)
+        let sent = Vec.filled<f32>(count, 0.0f32)
+        for i in 0u64..count { sent[i] = hall[i] * 0.5 + close[i] * 0.8 }
+        let wet = coldblood.convolve(sent, soft)
+        for i in 0u64..count { wet[i] = (wet[i] + close[i] * 0.8 + hall[i] * 0.8) * 0.5 }
+        // The time that the close shots skip, joined in the quiet between two ticks.
+        let from = (11.2f64 * 48000.0).to_u64()
+        let gap = (3.8f64 * 48000.0).to_u64()
+        let out = Vec.with_capacity<f32>(count - gap)
+        for i in 0u64..(count - gap) {
+            let k = coldblood.smoother((i.to_f64() - from.to_f64()) / 1920.0).to_f32()
+            out.push(wet[i] * (1.0 - k) + wet[i + gap] * k)
+        }
+        sides.push(out)
+    }
+    coldblood.write_wav(path, sides[0], sides[1], RATE)?
+}
