@@ -78,6 +78,15 @@ This is a first version. The list of what is missing is below.
   burn word-by-word captions and cutaways, in 9:16, 16:9 or 1:1. See [talking](examples/talking).
 - **Animated maps:** load GeoJSON countries, fly between places in Mercator or equal-area projection, draw moving routes,
   and blend the existing globe into a tilted map. See [The Atlantic Crossing](examples/map).
+- **Layers in space:** any layer source (clip, picture, canvas, text) drawn into four corners in true perspective,
+  with mipmaps and anisotropic filtering, and flat cards in 3D with a camera, motion blur and depth of field.
+- **Screen tracking:** a green screen is found and followed through footage, and a new picture goes in behind the
+  fingers, under the reflections of the glass, with the footage's blur and grain. A textured flat surface can be
+  followed from its four corners. The track is a text file that can be corrected by hand. See
+  [the tracked phone](examples/tracked-phone).
+- **3D from flat art:** SVG paths and font outlines extruded with a bevel or inflated, blocks and other solids by
+  the thousand, metal, glass, plastic and matte, soft shadows on a studio floor or on a surface of the footage.
+  Drop, bounce, scatter and assemble from the time alone. See [the blocks](examples/blocks).
 - **Output:** any frame size and frame rate per scene; H.264 by NVENC in bt709.
 - **2D shapes:** antialiased paths with holes, per-corner radii, linear, radial, conic and picture
   paints, strokes with caps, joins, dashes and partial drawing, soft shadows, frosted glass, nested

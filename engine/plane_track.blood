@@ -1,0 +1,259 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Following a textured plane (a poster, a wall, a lit screen): every frame is aligned against one reference frame,
+/// so the track does not drift. Robust weights leave out what covers the surface, and points that leave the picture.
+namespace coldblood
+
+const LEVELS: u64 = 3
+const TEMPLATE_POINTS: u64 = 5000
+
+/// A frame as grey values at three sizes.
+priv struct Pyramid { width: [u64; 3], height: [u64; 3], level0: Vec<f32>, level1: Vec<f32>, level2: Vec<f32> }
+
+priv fn halve(source: [f32], w: u64, h: u64) -> Vec<f32> {
+    let nw = w / 2
+    let nh = h / 2
+    let out: Vec<f32> = Vec.with_capacity<f32>(nw * nh)
+    for y in 0u64..nh {
+        let a = y * 2 * w
+        let b = a + w
+        for x in 0u64..nw {
+            let i = x * 2
+            out.push((source[a + i] + source[a + i + 1] + source[b + i] + source[b + i + 1]) * 0.25)
+        }
+    }
+    out
+}
+
+priv fn pyramid(pixels: [u8], w: u64, h: u64) -> Pyramid {
+    let grey: Vec<f32> = Vec.with_capacity<f32>(w * h)
+    for i in 0u64..(w * h) {
+        grey.push(0.299 * pixels[i * 3].to_f32() + 0.587 * pixels[i * 3 + 1].to_f32() + 0.114 * pixels[i * 3 + 2].to_f32())
+    }
+    let one = halve(grey.view_of(), w, h)
+    let two = halve(one.view_of(), w / 2, h / 2)
+    Pyramid { width: [w, w / 2, w / 4], height: [h, h / 2, h / 4], level0: grey, level1: one, level2: two }
+}
+
+/// The value and the gradient at a point of one level, in that level's pixels.
+priv fn probe(image: [f32], w: u64, h: u64, x: f32, y: f32) -> Option<(f32, f32, f32)> {
+    let cx = x - 0.5
+    let cy = y - 0.5
+    if cx < 1.0 || cy < 1.0 || cx >= w.to_f32() - 2.0 || cy >= h.to_f32() - 2.0 { return .None }
+    let x0 = cx.to_u64()
+    let y0 = cy.to_u64()
+    let fx = cx - x0.to_f32()
+    let fy = cy - y0.to_f32()
+    let i = y0 * w + x0
+    let a = image[i]
+    let b = image[i + 1]
+    let c = image[i + w]
+    let d = image[i + w + 1]
+    let value = (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy
+    let gx0 = (image[i + 1] - image[i - 1]) * 0.5
+    let gx1 = (image[i + 2] - image[i]) * 0.5
+    let gx2 = (image[i + w + 1] - image[i + w - 1]) * 0.5
+    let gx3 = (image[i + w + 2] - image[i + w]) * 0.5
+    let gy0 = (image[i + w] - image[i - w]) * 0.5
+    let gy1 = (image[i + w + 1] - image[i - w + 1]) * 0.5
+    let gy2 = (image[i + 2 * w] - image[i]) * 0.5
+    let gy3 = (image[i + 2 * w + 1] - image[i + 1]) * 0.5
+    let gx = (gx0 * (1.0 - fx) + gx1 * fx) * (1.0 - fy) + (gx2 * (1.0 - fx) + gx3 * fx) * fy
+    let gy = (gy0 * (1.0 - fx) + gy1 * fx) * (1.0 - fy) + (gy2 * (1.0 - fx) + gy3 * fx) * fy
+    .Some((value, gx, gy))
+}
+
+/// A point of the reference: its place on the surface (unit square) and its value.
+@derive(Copy)
+priv struct Sample { u: f32, v: f32, value: f32 }
+
+priv fn gather(image: [f32], w: u64, h: u64, map: Homography, scale: f32) -> Vec<Sample> {
+    // A grid over the surface, keeping the points where the picture changes the most.
+    let side: u64 = 160
+    let all: Vec<(f32, Sample)> = []
+    for j in 0u64..side {
+        for i in 0u64..side {
+            let u = 0.01 + 0.98 * (i.to_f32() + 0.5) / side.to_f32()
+            let v = 0.01 + 0.98 * (j.to_f32() + 0.5) / side.to_f32()
+            let p = map.apply(u, v)
+            if probe(image, w, h, p.x * scale, p.y * scale) is .Some(found) {
+                all.push((std.f32.abs(found.1) + std.f32.abs(found.2), Sample { u, v, value: found.0 }))
+            }
+        }
+    }
+    all.sort_by { a, b => rank(b.0, a.0) }
+    let out: Vec<Sample> = []
+    for i in 0u64..std.num.min(all.len(), TEMPLATE_POINTS) { out.push(all[i].1) }
+    out
+}
+
+/// Solves a symmetric 10 x 10 system in place; false when it is singular.
+priv fn solve_ten(mut a: [f64; 100], mut b: [f64; 10]) -> bool {
+    for col in 0u64..10u64 {
+        let pivot = col
+        for r in (col + 1)..10u64 {
+            if std.f64.abs(a[r * 10 + col]) > std.f64.abs(a[pivot * 10 + col]) { pivot = r }
+        }
+        if std.f64.abs(a[pivot * 10 + col]) < 1e-12 { return false }
+        if pivot != col {
+            for c in 0u64..10u64 {
+                let t = a[col * 10 + c]
+                a[col * 10 + c] = a[pivot * 10 + c]
+                a[pivot * 10 + c] = t
+            }
+            let t = b[col]
+            b[col] = b[pivot]
+            b[pivot] = t
+        }
+        for r in (col + 1)..10u64 {
+            let k = a[r * 10 + col] / a[col * 10 + col]
+            for c in col..10u64 { a[r * 10 + c] -= k * a[col * 10 + c] }
+            b[r] -= k * b[col]
+        }
+    }
+    for back in 0u64..10u64 {
+        let r = 9 - back
+        let sum = b[r]
+        for c in (r + 1)..10u64 { sum -= a[r * 10 + c] * b[c] }
+        b[r] = sum / a[r * 10 + r]
+    }
+    true
+}
+
+/// The fit of one frame: the map from the unit square to pixels, and the gain and offset of its light.
+@derive(Copy)
+priv struct Fit { map: Homography, gain: f64 = 1.0, offset: f64 = 0.0 }
+
+/// Gauss-Newton on the eight numbers of the map, plus gain and offset, at one level of the pyramid. The map is
+/// written as pixels = centre + size * N(unit), so that the numbers are all of one magnitude.
+priv fn align(image: [f32], w: u64, h: u64, points: [Sample], mut fit: Fit, scale: f32, iterations: u64) {
+    let size = w.to_f64()
+    let cx = w.to_f64() * 0.5
+    let cy = h.to_f64() * 0.5
+    let limit: f64 = 40.0
+    for round in 0u64..iterations {
+        let m = fit.map.m
+        // The map in normalised pixel coordinates of this level.
+        let s = scale.to_f64()
+        let n: [f64; 9] = [0.0; 9]
+        for c in 0u64..3u64 {
+            n[c] = (m[c] * s - cx * m[6 + c]) / size
+            n[3 + c] = (m[3 + c] * s - cy * m[6 + c]) / size
+            n[6 + c] = m[6 + c]
+        }
+        let a: [f64; 100] = [0.0; 100]
+        let b: [f64; 10] = [0.0; 10]
+        let spread: f64 = 0.0
+        let used: u64 = 0
+        for p in points {
+            let u = p.u.to_f64()
+            let v = p.v.to_f64()
+            let q = n[6] * u + n[7] * v + n[8]
+            if q <= 1e-9 { continue }
+            let nx = (n[0] * u + n[1] * v + n[2]) / q
+            let ny = (n[3] * u + n[4] * v + n[5]) / q
+            let found = probe(image, w, h, (nx * size + cx).to_f32(), (ny * size + cy).to_f32())
+            if found is .Some(sample) {
+                let r = sample.0.to_f64() - (fit.gain * p.value.to_f64() + fit.offset)
+                let ratio = r / limit
+                spread += std.f64.abs(r)
+                used += 1
+                if std.f64.abs(ratio) >= 1.0 { continue }
+                let weight = (1.0 - ratio * ratio) * (1.0 - ratio * ratio)
+                let gx = sample.1.to_f64() * size / q
+                let gy = sample.2.to_f64() * size / q
+                let t = -(gx * nx + gy * ny)
+                let j: [f64; 10] = [gx * u, gx * v, gx, gy * u, gy * v, gy, t * u, t * v, -p.value.to_f64() / 1.0, -1.0]
+                for row in 0u64..10u64 {
+                    b[row] -= weight * j[row] * r
+                    for col in row..10u64 { a[row * 10 + col] += weight * j[row] * j[col] }
+                }
+            }
+        }
+        if used < 100 { return }
+        for row in 0u64..10u64 {
+            for col in 0u64..row { a[row * 10 + col] = a[col * 10 + row] }
+            a[row * 10 + row] *= 1.0005
+        }
+        if !solve_ten(mut a, mut b) { return }
+        // Apply the step and return to pixels.
+        for k in 0u64..8u64 { n[k] += b[k] }
+        // Bounded, or a flat thing over the surface could be explained as the surface with its contrast gone.
+        fit.gain = std.f64.clamp(fit.gain + b[8], 0.6, 1.6)
+        fit.offset = std.f64.clamp(fit.offset + b[9], -60.0, 60.0)
+        let out: [f64; 9] = [0.0; 9]
+        for c in 0u64..3u64 {
+            out[c] = (n[c] * size + cx * n[6 + c]) / s
+            out[3 + c] = (n[3 + c] * size + cy * n[6 + c]) / s
+            out[6 + c] = n[6 + c]
+        }
+        fit.map = Homography { m: out }
+        // The weights tighten as the fit improves.
+        let mean = spread / used.to_f64()
+        limit = std.f64.clamp(mean * 4.0, 12.0, 60.0)
+        let step: f64 = 0.0
+        for k in 0u64..8u64 { step = std.f64.max(step, std.f64.abs(b[k])) }
+        if step * size < 0.01 && round > 2 { return }
+    }
+}
+
+priv fn quad_of(map: Homography) -> Quad {
+    Quad.of(map.apply(0.0, 0.0), map.apply(1.0, 0.0), map.apply(1.0, 1.0), map.apply(0.0, 1.0))
+}
+
+priv struct Template { fine: Vec<Sample>, half: Vec<Sample>, quarter: Vec<Sample> }
+
+priv fn follow(image: Pyramid, model: Template, start: Fit) -> Fit {
+    let fit = start
+    align(image.level2.view_of(), image.width[2], image.height[2], model.quarter.view_of(), mut fit, 0.25, 25)
+    align(image.level1.view_of(), image.width[1], image.height[1], model.half.view_of(), mut fit, 0.5, 15)
+    align(image.level0.view_of(), image.width[0], image.height[0], model.fine.view_of(), mut fit, 1.0, 10)
+    fit
+}
+
+/// Follows a plane whose four corners are `corners` in frame `at` through frames `0..count`.
+pub fn Engine.track_plane(mut engine: Engine, mut f: Footage, count: u64, corners: Quad, at: u64 = 0) -> ScreenTrack
+    needs { Native, std.sys.Process } fails { Failure } {
+    if count == 0 || at >= count { fail Failure { what: "the reference frame must be one of the tracked frames" } }
+    let w = f.width
+    let h = f.height
+    let _ = engine.footage_frame(mut f, at)?
+    let first = pyramid(f.pixels.view_of(), w, h)
+    let map = Homography.to_quad(corners.c)
+    let model = Template {
+        fine: gather(first.level0.view_of(), first.width[0], first.height[0], map, 1.0),
+        half: gather(first.level1.view_of(), first.width[1], first.height[1], map, 0.5),
+        quarter: gather(first.level2.view_of(), first.width[2], first.height[2], map, 0.25),
+    }
+    if model.fine.len() < 200 { fail Failure { what: "the surface has too little texture to follow" } }
+    let frames: Vec<Quad> = Vec.filled<Quad>(count, Quad { c: corners.c })
+    frames[at].key = true
+    // Backwards from the reference, then forwards, each frame starting from its neighbour.
+    for direction in 0u64..2u64 {
+        let fit = Fit { map }
+        let previous = corners
+        let steps = if direction == 0 { at } else { count - 1 - at }
+        for k in 1u64..=steps {
+            let n = if direction == 0 { at - k } else { at + k }
+            let _ = engine.footage_frame(mut f, n)?
+            let image = pyramid(f.pixels.view_of(), w, h)
+            let before = quad_of(fit.map)
+            if k > 1 {
+                // Carry on with the last movement.
+                let guess = before
+                for i in 0u64..4u64 {
+                    guess.c[i] = point(before.c[i].x + (before.c[i].x - previous.c[i].x) * 0.7, before.c[i].y + (before.c[i].y - previous.c[i].y) * 0.7)
+                }
+                fit.map = Homography.to_quad(guess.c)
+            }
+            previous = before
+            fit = follow(image, model, fit)
+            frames[n] = quad_of(fit.map)
+        }
+    }
+    let noise: f32 = 1.5
+    for i in 0u64..count {
+        frames[i].noise = noise
+        frames[i].soft = 1.2
+    }
+    ScreenTrack { frames }
+}

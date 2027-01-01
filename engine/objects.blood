@@ -1,0 +1,296 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Solid objects made by code: voxel and low-poly scenes with thousands of pieces, isometric boards, and flat art
+/// given depth, in glass, plastic, metal or matte, on a studio backdrop or over footage as its shadow catcher.
+namespace coldblood
+
+@derive(Copy)
+pub struct Material {
+    /// Linear colour.
+    pub color: Vec3 = Vec3 { x: 0.5, y: 0.5, z: 0.5 },
+    pub roughness: f32 = 0.5, pub metallic: f32 = 0.0,
+    /// Above zero the object lets light through: 1 is clear glass tinted by `color`.
+    pub glass: f32 = 0.0, pub ior: f32 = 1.45,
+    /// Above zero the surface shines by itself, as a screen does.
+    pub emission: f32 = 0.0,
+    /// A second glossy layer, as on lacquer or a screen's glass.
+    pub coat: f32 = 0.0,
+    /// Shown on the front and back faces of boxes and of flat art, over `color`.
+    pub picture: Option<Texture> = .None,
+}
+
+pub fn Material.matte(color: Vec3) -> Material { Material { color, roughness: 0.85 } }
+pub fn Material.plastic(color: Vec3, roughness: f32 = 0.22) -> Material { Material { color, roughness } }
+pub fn Material.metal(color: Vec3, roughness: f32 = 0.2) -> Material { Material { color, roughness, metallic: 1.0 } }
+pub fn Material.clear_glass(color: Vec3, roughness: f32 = 0.02) -> Material { Material { color, roughness, glass: 0.96 } }
+pub fn Material.screen(picture: Texture) -> Material {
+    Material { color: v3(1.0, 1.0, 1.0), roughness: 0.06, emission: 1.0, picture: .Some(picture) }
+}
+
+@derive(Copy)
+pub enum Form { Block, Ball, Cylinder, Cone, Pyramid, Art }
+
+/// One object. `half` is half its size on each of its own axes.
+@derive(Copy)
+pub struct Item {
+    pub form: Form = .Block,
+    pub at: Vec3 = Vec3 {}, pub half: Vec3 = Vec3 { x: 0.5, y: 0.5, z: 0.5 }, pub turn: Rotation = Rotation {},
+    /// Radius of the rounded edges.
+    pub bevel: f32 = 0.0,
+    /// Above zero, flat art swells like a balloon instead of keeping flat faces; the distance over which it rises.
+    pub inflate: f32 = 0.0,
+    /// Index into the materials, and the one of the front and back faces (below zero: the same).
+    pub material: u64 = 0, pub face: i64 = -1,
+    priv stencil: Option<Stencil> = .None,
+}
+
+pub fn Item.block(at: Vec3, size: Vec3, material: u64, bevel: f32 = 0.0) -> Item {
+    Item { at, half: size.scale(0.5), material, bevel }
+}
+pub fn Item.ball(at: Vec3, radius: f32, material: u64) -> Item {
+    Item { form: .Ball, at, half: v3(radius, radius, radius), material }
+}
+pub fn Item.cylinder(at: Vec3, radius: f32, height: f32, material: u64, bevel: f32 = 0.0) -> Item {
+    Item { form: .Cylinder, at, half: v3(radius, height * 0.5, radius), material, bevel }
+}
+pub fn Item.cone(at: Vec3, radius: f32, height: f32, material: u64) -> Item {
+    Item { form: .Cone, at, half: v3(radius, height * 0.5, radius), material }
+}
+/// A square pyramid, `side` wide.
+pub fn Item.pyramid(at: Vec3, side: f32, height: f32, material: u64) -> Item {
+    Item { form: .Pyramid, at, half: v3(side * 0.5, height * 0.5, side * 0.5), material }
+}
+/// Flat art `height` tall and `depth` thick, facing +z, its edges bevelled.
+pub fn Item.art(stencil: Stencil, at: Vec3, height: f32, depth: f32, material: u64, bevel: f32 = 0.02) -> Item {
+    let unit = height / stencil.art_height
+    Item { form: .Art, at, half: v3(stencil.width.to_f32() * unit * 0.5, stencil.height.to_f32() * unit * 0.5, depth * 0.5),
+        material, bevel, stencil: .Some(stencil) }
+}
+/// Flat art swollen into a soft balloon `depth` thick at its widest.
+pub fn Item.balloon(stencil: Stencil, at: Vec3, height: f32, depth: f32, material: u64) -> Item {
+    let item = Item.art(stencil, at, height, depth, material, 0.0)
+    item.inflate = std.f32.min(depth * 0.55, height * 0.12)
+    item
+}
+
+/// What surrounds the objects.
+@derive(Copy)
+pub struct Backdrop {
+    /// Backdrop at the top and at the bottom of the picture, linear light, and the glow behind the subject.
+    pub top: Vec3 = Vec3 { x: 0.62, y: 0.64, z: 0.68 }, pub bottom: Vec3 = Vec3 { x: 0.42, y: 0.43, z: 0.47 }, pub glow: f32 = 0.22,
+    /// Towards the key light, its colour, and how wide it is: wider gives softer shadows.
+    pub sun: Vec3 = Vec3 { x: -0.45, y: 0.8, z: 0.4 }, pub sun_color: Vec3 = Vec3 { x: 0.85, y: 0.82, z: 0.76 },
+    pub softness: f32 = 0.16,
+    /// Light from all round, from above and from below.
+    pub sky: Vec3 = Vec3 { x: 0.52, y: 0.56, z: 0.66 }, pub ground: Vec3 = Vec3 { x: 0.24, y: 0.22, z: 0.2 },
+    /// Brightness of the softboxes seen in reflections.
+    pub softboxes: f32 = 1.4,
+    /// Height of the floor; `.None` leaves the objects in the air.
+    pub floor: Option<f32> = .Some(0.0),
+    pub shadow: f32 = 0.42, pub contact: f32 = 0.38,
+    /// Reflection in the floor and how far it reaches.
+    pub mirror: f32 = 0.0, pub reach: f32 = 2.0,
+    /// Keep the picture already drawn: the floor only darkens it where shadows fall.
+    pub over_footage: bool = false,
+}
+
+/// The renderer's buffers, sized once for `capacity` objects.
+pub struct Workshop {
+    priv capacity: u64, priv items: u64, priv nodes: u64, priv refs: u64, priv globals: u64, priv sum: u64,
+    priv order: Vec<u32> = [],
+}
+
+const REF_CAPACITY: u64 = 64
+const MATERIAL_CAPACITY: u64 = 256
+
+pub fn Engine.workshop(mut engine: Engine, capacity: u64 = 4096) -> Workshop needs { Native } fails { Failure } {
+    Workshop {
+        capacity, items: engine.gpu.alloc(capacity * 160)?, nodes: engine.gpu.alloc(capacity * 2 * 32)?,
+        refs: engine.gpu.alloc(REF_CAPACITY * 24)?, globals: engine.gpu.alloc((64 + MATERIAL_CAPACITY * 16) * 4)?,
+        sum: engine.gpu.alloc(engine.width * engine.height * 12)?,
+    }
+}
+
+pub fn Engine.free_workshop(mut engine: Engine, move w: Workshop) needs { Native } fails { Failure } {
+    engine.gpu.free(w.items, w.capacity * 160)?
+    engine.gpu.free(w.nodes, w.capacity * 2 * 32)?
+    engine.gpu.free(w.refs, REF_CAPACITY * 24)?
+    engine.gpu.free(w.globals, (64 + MATERIAL_CAPACITY * 16) * 4)?
+    engine.gpu.free(w.sum, engine.width * engine.height * 12)?
+}
+
+priv fn rank(a: f32, b: f32) -> Ordering { if a < b { .Less } else if b < a { .Greater } else { .Equal } }
+
+// ---- tree --------------------------------------------------------------------------------------------------
+
+priv struct Bound { lo: [f32; 3], hi: [f32; 3] }
+
+priv fn extent(axis_x: Vec3, axis_y: Vec3, axis_z: Vec3, half: Vec3) -> Vec3 {
+    v3(std.f32.abs(axis_x.x) * half.x + std.f32.abs(axis_y.x) * half.y + std.f32.abs(axis_z.x) * half.z,
+       std.f32.abs(axis_x.y) * half.x + std.f32.abs(axis_y.y) * half.y + std.f32.abs(axis_z.y) * half.z,
+       std.f32.abs(axis_x.z) * half.x + std.f32.abs(axis_y.z) * half.y + std.f32.abs(axis_z.z) * half.z)
+}
+
+priv fn item_bound(a: Item, b: Item) -> Bound {
+    let ea = extent(a.turn.x, a.turn.y, a.turn.z, a.half)
+    let eb = extent(b.turn.x, b.turn.y, b.turn.z, b.half)
+    let lo = a.at.sub(ea)
+    let hi = a.at.add(ea)
+    let lo2 = b.at.sub(eb)
+    let hi2 = b.at.add(eb)
+    Bound {
+        lo: [std.f32.min(lo.x, lo2.x), std.f32.min(lo.y, lo2.y), std.f32.min(lo.z, lo2.z)],
+        hi: [std.f32.max(hi.x, hi2.x), std.f32.max(hi.y, hi2.y), std.f32.max(hi.z, hi2.z)],
+    }
+}
+
+priv fn bound_centre(b: Bound, axis: u64) -> f32 { b.lo[axis] + b.hi[axis] }
+
+/// A median-split tree over the boxes. Nodes are eight floats: low corner, first, high corner, count (or the
+/// negated second child).
+priv fn build_tree(bounds: [Bound], mut order: Vec<u32>, mut nodes: Vec<f32>, first: u64, count: u64) -> u64 {
+    let at = nodes.len() / 8
+    let lo: [f32; 3] = [1e30, 1e30, 1e30]
+    let hi: [f32; 3] = [-1e30, -1e30, -1e30]
+    for i in first..first + count {
+        let b = bounds[order[i].to_u64()]
+        for k in 0u64..3u64 {
+            lo[k] = std.f32.min(lo[k], b.lo[k])
+            hi[k] = std.f32.max(hi[k], b.hi[k])
+        }
+    }
+    for v in [lo[0], lo[1], lo[2], first.to_f32(), hi[0], hi[1], hi[2], count.to_f32()] { nodes.push(v) }
+    if count <= 2 { return at }
+    let axis: u64 = 0
+    for k in 1u64..3u64 {
+        if hi[k] - lo[k] > hi[axis] - lo[axis] { axis = k }
+    }
+    let part: Vec<(f32, u32)> = Vec.with_capacity<(f32, u32)>(count)
+    for i in first..first + count { part.push((bound_centre(bounds[order[i].to_u64()], axis), order[i])) }
+    part.sort_by { a, b => rank(a.0, b.0) }
+    for i in 0u64..count { order[first + i] = part[i].1 }
+    let half = count / 2
+    let left = build_tree(bounds, mut order, mut nodes, first, half)
+    let right = build_tree(bounds, mut order, mut nodes, first + half, count - half)
+    nodes[at * 8 + 3] = left.to_f32()
+    nodes[at * 8 + 7] = -right.to_f32()
+    at
+}
+
+// ---- draw --------------------------------------------------------------------------------------------------
+
+/// How the objects are photographed.
+@derive(Copy)
+pub struct Shoot {
+    /// Rays for each pixel.
+    pub samples: u64 = 48,
+    pub focus: Focus = Focus {},
+    /// Above zero the camera is orthographic and sees this many units from top to bottom.
+    pub ortho: f32 = 0.0,
+    /// Changes the grain of the light from frame to frame.
+    pub seed: u64 = 0,
+}
+
+/// Draws the objects into the picture. `close` holds the same objects at the end of the shutter (empty for no
+/// motion blur) and `last` the camera then.
+pub fn Engine.draw_objects(mut engine: Engine, mut w: Workshop, items: [Item], materials: [Material], camera: Camera,
+    studio: Backdrop = Backdrop {}, shoot: Shoot = Shoot {}, close: [Item] = [], last: Option<view Camera> = .None)
+    needs { Native } fails { Failure } {
+    let count = items.len()
+    if count > w.capacity { fail Failure { what: "more objects than the workshop holds" } }
+    if close.len() != 0 && close.len() != count { fail Failure { what: "the two ends of the shutter list different objects" } }
+    if materials.len() == 0 || materials.len() > MATERIAL_CAPACITY { fail Failure { what: "1 to 256 materials" } }
+    // The textures and stencils in use, in a table after the accumulation buffer.
+    let table = std.bytes.Bytes.with_capacity(REF_CAPACITY * 24)
+    push_ref(mut table, w.sum, engine.width, engine.height, 1)
+    let listed: Vec<u64> = [w.sum]
+    let globals: Vec<f32> = Vec.with_capacity<f32>(64 + materials.len() * 16)
+    let end = if last is .Some(c) { Camera { eye: c.eye, forward: c.forward, right: c.right, up: c.up, focal: c.focal } }
+        else { Camera { eye: camera.eye, forward: camera.forward, right: camera.right, up: camera.up, focal: camera.focal } }
+    camera_floats(camera, mut globals)
+    camera_floats(end, mut globals)
+    let sun = studio.sun.unit()
+    let floor = studio.floor ?? 0.0
+    for v in [shoot.ortho, studio.top.x, studio.top.y, studio.top.z, studio.bottom.x, studio.bottom.y, studio.bottom.z, studio.glow,
+        sun.x, sun.y, sun.z, studio.sun_color.x, studio.sun_color.y, studio.sun_color.z, studio.softness,
+        studio.sky.x, studio.sky.y, studio.sky.z, studio.ground.x, studio.ground.y, studio.ground.z,
+        if studio.floor is .Some(_) { 1.0f32 } else { 0.0f32 }, floor, studio.shadow, studio.contact, studio.mirror,
+        if studio.over_footage { 1.0f32 } else { 0.0f32 }, studio.softboxes, studio.reach] {
+        globals.push(v)
+    }
+    while globals.len() < 64 { globals.push(0.0) }
+    for m in materials {
+        let picture: f32 = -1.0
+        if m.picture is .Some(t) { picture = ref_index(mut listed, mut table, t.address, t.width, t.height, t.levels)?.to_f32() }
+        for v in [m.color.x, m.color.y, m.color.z, m.roughness, m.metallic, m.glass, m.ior, m.emission, picture, m.coat] { globals.push(v) }
+        for _ in 0u64..6u64 { globals.push(0.0) }
+    }
+    let data: Vec<f32> = Vec.with_capacity<f32>(count * 40)
+    let nodes: Vec<f32> = Vec.with_capacity<f32>(count * 16)
+    if count > 0 {
+        let bounds: Vec<Bound> = Vec.with_capacity<Bound>(count)
+        let order: Vec<u32> = Vec.with_capacity<u32>(count)
+        for i in 0u64..count {
+            bounds.push(item_bound(items[i], if close.len() == 0 { items[i] } else { close[i] }))
+            order.push(i.to_u32())
+        }
+        let _ = build_tree(bounds.view_of(), mut order, mut nodes, 0, count)
+        for slot in order {
+            let a = items[slot.to_u64()]
+            let b = if close.len() == 0 { a } else { close[slot.to_u64()] }
+            if a.material >= materials.len() || a.face >= materials.len().to_i64() { fail Failure { what: "unknown material" } }
+            for pose in [a, b] {
+                for v in [pose.at, pose.turn.x, pose.turn.y, pose.turn.z] {
+                    data.push(v.x)
+                    data.push(v.y)
+                    data.push(v.z)
+                }
+            }
+            let stencil: f32 = 0.0
+            if a.stencil is .Some(s) { stencil = ref_index(mut listed, mut table, s.address, s.width, s.height, 1)?.to_f32() }
+            let kind: f32 = match a.form { .Block => 0.0f32, .Ball => 1.0f32, .Cylinder => 2.0f32, .Cone => 3.0f32, .Pyramid => 4.0f32, .Art => 5.0f32 }
+            let bevel = std.f32.min(a.bevel, std.f32.min(a.half.x, std.f32.min(a.half.y, a.half.z)))
+            for v in [a.half.x, a.half.y, a.half.z, kind, a.material.to_f32(), a.face.to_f32(), bevel, a.inflate, stencil] { data.push(v) }
+            for _ in 0u64..7u64 { data.push(0.0) }
+        }
+        engine.gpu.upload(w.items, data.view_of())?
+        engine.gpu.upload(w.nodes, nodes.view_of())?
+    }
+    engine.gpu.upload(w.globals, globals.view_of())?
+    engine.gpu.upload_bytes(w.refs, table.view_of())?
+    let kernel = engine.gpu.kernel("ob_render")?
+    // A few samples a pass: no pass runs long enough for the driver to give up on the card.
+    let total = std.num.max(shoot.samples, 1u64)
+    let done: u64 = 0
+    while done < total {
+        let pass = std.num.min(total - done, 6u64)
+        let p = ImageParams { src: w.globals, dst: engine.color, a: w.items, b: w.nodes, c: w.refs,
+            w: engine.width.to_i32(), h: engine.height.to_i32() }
+        p.f[0] = done.to_f32()
+        p.f[1] = pass.to_f32()
+        p.f[2] = total.to_f32()
+        p.f[3] = shoot.focus.aperture
+        p.f[4] = shoot.focus.distance
+        p.f[5] = count.to_f32()
+        p.f[6] = (shoot.seed % 4096).to_f32()
+        engine.gpu.image(kernel, p, engine.width, engine.height)?
+        done += pass
+    }
+}
+
+priv fn push_ref(mut table: std.bytes.Bytes, address: u64, width: u64, height: u64, levels: u64) {
+    table.push_u64_le(address)
+    table.push_u32_le(width.to_u32())
+    table.push_u32_le(height.to_u32())
+    table.push_u32_le(levels.to_u32())
+    table.push_u32_le(0u32)
+}
+
+priv fn ref_index(mut listed: Vec<u64>, mut table: std.bytes.Bytes, address: u64, width: u64, height: u64, levels: u64) -> u64 fails { Failure } {
+    for i in 0u64..listed.len() {
+        if listed[i] == address { return i }
+    }
+    if listed.len() >= REF_CAPACITY { fail Failure { what: "too many pictures and outlines in one scene" } }
+    listed.push(address)
+    push_ref(mut table, address, width, height, levels)
+    listed.len() - 1
+}
