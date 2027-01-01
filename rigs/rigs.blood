@@ -1,0 +1,29 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace rigs
+
+/// Strike and stance are measured along the backward, low part of each
+/// wrist/toe trajectory. The rear paws have a third link below the hock.
+pub fn fox(run: bool) -> stride.Rig {
+    let legs: Vec<stride.Leg> = if run {
+        [stride.Leg { hip: 9, knee: 10, ankle: 11, foot: 11, bend: -1.0, strike: 0.38, stance: 0.14, lift: 0.19 },
+         stride.Leg { hip: 12, knee: 13, ankle: 14, foot: 14, bend: -1.0, strike: 0.52, stance: 0.25, lift: 0.19 },
+         stride.Leg { hip: 18, knee: 19, ankle: 20, foot: 21, strike: 0.94, stance: 0.17, lift: 0.22 },
+         stride.Leg { hip: 22, knee: 23, ankle: 24, foot: 25, strike: 0.09, stance: 0.19, lift: 0.22 }]
+    } else {
+        [stride.Leg { hip: 9, knee: 10, ankle: 11, foot: 11, bend: -1.0, strike: 0.54, stance: 0.49, lift: 0.081 },
+         stride.Leg { hip: 12, knee: 13, ankle: 14, foot: 14, bend: -1.0, strike: 0.04, stance: 0.49, lift: 0.081 },
+         stride.Leg { hip: 18, knee: 19, ankle: 20, foot: 21, strike: 0.71, stance: 0.45, lift: 0.074 },
+         stride.Leg { hip: 22, knee: 23, ankle: 24, foot: 25, strike: 0.18, stance: 0.43, lift: 0.074 }]
+    }
+    stride.Rig { legs, scale: 0.01, cadence: if run { 1.85 } else { 1.0 }, cycle: if run { 2u64 } else { 1u64 }, idle: 0,
+        springs: [stride.Spring { node: 16, tip: 17 }] }
+}
+
+pub fn person() -> stride.Rig {
+    stride.Rig { cadence: 1.6, legs: [stride.Leg { hip: 4, knee: 5, ankle: 6, foot: 6, strike: 0.88, stance: 0.49, lift: 0.125 },
+        stride.Leg { hip: 8, knee: 9, ankle: 10, foot: 10, strike: 0.38, stance: 0.49, lift: 0.125 }] }
+}
+
+pub fn truck() -> stride.Rig {
+    stride.Rig { roll_speed: 3.0, wheels: [stride.Wheel { node: 1, radius: 0.4278 }, stride.Wheel { node: 3, radius: 0.4278 }] }
+}

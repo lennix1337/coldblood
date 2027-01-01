@@ -25,7 +25,7 @@ fn forest() -> coldblood.Grid {
     field
 }
 
-fn camera(shot: u64, time: f64, lens: coldblood.Lens, w: u64) -> coldblood.Camera {
+fn camera(shot: u64, time: f64, lens: coldblood.Lens, w: u64, x: f32) -> coldblood.Camera {
     let t = time.to_f32()
     if shot == 0 {
         return lens.camera(coldblood.v3(0.90 - t * 0.31, 3.67 + 0.09 * t, 0.95), coldblood.v3(-0.12 + t * 0.055, 3.865, -0.65), w)
@@ -38,20 +38,16 @@ fn camera(shot: u64, time: f64, lens: coldblood.Lens, w: u64) -> coldblood.Camer
         return lens.camera(coldblood.v3(1.85 - u * 0.21, 2.49 + u * 0.033, 1.85 + 0.15 * u), coldblood.v3(0.39, 2.565, 0.0), w)
     }
     let u = t - 6.75
-    return lens.camera(coldblood.v3(1.0 + u * 1.88, 2.28 + u * 0.18, 3.55 + u * 0.68), coldblood.v3(0.28 + u * 2.05, 2.5 + u * 0.12, 0.0), w)
+    return lens.camera(coldblood.v3(1.0 + x, 2.28 + u * 0.18, 3.55 + u * 0.68), coldblood.v3(0.28 + x, 2.5 + u * 0.12, 0.0), w)
 }
 
 fn draw(mut engine: coldblood.Engine, cast: coldblood.Models, land: coldblood.Landscape, seeds: [f32], frame: coldblood.Frame)
     needs { coldblood.Native } fails { coldblood.Failure } {
     let t = frame.t.to_f32()
     let shot = frame.shot
-    let (clip, elapsed, speed, x) = if shot < 2 {
-        (1i64, t, 0.84f32, (t - 3.5) * 0.84)
-    } else if shot == 2 { (0i64, t - 3.5, 0.0f32, 0.0f32) }
-    else { (2i64, t - 6.75, 2.1f32, 2.1 * (t - 6.75)) }
-    let period: f32 = if clip == 1 { 0.7083333 } else if clip == 0 { 3.4166667 } else { 1.1583333 }
-    let fox = coldblood.Instance { model: 0, at: coldblood.v3(x, 2.0, 0.0), scale: 0.01, yaw: 1.5707963,
-        clip, time: elapsed - std.f32.floor(elapsed / period) * period, velocity: coldblood.v3(speed, 0.0, 0.0) }
+    let fox = coldblood.Instance { model: 0, at: coldblood.Vec3 {}, track: if shot < 3 { 0i64 } else { 1i64 },
+        time: if shot < 3 { t } else { t - 6.75 } }
+    let x = cast.position(fox, 0.0)?.x
     let actors: Vec<coldblood.Instance> = [fox]
     let lights: Vec<coldblood.Light> = []
     for base in [-0.94f32, 5.7f32, -7.58f32] {
@@ -68,8 +64,8 @@ fn draw(mut engine: coldblood.Engine, cast: coldblood.Models, land: coldblood.La
     } else if shot == 2 {
         coldblood.Lens { mm: 73.0, f_stop: 3.5, focus: 2.56 - 0.25 * coldblood.smooth((frame.t - 3.5) / 1.25).to_f32() }
     } else { coldblood.Lens { mm: 51.0, f_stop: 2.4, focus: 3.65 + (t - 6.75) * 0.68 } }
-    let open = camera(shot, frame.t, lens, engine.width)
-    let close = camera(shot, frame.t + 1.0 / 48.0, lens, engine.width)
+    let open = camera(shot, frame.t, lens, engine.width, x)
+    let close = camera(shot, frame.t + 1.0 / 48.0, lens, engine.width, cast.position(fox, 1.0 / 48.0)?.x)
     let exposure = coldblood.Exposure { lens, open, close, samples: 16, sun_radius: 0.015, emission: if shot == 0 { 1.65 } else { 8.0 } }
     let look = coldblood.Look {
         sun: coldblood.v3(-0.55, 0.28, -0.95), sun_color: coldblood.v3(0.22, 0.38, 0.67),
@@ -99,6 +95,13 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
     ]
     let job = coldblood.Job.from_args(args)?
     let cast = coldblood.Models.open(mut engine, ["Fox.glb", "Lantern.glb"], [0u64, 1u64, 1u64, 1u64], coldblood.option(args, "--hdr", ""))?
+    try {
+        cast.follow(0, rigs.fox(false), stride.Path { seconds: 3.5, yaw: 1.57079632679, end_here: true,
+            hold: 3.25, idle_offset: -3.5 }, near)?
+        cast.follow(0, rigs.fox(true), stride.Path { seconds: 3.25, yaw: 1.57079632679, idle_offset: 3.25 }, near)?
+    } catch {
+        coldblood.Failure { what, code } => { cast.close(mut engine)?; fail coldblood.Failure { what, code } }
+    }
     coldblood.render(mut engine, shots.view_of(), job) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
         try draw(mut e, cast, land, seeds.view_of(), frame)
     } catch {

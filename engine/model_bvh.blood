@@ -63,7 +63,7 @@ priv fn rebuild_models(cast: Models, gpu: Gpu, actors: [Instance], shutter: f32)
         let asset = cast.assets[actor.model]
         let start = vertices.len()
         pose(asset, actor, 0.0, mut vertices, start, false)?
-        if shutter > 0.0 && (actor.clip >= 0 || actor.velocity.length() > 0.0) {
+        if shutter > 0.0 && (actor.track >= 0 || actor.clip >= 0 || actor.velocity.length() > 0.0) {
             pose(asset, actor, shutter, mut vertices, start, true)?
         }
         let base = start / 12

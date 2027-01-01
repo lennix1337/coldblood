@@ -1,0 +1,5 @@
+Package {
+    name: "stride"
+    version: "0.1.0"
+    deps: [Dep { name: "gltf", source: .Git { url: "https://github.com/TON14/blood-gltf.git", tag: "v0.7.0" } }]
+}

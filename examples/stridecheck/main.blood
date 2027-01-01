@@ -1,0 +1,147 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace stridecheck
+
+/// Observe the deformed mesh, not the desired IK positions. Measure travel
+/// from first touch of each stance, and penetration throughout swing as well.
+priv fn check(fox: bool, doc: gltf.Document, buffers: [Vec<u8>], rig: stride.Rig, track: stride.Track, ground: stride.Ground)
+    needs { std.sys.Stdio } fails { gltf.Error } {
+    let limits = gltf.Limits.default()
+    let vertices = gltf.accessor_vec3_in(doc, buffers, if fox { 0u64 } else { 3u64 }, limits)?
+    let joints = gltf.accessor_joints_in(doc, buffers, if fox { 2u64 } else { 1u64 }, limits)?
+    let weights = gltf.accessor_vec4_in(doc, buffers, if fox { 3u64 } else { 5u64 }, limits)?
+    // Bind-space regions in fixture coordinates, independent of skin weights.
+    // Fox: Y up, +Z front. CesiumMan: Z up, Y separates left and right.
+    let regions: Vec<Vec<u64>> = []
+    for leg in rig.legs {
+        let indices: Vec<u64> = []
+        let count = 0u64
+        for j in 0..vertices.len() {
+            let v = vertices[j]
+            let height = (if fox { v[1] } else { v[2] }).to_f64() * rig.scale
+            if height > 0.1 { continue }
+            let foot = if fox {
+                if v[2] > 0.0 { if v[0] < 0.0 { 11u64 } else { 14u64 } }
+                else { if v[0] < 0.0 { 25u64 } else { 21u64 } }
+            } else if v[1] < 0.0 { 6u64 } else { 10u64 }
+            if foot != leg.foot { continue }
+            indices.push(j)
+            if height <= 0.02 { count += 1 }
+        }
+        if count == 0 { fail gltf.Error.new(.InvalidValue, "missing sole region", leg.foot) }
+        std.sys.Stdio.eprintln("  foot ${leg.foot}: $count sole vertices")
+        regions.push(move indices)
+    }
+    let slide = Vec.filled<f64>(rig.legs.len(), 0.0)
+    let touches = Vec.filled<u64>(rig.legs.len(), 0)
+    let anchors = Vec.filled<stride.Point>(vertices.len(), stride.Point {})
+    let depth: f64 = 0.0
+    let air: f64 = 0.0
+    let planted = Vec.filled<bool>(rig.legs.len(), false)
+    for tick in 0u64..=(track.frames.len() - 1) * 2 {
+        let i = tick / 2
+        let world = track.pose(tick.to_f64() / (stride.HZ * 2.0))?
+        let matrices = gltf.skin_matrices(doc, world.view_of(), buffers, 0, limits)?
+        for k in 0..rig.legs.len() {
+            let down = track.frames[i].planted[k] && (tick % 2 == 0 || track.frames[i + 1].planted[k])
+            let first = !planted[k]
+            planted[k] = down
+            if down && first && i + 1 < track.frames.len() && track.frames[i + 1].planted[k] { touches[k] += 1 }
+            let low: f64 = 1e9
+            for j in regions[k] {
+                let v = vertices[j]
+                let p = stride.Point { x: v[0].to_f64(), y: v[1].to_f64(), z: v[2].to_f64() }
+                let skinned = stride.Point {}
+                for h in 0u64..4u64 {
+                    let m = matrices[joints[j][h].to_u64()]
+                    skinned = skinned.add(stride.transform(m, p).times(weights[j][h].to_f64()))
+                }
+                let gap = skinned.y - ground.at(skinned.x, skinned.z)
+                if !std.f64.is_finite(gap) { fail gltf.Error.new(.InvalidValue, "non-finite contact", j) }
+                low = std.f64.min(low, gap)
+                depth = std.f64.max(depth, -gap)
+                if down && (if fox { v[1] } else { v[2] }).to_f64() * rig.scale <= 0.02 {
+                    if first { anchors[j] = skinned }
+                    slide[k] = std.f64.max(slide[k], skinned.sub(anchors[j]).length())
+                }
+            }
+            if down { air = std.f64.max(air, low) }
+        }
+    }
+    let worst: f64 = 0.0
+    for k in 0..rig.legs.len() {
+        std.sys.Stdio.eprintln("  foot ${rig.legs[k].foot}: ${touches[k]} contacts, max slide ${slide[k] * 1000.0} mm")
+        if touches[k] < 2 { fail gltf.Error.new(.InvalidValue, "insufficient contacts", k) }
+        worst = std.f64.max(worst, slide[k])
+    }
+    std.sys.Stdio.eprintln("  penetration ${depth * 1000.0} mm, planted clearance ${air * 1000.0} mm")
+    if !(worst < 0.01 && depth <= 0.01 && air <= 0.01) { fail gltf.Error.new(.InvalidValue, "contact outside tolerance", 0) }
+}
+
+priv fn run(name: str, rig: stride.Rig, slope: f64, curve: f64, cross_slope: bool)
+    needs { std.sys.Fs, std.sys.Stdio } fails { gltf.Error, std.sys.IoError } {
+    let limits = gltf.Limits.default()
+    let bytes = std.sys.Fs.read("$name.glb")?
+    let (doc, bin) = gltf.parse_glb_document(bytes.view_of(), limits)?
+    let buffers: Vec<Vec<u8>> = [move bin]
+    gltf.validate_buffers(doc, buffers.view_of(), limits)?
+    let h = (slope * 32.0).to_f32()
+    let ground = stride.Ground { res: 2, half: 64.0, height: if cross_slope { [-h, h, -h, h] } else { [-h, -h, h, h] } }
+    // The first human stance spans this entire path. Both feet must finish at rest.
+    if name == "CesiumMan" {
+        let short = stride.Path { seconds: 0.2, ramp: 0.1, hold: 0.1 }
+        let step = stride.bake(rig, doc, buffers.view_of(), short, ground)?
+        let last = step.frames[step.frames.len() - 1]
+        for leg in rig.legs {
+            let expected = stride.origin(step.frames[0].world[leg.foot]).add(last.root)
+            if !(stride.origin(last.world[leg.foot]).sub(expected).length() < 1e-6) {
+                fail gltf.Error.new(.InvalidValue, "unfinished short step", leg.foot)
+            }
+        }
+    }
+    let path = stride.Path { seconds: 6.0, ramp: 0.8, curvature: curve }
+    let track = stride.bake(rig, doc, buffers.view_of(), path, ground)?
+    let last = track.frames.len() - 1
+    let start = track.frames[0].root
+    let end = track.frames[last].root
+    std.sys.Stdio.eprintln("$name clip ${rig.cycle}, slope $slope, transverse $cross_slope, ${track.speed} m/s, ${track.frames.len()} samples; end x=${end.x} z=${end.z}")
+    if !(end.sub(start).length() > 0.5 && (curve == 0.0 || end.x > 0.1) && track.frames[1].root.sub(start).length() < 0.0001
+        && track.frames[last - 1].root.sub(end).length() < 0.0001) { fail gltf.Error.new(.InvalidValue, "path endpoints", last) }
+    // Check both the initial and final hold, and bound per-step travel at
+    // every joint (including the tip of the spring and both wheel axles).
+    let peak: f64 = 0.0
+    for i in 1u64..=last {
+        let now = track.frames[i].world
+        let prev = track.frames[i - 1].world
+        for j in 0..now.len() {
+            let step = stride.origin(now[j]).sub(stride.origin(prev[j])).length()
+            if !(step < 0.12) { fail gltf.Error.new(.InvalidValue, "discontinuous joint", j) }
+            peak = std.f64.max(peak, step)
+        }
+    }
+    std.sys.Stdio.eprintln("  max joint step at 120 Hz: ${peak * 1000.0} mm")
+    if !rig.legs.is_empty() { check(name == "Fox", doc, buffers.view_of(), rig, track, ground)? }
+    // At cruise, a wheel must rotate relative to the chassis, not just yaw with it.
+    for wheel in rig.wheels {
+        let a = track.frames[240].world[wheel.node]
+        let b = track.frames[264].world[wheel.node]
+        let change: f64 = 0.0
+        for j in 0u64..12u64 { change += (b[j] - a[j]) * (b[j] - a[j]) }
+        if !(change > 1.0) { fail gltf.Error.new(.InvalidValue, "wheel did not roll", wheel.node) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        for run_fast in [false, true] {
+            run("Fox", rigs.fox(run_fast), 0.0, 0.0, false)?
+            run("Fox", rigs.fox(run_fast), 0.12, 0.13, false)?
+            run("Fox", rigs.fox(run_fast), 0.12, 0.0, true)?
+        }
+        run("CesiumMan", rigs.person(), 0.0, 0.28, false)?
+        run("CesiumMilkTruck", rigs.truck(), 0.0, 0.08, false)?
+        0u8
+    } catch {
+        gltf.Error { message, offset, .. } => { std.sys.Stdio.eprintln("$message at $offset"); 1u8 }
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$kind $path"); 1u8 }
+    }
+}

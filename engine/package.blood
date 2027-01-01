@@ -1,6 +1,6 @@
 Package {
     name: "coldblood"
     version: "0.1.0"
-    deps: [Dep { name: "text.font", source: .Blood }, Dep { name: "gltf", source: .Git { url: "https://github.com/TON14/blood-gltf.git", tag: "v0.7.0" } }, Dep { name: "svg", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "math.tex", source: .Blood }]
+    deps: [Dep { name: "stride", source: .Path { path: "../stride" } }, Dep { name: "text.font", source: .Blood }, Dep { name: "gltf", source: .Git { url: "https://github.com/TON14/blood-gltf.git", tag: "v0.7.0" } }, Dep { name: "svg", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "math.tex", source: .Blood }]
     ffi: Ffi { symbols: ["LoadLibraryExW", "GetProcAddress", "GetLastError", "SetDllDirectoryW", "GetCurrentProcess", "K32GetProcessMemoryInfo", "memset", "memmove", "CoInitializeEx", "CoCreateInstance", "CoUninitialize", "SHCreateMemStream", "WICConvertBitmapSource", "RtlMoveMemory", "@indirect"], windows: Link { libs: ["ole32", "shlwapi", "windowscodecs"] } }
 }

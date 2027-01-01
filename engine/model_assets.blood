@@ -85,7 +85,7 @@ priv struct Surface {
     node: u64, material: u64, indices: Vec<u32>, position: Vec<[f32; 3]>, normal: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]> = [], joints: Vec<[u16; 4]> = [], weights: Vec<[f32; 4]> = [], morphs: Vec<Morph> = [],
 }
-priv struct MeshAsset { doc: gltf.Document, buffers: Vec<Vec<u8>>, surfaces: Vec<Surface>, vertices: u64, triangles: u64 }
+priv struct MeshAsset { tracks: Vec<stride.Track> = [], doc: gltf.Document, buffers: Vec<Vec<u8>>, surfaces: Vec<Surface>, vertices: u64, triangles: u64 }
 
 priv fn triples(attributes: [gltf.Attribute], name: str, doc: gltf.Document, buffers: [Vec<u8>]) -> Vec<[f32; 3]> fails { gltf.Error } {
     for a in attributes {

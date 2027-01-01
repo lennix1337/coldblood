@@ -1,0 +1,39 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+namespace coldblood
+
+/// Bake once against the same cell centres as the landscape. Tracks are
+/// numbered per asset, in insertion order, and can be sampled in any order.
+pub fn Models.follow(mut cast: Models, model: u64, rig: stride.Rig, path: stride.Path, grid: Grid) fails { Failure } {
+    if model >= cast.assets.len() { fail Failure { what: "unknown cast member" } }
+    let ground = stride.Ground { res: grid.res, half: grid.half.to_f64(), height: grid.height.clone() }
+    let track = stride.bake(rig, cast.assets[model].doc, cast.assets[model].buffers.view_of(), path, ground) catch {
+        gltf.Error { message, offset, .. } => { fail Failure { what: "motion: $message", code: offset.to_i64() } }
+    }
+    cast.assets[model].tracks.push(move track)
+}
+
+priv fn validate_animation(asset: MeshAsset, actor: Instance) fails { Failure } {
+    if actor.track >= 0 && (actor.track.to_u64() >= asset.tracks.len() || actor.clip >= 0) {
+        fail Failure { what: "invalid motion track or simultaneous clip" }
+    }
+    if actor.track >= 0 && asset.tracks[actor.track.to_u64()].frames.is_empty() { fail Failure { what: "empty motion track" } }
+    if actor.clip >= 0 && actor.clip.to_u64() >= asset.doc.animations.len() { fail Failure { what: "unknown animation clip" } }
+}
+
+/// Root for a tracking camera or light at either shutter endpoint.
+pub fn Models.position(cast: Models, actor: Instance, dt: f32) -> Vec3 fails { Failure } {
+    if actor.model >= cast.assets.len() { fail Failure { what: "unknown cast member" } }
+    validate_animation(cast.assets[actor.model], actor)?
+    let at = actor.at.add(actor.velocity.scale(dt))
+    if actor.track < 0 { return at }
+    let track = cast.assets[actor.model].tracks[actor.track.to_u64()]
+    let last = track.frames.len() - 1
+    let t = std.f64.clamp((actor.time + dt * actor.speed).to_f64() * stride.HZ, 0.0, last.to_f64())
+    let i = t.to_u64()
+    let a = track.frames[i].root
+    let b = track.frames[std.num.min(i + 1, last)].root
+    let p = a.add(b.sub(a).times(t - i.to_f64()))
+    let c = std.f32.cos(actor.yaw)
+    let s = std.f32.sin(actor.yaw)
+    at.add(v3(c * p.x.to_f32() + s * p.z.to_f32(), p.y.to_f32(), c * p.z.to_f32() - s * p.x.to_f32()).scale(actor.scale))
+}
