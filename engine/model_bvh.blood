@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// A depth-first, threaded BVH. Each node knows where to jump on a miss, so even shadow
 /// and reflected rays need no traversal stack. Both shutter endpoints contribute to each box.
 namespace coldblood

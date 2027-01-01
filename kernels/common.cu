@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Shared math, noise and camera code of every kernel. Compiled at start-up with NVRTC.
 typedef unsigned long long u64;
 typedef unsigned int u32;

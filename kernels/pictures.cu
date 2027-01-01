@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Flat pictures filmed by a moving camera: resampling and filtering, paintings cut into depth planes, a sheet of
 // paper on a table, flakes in front of the lens and the grade of the finished picture. Sampling follows OpenCV's
 // conventions (pixel centres, cubic with a = -0.75, coverage-weighted area), in 8-bit display values.

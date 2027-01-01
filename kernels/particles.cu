@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Soft dots and streaks, accumulated without order and composited once, with a depth test.
 
 struct Particle {

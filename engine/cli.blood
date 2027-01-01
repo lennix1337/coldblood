@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// The command line every scene shares: where the tools are, what to render.
 namespace coldblood
 

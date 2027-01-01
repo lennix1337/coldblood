@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// Flat pictures filmed by a moving camera: paintings cut into depth planes so the camera shows parallax, a sheet of
 /// paper on a table seen in perspective, flakes in front of the lens and one finishing look. Arithmetic follows
 /// OpenCV's and NumPy's, in 8-bit display values.

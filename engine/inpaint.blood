@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// Fills a masked part of a picture from its surroundings: Telea's fast marching method, step for step as OpenCV does.
 namespace coldblood
 

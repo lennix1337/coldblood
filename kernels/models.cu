@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Indexed geometry, packed by model_bvh.blood. All distances are metres.
 namespace film {
 struct Params {

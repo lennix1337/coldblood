@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Height-field landscape: ray march, sky, snow, trees, log buildings, water with drifting ice, height fog.
 
 #define MAX_HOUSES 16

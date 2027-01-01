@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// A display-referred, linear Rec.709 canvas. The canvas stays on the card until export.
 namespace coldblood
 

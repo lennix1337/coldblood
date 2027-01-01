@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // A planet seen from space (day, night lights, relief, clouds, drawn lines) and a piece of it raised into 3D relief.
 
 struct Lane {

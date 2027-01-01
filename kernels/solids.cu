@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Close-up objects the height field cannot show, as distance fields: log cabins and grave crosses. Each is ray-marched only inside its own box and composited over the picture by depth.
 // Object coordinates: x right, y up, z forward (the front of a cabin, the face of a person).
 

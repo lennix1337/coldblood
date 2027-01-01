@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // A printed sheet lying on a table in the dark: archive pages, maps, drawings and photographs.
 
 struct Paper {

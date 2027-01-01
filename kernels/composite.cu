@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Straight-alpha sources, premultiplied filtering, opaque linear-light film canvas.
 struct Comp {
     u64 src, dst, aux, depth, lut;

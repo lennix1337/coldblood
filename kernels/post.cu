@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 // Bloom, filmic curve, colour grade, vignette, grain and the 8-bit overlays (labels, plates).
 
 struct Bloom {

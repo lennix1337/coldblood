@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// One copy of each model and texture. Instances select a clip and place it in metres.
 namespace coldblood
 

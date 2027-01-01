@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// Layer compositing on the finished frame: grade, labels and plates.
 namespace coldblood
 

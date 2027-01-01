@@ -10,6 +10,8 @@ memory. Coldblood draws the same shot with no Python and no PyTorch, and the [fr
 
 [![Watch the 29-second film: Coldblood against the Python renderer](compare/film.jpg)](https://github.com/lennix1337/coldblood/releases/download/film/coldblood-film.mp4)
 
+Free for noncommercial use. [Commercial use needs a paid license](COMMERCIAL.md).
+
 ## Speed
 
 The 106 second documentary opening (3191 frames, 1920x1080, 30 fps, 19 shots), drawn by both renderers
@@ -168,4 +170,11 @@ ffmpeg -i a.png -i b.png -lavfi ssim -f null -
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Free for noncommercial use, with credit: [PolyForm Noncommercial 1.0.0](LICENSE). Keep the
+`Required Notice` line in every copy.
+
+**Commercial use needs a paid license.** That includes videos that earn money. See
+[COMMERCIAL.md](COMMERCIAL.md).
+
+Commits up to `f147b12` were published under MIT and stay under MIT. Files in `examples` that came from
+other authors keep the licenses named there.

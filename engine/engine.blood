@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// The engine: one graphics card, buffers sized for one output format, allocated once.
 namespace coldblood
 

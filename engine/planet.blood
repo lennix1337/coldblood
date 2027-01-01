@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// Planet module: a globe seen from space, with night lights, relief, clouds, lines drawn along parallels, a glowing
 /// current, a lit graticule and stars. `relief.blood` raises a piece of the same data into real relief.
 namespace coldblood

@@ -1,3 +1,4 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
 /// Timeline: shots, one video file per shot (so an interrupted render resumes), joined at the end.
 namespace coldblood
 
