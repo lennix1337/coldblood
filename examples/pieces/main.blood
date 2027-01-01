@@ -1,0 +1,460 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// A 16 second tour of the 2D layer, four pages of six panels: shapes, type and camera, interface pieces,
+/// social and hand-drawn pieces. `--shape wide|square|tall`, `--assets` (this folder) and `--fonts`.
+namespace pieces
+
+struct Assets {
+    theme: coldblood.Theme,
+    mono: coldblood.FontFace,
+    logo: coldblood.Drawing,
+    smile: coldblood.Image,
+    morph: coldblood.ShapeMorph,
+    letters: coldblood.Ink,
+    maths: coldblood.Ink,
+}
+
+fn hex(value: u32) -> coldblood.Color { coldblood.color(value) }
+fn white() -> coldblood.Color { coldblood.color(0xFFFFFFu32) }
+fn black(alpha: f32) -> coldblood.Color { coldblood.color(0x000000u32, alpha) }
+
+/// A card of 580 by 580 units with its name; what follows is drawn in its units.
+fn panel(mut art: coldblood.Artboard, theme: coldblood.Theme, name: str) fails { coldblood.Failure } {
+    art.card(theme, coldblood.rect(10.0, 10.0, 580.0, 580.0))
+    let _ = art.label(name, 40.0, 58.0, theme.strong(24.0), .Left)?
+}
+
+// --- page 1: shapes ---
+
+fn gradients(mut art: coldblood.Artboard) {
+    let card = coldblood.Path.new()
+    card.corners(coldblood.rect(50.0, 100.0, 240.0, 190.0), [90.0, 8.0, 48.0, 22.0])
+    art.fill(card, coldblood.Paint.linear3(coldblood.point(50.0, 100.0), coldblood.point(290.0, 290.0), hex(0x6C4CF1u32), hex(0xF0579Cu32), hex(0xFFB020u32)))
+    art.fill(coldblood.disc(430.0, 195.0, 95.0), coldblood.Paint.radial(coldblood.point(400.0, 160.0), 150.0, hex(0xBFF3FFu32), hex(0x1D4ED8u32)))
+    let ring = coldblood.Path.new()
+    ring.circle(170.0, 440.0, 100.0)
+    ring.circle(170.0, 440.0, 55.0)
+    art.fill(ring, coldblood.Paint.conic(coldblood.point(170.0, 440.0), -90.0, hex(0x14C98Bu32), hex(0x2F9BFFu32), hex(0x14C98Bu32)), true)
+    let oval = coldblood.Path.new()
+    oval.ellipse(430.0, 440.0, 120.0, 72.0)
+    art.fill(oval, coldblood.solid(hex(0xFFB020u32)))
+}
+
+fn strokes(mut art: coldblood.Artboard, t: f32) {
+    let ink = coldblood.solid(hex(0x1B1E2Eu32))
+    let caps: [coldblood.Cap; 3] = [.Butt, .Round, .Square]
+    for i in 0u64..3u64 {
+        let y = 110.0 + i.to_f32() * 44.0
+        let path = coldblood.Path.new()
+        path.move_to(70.0, y)
+        path.line_to(250.0, y)
+        art.stroke(path, ink, coldblood.Stroke { width: 24.0, cap: caps[i] })
+    }
+    let joins: [coldblood.Join; 3] = [.Miter, .Round, .Bevel]
+    for i in 0u64..3u64 {
+        let x = 300.0 + i.to_f32() * 90.0
+        let path = coldblood.Path.new()
+        path.move_to(x, 200.0)
+        path.line_to(x + 35.0, 115.0)
+        path.line_to(x + 70.0, 200.0)
+        art.stroke(path, coldblood.solid(hex(0x6C4CF1u32)), coldblood.Stroke { width: 22.0, cap: .Butt, join: joins[i] })
+    }
+    let wave = coldblood.Path.svg("M60 300 C160 210 220 400 320 300 S480 210 540 300")
+    art.stroke(wave, coldblood.solid(hex(0xF0579Cu32)), coldblood.Stroke { width: 10.0, dash: 26.0, gap: 18.0, dash_offset: t * 60.0 })
+    let curl = coldblood.Path.svg("M70 480 Q180 330 300 450 T530 420")
+    art.stroke(curl, coldblood.solid(hex(0x14C98Bu32)), coldblood.Stroke { width: 16.0, to: coldblood.anim(t, 0.2, 1.8, .InOutCubic) })
+}
+
+fn glass(mut art: coldblood.Artboard, t: f32) {
+    for i in 0u64..5u64 {
+        let tones = [0x6C4CF1u32, 0xF0579Cu32, 0xFFB020u32, 0x14C98Bu32, 0x2F9BFFu32]
+        art.dot(110.0 + i.to_f32() * 95.0 + 24.0 * std.f32.sin(t * 2.0 + i.to_f32()), 190.0 + 110.0 * ((i % 2).to_f32()), 66.0, coldblood.solid(hex(tones[i])))
+    }
+    let pane = coldblood.box_path(coldblood.rect(110.0, 150.0, 380.0, 210.0), 36.0)
+    art.backdrop(pane, coldblood.solid(coldblood.color(0xFFFFFFu32, 0.22)), 26.0)
+    art.stroke(pane, coldblood.solid(coldblood.color(0xFFFFFFu32, 0.75)), coldblood.Stroke { width: 2.0 })
+    let lifted = coldblood.box_path(coldblood.rect(130.0, 420.0, 340.0, 110.0), 30.0)
+    art.shadow(lifted, black(0.35), 50.0, 0.0, 24.0)
+    art.fill(lifted, coldblood.solid(white()))
+}
+
+fn nesting(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    art.push_clip(coldblood.disc(190.0, 230.0, 140.0))
+    art.push_clip(coldblood.box_path(coldblood.rect(100.0, 150.0, 300.0, 160.0), 10.0))
+    for i in 0u64..14u64 {
+        art.block(coldblood.rect(20.0 + i.to_f32() * 44.0 + t * 20.0 % 44.0, 60.0, 22.0, 360.0), 0.0, coldblood.solid(hex(0x6C4CF1u32)))
+    }
+    art.pop_clip()
+    art.pop_clip()
+    art.stroke(coldblood.disc(190.0, 230.0, 140.0), coldblood.solid(theme.muted), coldblood.Stroke { width: 2.0, dash: 8.0, gap: 8.0 })
+    // One group, one transform, one opacity: its parts do not show through each other.
+    art.save()
+    art.translate(420.0, 420.0)
+    art.rotate(t * 30.0)
+    art.push_layer(0.55)
+    art.block(coldblood.rect(-100.0, -34.0, 200.0, 68.0), 16.0, coldblood.solid(hex(0xF0579Cu32)))
+    art.block(coldblood.rect(-34.0, -100.0, 68.0, 200.0), 16.0, coldblood.solid(hex(0xF0579Cu32)))
+    art.pop_layer()
+    art.restore()
+    let _ = art.label("nested clip", 190.0, 420.0, theme.soft(22.0), .Center)?
+    let _ = art.label("group at 55%", 420.0, 560.0, theme.soft(22.0), .Center)?
+}
+
+fn vector_file(mut art: coldblood.Artboard, theme: coldblood.Theme, logo: coldblood.Drawing, t: f32) fails { coldblood.Failure } {
+    art.drawing(logo, coldblood.rect(110.0, 90.0, 380.0, 380.0), coldblood.anim(t, 0.2, 1.8, .InOutSine))
+    for i in 0u64..4u64 {
+        let icons: [coldblood.Icon; 4] = [.Heart, .Bell, .Bolt, .Leaf]
+        art.icon(icons[i], coldblood.point(180.0 + i.to_f32() * 80.0, 520.0), 48.0, coldblood.solid(theme.accent))
+    }
+}
+
+fn morphing(mut art: coldblood.Artboard, theme: coldblood.Theme, morph: coldblood.ShapeMorph, t: f32) {
+    let k = coldblood.Ease.InOutCubic.at(std.f32.clamp((t - 0.5) / 1.6, 0.0, 1.0))
+    art.fill(morph.at(k), theme.glow(coldblood.rect(140.0, 140.0, 320.0, 320.0)))
+    for i in 0u64..4u64 {
+        art.stroke(morph.at(i.to_f32() / 3.0), coldblood.solid(theme.ink.alpha(0.25)), coldblood.Stroke { width: 1.5 })
+    }
+}
+
+// --- page 2: type and camera ---
+
+fn paragraphs(mut art: coldblood.Artboard, theme: coldblood.Theme, smile: coldblood.Image, t: f32) fails { coldblood.Failure } {
+    let body = theme.body(27.0)
+    let mixed: Vec<coldblood.Run> = [
+        coldblood.run("Ação ", theme.strong(44.0).toned(theme.accent)), coldblood.run("não é ", body),
+        coldblood.run("perché ", theme.strong(27.0).toned(theme.bad)), coldblood.run("Übergrößen ", body.toned(theme.good)),
+        coldblood.icon_run(smile, theme.body(40.0)), coldblood.run(" one line, many sizes.", theme.soft(20.0)),
+    ]
+    let first = art.set(mixed.view_of(), 520.0, .Left, 1.25)?
+    art.text(first, 40.0, 90.0)
+    let prose = "Wrapped text keeps its measure. È già così: coração, città, Füße."
+    let centred: Vec<coldblood.Run> = [coldblood.run(prose, body)]
+    let second = art.set(centred.view_of(), 520.0, .Center, 1.35)?
+    art.text(second, 40.0, 110.0 + first.height)
+    let right: Vec<coldblood.Run> = [coldblood.run("Aligned right,\nwith wide tracking.", coldblood.style(theme.bold, 24.0, theme.muted, 0.12))]
+    let third = art.set(right.view_of(), 520.0, .Right, 1.4)?
+    art.reveal(third, 40.0, 130.0 + first.height + second.height, coldblood.Reveal { unit: .Line, entrance: .Rise, at: 0.4, stagger: 0.3 }, t)
+}
+
+fn reveals(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let names = ["slide up", "fade in", "leave a mask", "pop big", "leave a blur"]
+    let entrances: [coldblood.Entrance; 5] = [.Rise, .Fade, .Mask, .Pop, .Blur]
+    let units: [coldblood.Unit; 5] = [.Word, .Letter, .Line, .Letter, .Word]
+    for i in 0u64..5u64 {
+        let runs: Vec<coldblood.Run> = [coldblood.run("Words that ${names[i]}", theme.title(44.0))]
+        let block = art.set(runs.view_of())?
+        art.reveal(block, 40.0, 90.0 + i.to_f32() * 96.0,
+            coldblood.Reveal { unit: units[i], entrance: entrances[i], at: 0.2 + i.to_f32() * 0.25, stagger: 0.05, length: 0.6 }, t)
+    }
+}
+
+fn numbers(mut art: coldblood.Artboard, theme: coldblood.Theme, smile: coldblood.Image, t: f32) fails { coldblood.Failure } {
+    let k = coldblood.anim(t, 0.2, 2.0, .OutCubic).to_f64()
+    let _ = art.counter(1284502.0 * k, 300.0, 200.0, theme.title(110.0).toned(theme.accent), .Center)?
+    let _ = art.counter(98.6 * k, 300.0, 340.0, theme.title(110.0), .Center, "", "%", 1)?
+    let _ = art.counter(4999.9 * k, 300.0, 480.0, theme.title(80.0).toned(theme.good), .Center, "R$ ", "", 2, ".")?
+    art.fill(coldblood.box_path(coldblood.rect(500.0, 30.0, 60.0, 60.0), 14.0), coldblood.Paint.picture(smile, coldblood.rect(500.0, 30.0, 60.0, 60.0)))
+}
+
+fn code(mut art: coldblood.Artboard, theme: coldblood.Theme, mono: coldblood.FontFace, t: f32) fails { coldblood.Failure } {
+    let typed: Vec<coldblood.Run> = [coldblood.run("Type it like a person would, caret and all.", theme.title(36.0))]
+    let line = art.set(typed.view_of(), 520.0, .Left, 1.2)?
+    art.typewriter(line, 40.0, 80.0, (std.f32.max(t - 0.2, 0.0) * 22.0).to_u64(), t)
+    art.block(coldblood.rect(30.0, 240.0, 540.0, 320.0), 22.0, coldblood.solid(hex(0x141622u32)))
+    let source = "// ship it\nfn greet(name: str) {\n    let n = 42\n    if n > 0 {\n        print(\"oi, \", name)\n    }\n}"
+    let runs = coldblood.code_runs(source, coldblood.style(mono, 27.0, white()))
+    let block = art.set(runs.view_of(), 0.0, .Left, 1.4)?
+    art.reveal(block, 55.0, 260.0, coldblood.Reveal { unit: .Line, entrance: .Fade, at: 0.3, stagger: 0.18, length: 0.3 }, t)
+}
+
+fn little_city(mut art: coldblood.Artboard, theme: coldblood.Theme) fails { coldblood.Failure } {
+    art.block(coldblood.rect(0.0, 0.0, 1200.0, 900.0), 0.0, coldblood.solid(hex(0x101B3Au32)))
+    art.dot(950.0, 190.0, 80.0, coldblood.solid(hex(0xFFE27Au32)))
+    for i in 0u64..11u64 {
+        let h = 180.0 + ((i * 137) % 340).to_f32()
+        let x = 20.0 + i.to_f32() * 108.0
+        art.block(coldblood.rect(x, 900.0 - h, 92.0, h), 8.0, coldblood.solid(hex(0x26376Eu32)))
+        for row in 0u64..((h - 40.0) / 44.0).to_u64() {
+            for column in 0u64..3u64 {
+                let lit = (i * 7 + row * 3 + column * 5) % 4 == 0
+                art.block(coldblood.rect(x + 12.0 + column.to_f32() * 26.0, 900.0 - h + 20.0 + row.to_f32() * 44.0, 16.0, 24.0), 3.0,
+                    coldblood.solid(if lit { hex(0xFFC845u32) } else { hex(0x152147u32) }))
+            }
+        }
+    }
+    let _ = art.label("this sign stays sharp", 236.0, 480.0, coldblood.style(theme.bold, 13.0, white()), .Center)?
+}
+
+/// A camera over a scene: it pushes into a detail, pans, and never shows past an edge.
+fn camera(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let w = 520.0
+    let h = 450.0
+    let scene = coldblood.rect(0.0, 0.0, 1200.0, 900.0)
+    let wide = coldblood.View { x: 600.0, y: 450.0, zoom: 0.5 }
+    let sign = coldblood.View { x: 236.0, y: 478.0, zoom: 3.6 }
+    let moon = coldblood.View { x: 1200.0, y: 300.0, zoom: 0.95 }
+    let first = coldblood.View.mix(wide, sign, coldblood.anim(t, 0.4, 1.0, .InOutCubic))
+    let view = coldblood.View.mix(first, moon, coldblood.anim(t, 2.0, 0.8, .InOutCubic)).within(scene, w, h)
+    art.save()
+    art.translate(40.0, 90.0)
+    art.push_clip(coldblood.box_path(coldblood.rect(0.0, 0.0, w, h), 24.0))
+    art.save()
+    art.transform(view.matrix(w, h))
+    little_city(mut art, theme)?
+    art.restore()
+    art.pop_clip()
+    art.restore()
+}
+
+// --- page 3: interface pieces ---
+
+fn browser(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let page = art.begin_browser(theme, coldblood.rect(30.0, 90.0, 540.0, 460.0), "app.example.com")?
+    let _ = art.label("Weekly sales", page.x + 30.0, page.y + 48.0, theme.strong(24.0), .Left)?
+    let values: [f32; 6] = [3.0, 5.0, 4.0, 7.0, 6.0, 9.0]
+    let days: [str; 6] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    art.bar_chart(theme, coldblood.rect(page.x + 30.0, page.y + 80.0, page.w - 60.0, page.h - 120.0), values, days,
+        coldblood.anim(t, 0.2, 1.4, .Linear), 5u64)?
+    art.end_browser()
+    let at = coldblood.travel(coldblood.point(520.0, 560.0), coldblood.point(492.0, 300.0), 1.2, 0.8, t)
+    art.ripple(coldblood.point(492.0, 300.0), 60.0, theme.accent, t - 2.05)
+    art.cursor(at, 44.0, coldblood.tap(t, 2.05))
+}
+
+fn chat(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let lines: [str; 3] = ["Are we still on for tonight?", "Yes! I booked the table for eight.", "Perfect, see you there."]
+    let y: f32 = 90.0
+    for i in 0u64..3u64 {
+        y += art.bubble(theme, 40.0, y, 520.0, lines[i], i == 1, coldblood.sprung(t, 0.2 + i.to_f32() * 0.55, coldblood.Spring.bouncy()))? + 16.0
+    }
+    art.typing_dots(theme, 40.0, y, t)
+    art.notification(theme, coldblood.rect(40.0, 450.0, 520.0, 100.0), .Bell, "Reminder", "Dinner starts in one hour",
+        coldblood.sprung(t, 1.6, coldblood.Spring.smooth()))?
+}
+
+fn controls(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let on = coldblood.anim(t, 0.8, 0.35, .InOutCubic)
+    art.toggle(theme, 60.0, 110.0, on)
+    art.toggle(theme, 200.0, 110.0, 1.0 - on)
+    art.check_mark(theme, coldblood.point(460.0, 130.0), 30.0, coldblood.anim(t, 1.1, 0.4, .OutCubic))
+    art.slider(theme, coldblood.rect(60.0, 200.0, 480.0, 30.0), coldblood.mix(0.15, 0.8, coldblood.anim(t, 0.5, 1.6, .InOutCubic)))
+    art.progress(theme, coldblood.rect(60.0, 270.0, 480.0, 16.0), coldblood.anim(t, 0.3, 2.2, .InOutSine))
+    art.button(theme, coldblood.rect(60.0, 320.0, 230.0, 70.0), "Continue", coldblood.tap(t, 1.8))?
+    art.button(theme, coldblood.rect(310.0, 320.0, 230.0, 70.0), "Not now", 0.0, false)?
+    art.row(theme, coldblood.rect(40.0, 420.0, 520.0, 74.0), .Flame, theme.bad, "Morning run", "12 day streak")?
+    art.row(theme, coldblood.rect(40.0, 502.0, 520.0, 74.0), .Moon, theme.accent, "Sleep early", "before 23:00")?
+    art.fingertip(coldblood.travel(coldblood.point(520.0, 560.0), coldblood.point(230.0, 360.0), 1.0, 0.8, t), 26.0, coldblood.tap(t, 1.8))
+}
+
+fn charts(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let values: [f32; 7] = [2.0, 3.5, 3.0, 5.5, 4.8, 7.0, 8.5]
+    art.line_chart(theme, coldblood.rect(50.0, 100.0, 500.0, 180.0), values, coldblood.anim(t, 0.2, 1.6, .InOutSine))
+    let shares: [f32; 4] = [0.45, 0.27, 0.18, 0.1]
+    let tones: [coldblood.Color; 4] = [theme.accent, theme.accent2, theme.good, hex(0xFFB020u32)]
+    art.donut(coldblood.point(170.0, 440.0), 105.0, 38.0, shares, tones, coldblood.anim(t, 0.4, 1.4, .InOutCubic))
+    art.sticker(theme, "NEW!", coldblood.point(430.0, 390.0), 44.0, theme.bad, -10.0, coldblood.sprung(t, 1.4, coldblood.Spring.bouncy()))?
+    art.sticker(theme, "-50%", coldblood.point(420.0, 500.0), 38.0, theme.good, 8.0, coldblood.sprung(t, 1.6, coldblood.Spring.bouncy()))?
+    let bits: [coldblood.Color; 4] = [theme.accent, theme.accent2, theme.good, hex(0xFFB020u32)]
+    art.confetti(coldblood.point(430.0, 440.0), 220.0, 90u64, t - 1.5, bits)
+}
+
+// --- page 4: social and hand-drawn ---
+
+fn clip_of_a_dawn(mut art: coldblood.Artboard, screen: coldblood.Rect, t: f32) {
+    art.block(screen, 0.0, coldblood.Paint.linear3(coldblood.point(0.0, 0.0), coldblood.point(0.0, screen.h), hex(0x251B5Au32), hex(0xE4617Cu32), hex(0xFFB55Cu32)))
+    art.dot(screen.cx(), 470.0 - t * 26.0, 74.0, coldblood.solid(hex(0xFFE9A8u32)))
+    let hills = coldblood.Path.svg("M0 520 C90 440 170 520 230 490 C300 450 340 470 390 430 L390 844 L0 844 Z")
+    art.fill(hills, coldblood.solid(hex(0x2B1B45u32)))
+    let near = coldblood.Path.svg("M0 610 C110 560 220 640 390 570 L390 844 L0 844 Z")
+    art.fill(near, coldblood.solid(hex(0x170F2Bu32)))
+}
+
+fn feed(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32, comments: bool) fails { coldblood.Failure } {
+    let screen = art.begin_phone(theme.dark(), coldblood.point(300.0, 332.0), 500.0)
+    clip_of_a_dawn(mut art, screen, t)
+    art.feed_overlay(theme, screen, coldblood.FeedInfo {
+        author: "nora.paints", caption: "Five in the morning, no filter. #dawn", sound: "original sound",
+        likes: 12840u64, comments: 342u64, shares: 98u64, liked: coldblood.anim(t, 0.9, 0.5, .OutCubic), played: t / 4.0,
+    }, t)?
+    if comments {
+        let remarks: [coldblood.Remark; 3] = [
+            coldblood.Remark { author: "theo", text: "That sky is unreal.", likes: 204u64 },
+            coldblood.Remark { author: "mila", text: "Where was this? I need to go.", likes: 88u64 },
+            coldblood.Remark { author: "ravi", text: "Saving this for later.", likes: 17u64 },
+        ]
+        art.comments_sheet(theme, screen, remarks, coldblood.sprung(t, 1.0, coldblood.Spring.smooth()), t - 1.3)?
+    } else {
+        art.heart_burst(coldblood.point(195.0, 360.0), 130.0, theme.bad, t - 0.9)
+    }
+    art.status_bar(theme, "9:41", white())?
+    art.end_phone(theme.dark())
+}
+
+fn timeline(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let picture = coldblood.Paint.linear3(coldblood.point(40.0, 150.0), coldblood.point(560.0, 420.0), hex(0x14C98Bu32), hex(0x2F9BFFu32), hex(0x6C4CF1u32))
+    art.post(theme, coldblood.rect(70.0, 80.0, 460.0, 490.0), "leo.builds", "Finished the bench this weekend.", picture, 1204u64,
+        coldblood.anim(t, 0.9, 0.5, .OutCubic))?
+    art.heart_burst(coldblood.point(300.0, 270.0), 150.0, theme.bad, t - 0.9)
+}
+
+fn lettering(mut art: coldblood.Artboard, theme: coldblood.Theme, letters: coldblood.Ink, maths: coldblood.Ink, t: f32) {
+    art.block(coldblood.rect(30.0, 80.0, 540.0, 490.0), 18.0, coldblood.solid(hex(0x1C3A31u32)))
+    let chalk = coldblood.solid(hex(0xEEF1E8u32)).with_grain(0.45)
+    let _ = art.write(letters, 55.0, 140.0, chalk, 4.5, coldblood.anim(t, 0.1, 1.4, .Linear))
+    let _ = art.write(maths, 55.0, 420.0, coldblood.solid(hex(0xFFD45Eu32)).with_grain(0.45), 5.0, coldblood.anim(t, 1.3, 1.3, .Linear))
+    let blob = coldblood.Path.new()
+    blob.circle(470.0, 500.0, 56.0)
+    art.hatch(blob, coldblood.solid(hex(0x93D5FFu32)), 14.0, 40.0, 3.0, coldblood.anim(t, 0.8, 1.0, .InOutSine))
+    art.doodle(blob, coldblood.solid(hex(0x93D5FFu32)), 4.0, coldblood.anim(t, 0.4, 0.8, .InOutSine))
+}
+
+// --- the film ---
+
+const PAGE: f32 = 4.0
+
+/// Draws panel `i` of page `page`, `t` seconds into the page.
+fn one(mut art: coldblood.Artboard, a: Assets, page: u64, i: u64, t: f32) fails { coldblood.Failure } {
+    let theme = a.theme
+    match page * 6 + i {
+        0 => { panel(mut art, theme, "Gradients and corners")?; gradients(mut art) }
+        1 => { panel(mut art, theme, "Caps, joins, dashes, drawing on")?; strokes(mut art, t) }
+        2 => { panel(mut art, theme, "Frosted glass and soft shadow")?; glass(mut art, t) }
+        3 => { panel(mut art, theme, "Clips and groups")?; nesting(mut art, theme, t)? }
+        4 => { panel(mut art, theme, "An SVG file and icons")?; vector_file(mut art, theme, a.logo, t)? }
+        5 => { panel(mut art, theme, "Shape morphing")?; morphing(mut art, theme, a.morph, t) }
+        6 => { panel(mut art, theme, "Paragraphs")?; paragraphs(mut art, theme, a.smile, t)? }
+        7 => { panel(mut art, theme, "Reveals")?; reveals(mut art, theme, t)? }
+        8 => { panel(mut art, theme, "Rolling counters")?; numbers(mut art, theme, a.smile, t)? }
+        9 => { panel(mut art, theme, "Typewriter and code")?; code(mut art, theme, a.mono, t)? }
+        10 => { panel(mut art, theme, "Camera")?; camera(mut art, theme, t)? }
+        11 => { panel(mut art, theme, "Springs")?; springs(mut art, theme, t)? }
+        12 => { panel(mut art, theme, "Browser, cursor, bars")?; browser(mut art, theme, t)? }
+        13 => { panel(mut art, theme, "Chat and notification")?; chat(mut art, theme, t)? }
+        14 => { panel(mut art, theme, "Controls and list")?; controls(mut art, theme, t)? }
+        15 => { panel(mut art, theme, "Charts, stickers, confetti")?; charts(mut art, theme, t)? }
+        16 => { panel(mut art, theme, "Vertical feed")?; feed(mut art, theme, t, false)? }
+        17 => { panel(mut art, theme, "Comments")?; feed(mut art, theme, t, true)? }
+        18 => { panel(mut art, theme, "Post")?; timeline(mut art, theme, t)? }
+        19 => { panel(mut art, theme, "Handwriting and formulas")?; lettering(mut art, theme, a.letters, a.maths, t) }
+        _ => {}
+    }
+}
+
+/// Three balls on three springs, and a row that arrives one after the other on the beat.
+fn springs(mut art: coldblood.Artboard, theme: coldblood.Theme, t: f32) fails { coldblood.Failure } {
+    let kinds: [coldblood.Spring; 3] = [coldblood.Spring.smooth(), coldblood.Spring.bouncy(), coldblood.Spring.gentle()]
+    let names: [str; 3] = ["smooth", "bouncy", "gentle"]
+    for i in 0u64..3u64 {
+        let y = 140.0 + i.to_f32() * 100.0
+        let _ = art.label(names[i], 50.0, y + 8.0, theme.soft(22.0), .Left)?
+        art.dot(170.0 + 320.0 * coldblood.sprung(t, 0.4, kinds[i]), y, 34.0, theme.glow(coldblood.rect(150.0, y - 34.0, 380.0, 68.0)))
+    }
+    let beat = coldblood.Beat { bpm: 120.0, offset: 0.5 }
+    for i in 0u64..6u64 {
+        let k = coldblood.sprung(t, coldblood.stagger(0.5, i, 0.12), coldblood.Spring.bouncy())
+        let size = (60.0 + 14.0 * beat.pulse(t)) * k
+        art.block(coldblood.rect(85.0 + i.to_f32() * 86.0 - size * 0.5, 490.0 - size * 0.5, size, size), size * 0.28, coldblood.solid(theme.accent2))
+    }
+}
+
+fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, a: Assets, t: f32)
+    needs { coldblood.Native } fails { coldblood.Failure } {
+    let w = engine.width.to_f32()
+    let h = engine.height.to_f32()
+    art.background(coldblood.solid(a.theme.page))
+    let page = std.num.min((t / PAGE).to_u64(), 3u64)
+    let (columns, rows) = if w > h * 1.3 { (3u64, 2u64) } else { (2u64, 3u64) }
+    let k = std.f32.min(w / (columns.to_f32() * 600.0), h / (rows.to_f32() * 600.0))
+    let left = (w - columns.to_f32() * 600.0 * k) * 0.5
+    let top = (h - rows.to_f32() * 600.0 * k) * 0.5
+    for i in 0u64..6u64 {
+        art.save()
+        art.translate(left + (i % columns).to_f32() * 600.0 * k, top + (i / columns).to_f32() * 600.0 * k)
+        art.scale(k)
+        one(mut art, a, page, i, t - page.to_f32() * PAGE)?
+        art.restore()
+    }
+    engine.paint(mut art)?
+}
+
+const STAR: str = "M300 130 L343 240 L461 248 L370 323 L400 438 L300 374 L200 438 L230 323 L139 248 L257 240 Z"
+const HEART: str = "M300 450 C190 370 130 310 130 235 C130 180 172 140 223 140 C258 140 286 160 300 190 C314 160 342 140 377 140 C428 140 470 180 470 235 C470 310 410 370 300 450 Z"
+
+/// A grinning face as pixels, drawn here: the picture that stands in for a colour emoji.
+fn face() -> coldblood.Picture {
+    let side = 160u64
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(side * side * 4u64)
+    for y in 0u64..side {
+        for x in 0u64..side {
+            let px = x.to_f32() + 0.5 - 80.0
+            let py = y.to_f32() + 0.5 - 80.0
+            let down = std.f32.clamp((py + 78.0) / 156.0, 0.0, 1.0)
+            let tone: [f32; 3] = [255.0, 210.0 - 62.0 * down, 70.0 - 42.0 * down]
+            // Eyes, then the open mouth (the lower half of a disc) with the tongue inside it.
+            let eye = std.f32.max(oval(std.f32.abs(px) - 27.0, py + 22.0, 10.0, 14.0), 0.0)
+            let lip = std.f32.min(oval(px, py - 14.0, 46.0, 44.0), std.f32.clamp(py - 13.5, 0.0, 1.0))
+            let tongue = std.f32.min(oval(px, py - 52.0, 27.0, 17.0), lip)
+            let glint = oval(std.f32.abs(px + 4.0) - 27.0, py + 28.0, 3.5, 4.0)
+            let dark: [f32; 3] = [92.0, 44.0, 20.0]
+            let pink: [f32; 3] = [240.0, 98.0, 104.0]
+            for c in 0u64..3u64 {
+                let v = tone[c] + (dark[c] - tone[c]) * std.f32.max(eye, lip)
+                let w = v + (pink[c] - v) * tongue
+                pixels.push((w + (255.0 - w) * glint).to_u8())
+            }
+            pixels.push((oval(px, py, 78.0, 78.0) * 255.0).to_u8())
+        }
+    }
+    coldblood.Picture { width: side, height: side, channels: 4u64, pixels }
+}
+
+/// How much of the pixel at `(x, y)` an ellipse of radii `rx` and `ry` covers.
+fn oval(x: f32, y: f32, rx: f32, ry: f32) -> f32 {
+    let r = std.f32.sqrt((x * x) / (rx * rx) + (y * y) / (ry * ry))
+    std.f32.clamp((1.0 - r) * std.f32.min(rx, ry) + 0.5, 0.0, 1.0)
+}
+
+fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed } {
+    let (width, height) = match coldblood.option(args, "--shape", "wide") {
+        "tall" => (1080u64, 1920u64),
+        "square" => (1080u64, 1080u64),
+        _ => (1920u64, 1080u64),
+    }
+    let engine = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
+    let art = engine.artboard()?
+    let fonts = coldblood.option(args, "--fonts", "C:/Windows/Fonts")
+    let assets = coldblood.option(args, "--assets", "examples/pieces")
+    let a = Assets {
+        theme: coldblood.Theme {
+            heavy: art.font("$fonts/seguibl.ttf")?, bold: art.font("$fonts/segoeuib.ttf")?, regular: art.font("$fonts/segoeui.ttf")?,
+        },
+        mono: art.font("$fonts/consola.ttf")?,
+        logo: coldblood.Drawing.load("$assets/logo.svg")?,
+        smile: engine.image(face())?,
+        morph: coldblood.ShapeMorph.between(coldblood.Path.svg(STAR), coldblood.Path.svg(HEART)),
+        letters: coldblood.handwriting("Olá! Città,\ncoração, Füße,\nperché não?", 62.0, 1.35, 4u32),
+        maths: coldblood.formula("x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", 54.0, 9u32)?,
+    }
+    let shots: Vec<coldblood.Shot> = [
+        coldblood.Shot { name: "shapes", start: 0.0, end: 4.0 },
+        coldblood.Shot { name: "type", start: 4.0, end: 8.0 },
+        coldblood.Shot { name: "interface", start: 8.0, end: 12.0 },
+        coldblood.Shot { name: "social", start: 12.0, end: 16.0 },
+    ]
+    coldblood.render(mut engine, shots.view_of(), coldblood.Job.from_args(args)?) { (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try draw(mut e, mut art, a, frame.t.to_f32())
+    }?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try {
+            run(std.os.args().view_of())?
+            0u8
+        } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("pieces: $what ($code)"); 1u8 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 }
+        }
+    }
+}

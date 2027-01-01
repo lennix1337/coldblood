@@ -433,7 +433,8 @@ pub fn formula(tex: str, size: f32, seed: u32 = 3u32) -> Ink fails { Failure } {
                     let lowest = top
                     for k in 0u64..laid.items.len() {
                         if laid.items[k] is .Glyph { x: gx, y: gy, size: gsize, codepoint: gcode, glyph_id } {
-                            if gcode != RADICAL && gx >= right - 1.0 && gx < end { lowest = std.f32.min(lowest, gy) }
+                            // Not the denominator of a fraction the root sits on: it lies far below the sign.
+                            if gcode != RADICAL && gx >= right - 1.0 && gx < end && gy > y - em * 0.7 { lowest = std.f32.min(lowest, gy) }
                         }
                     }
                     let bottom = 0.0 - lowest + em * 0.14

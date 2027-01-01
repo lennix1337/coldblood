@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An invented mark, drawn for this example. CC0. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6C4CF1"/>
+      <stop offset="0.55" stop-color="#C451C4"/>
+      <stop offset="1" stop-color="#F0579C"/>
+    </linearGradient>
+    <radialGradient id="sun" gradientUnits="userSpaceOnUse" cx="150" cy="84" r="46">
+      <stop offset="0" stop-color="#FFE27A"/>
+      <stop offset="1" stop-color="#FFA21F"/>
+    </radialGradient>
+  </defs>
+  <rect x="8" y="8" width="224" height="224" rx="56" fill="url(#sky)"/>
+  <circle cx="150" cy="84" r="34" fill="url(#sun)"/>
+  <g transform="translate(24 108)">
+    <path d="M0 96 L52 22 Q60 12 68 22 L96 62 L120 34 Q128 26 136 34 L192 96 Z" fill="#FFFFFF"/>
+    <polyline points="34,48 52,58 62,44 74,58 86,48" fill="none" stroke="#6C4CF1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path fill-rule="evenodd" style="fill:#FFFFFF;fill-opacity:0.9" d="M62 44 a22 22 0 1 0 0.01 0 Z M62 55 a11 11 0 1 0 0.01 0 Z"/>
+  <line x1="44" y1="214" x2="196" y2="214" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" opacity="0.5"/>
+</svg>
