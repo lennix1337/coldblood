@@ -1,0 +1,171 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Putting things on a tracked surface: a picture on a filmed screen that keeps the glass, its fingers and its
+/// blur, flat art laid on a plane, and the camera that saw it, so that solid objects stand there too.
+namespace coldblood
+
+/// How a picture replaces a filmed screen.
+@derive(Copy)
+pub struct Screen {
+    pub opacity: f32 = 1.0,
+    /// Radius of the screen's corners, as a share of its width.
+    pub radius: f32 = 0.11,
+    /// Share of the time between two frames that the shutter was open: blurs the insert as the footage is blurred.
+    pub shutter: f32 = 0.5,
+    /// Brightness of the picture shown, and how much of the reflections on the glass stays.
+    pub brightness: f32 = 1.0, pub glass: f32 = 1.0,
+    /// Grain added to the insert, as a share of the footage's own noise.
+    pub grain: f32 = 1.0,
+    /// For a surface that is not a green screen: the frame it was tracked against, where nothing covers it.
+    pub reference: Option<u64> = .None,
+}
+
+/// The buffers of screen inserts, one per footage.
+pub struct Insert { priv params: u64, priv reference: u64, priv reference_frame: i64 = -1, priv bytes: u64 }
+
+pub fn Engine.insert(mut engine: Engine) -> Insert needs { Native } fails { Failure } {
+    let bytes = engine.width * engine.height * 3
+    Insert { params: engine.gpu.alloc(160 * 4)?, reference: engine.gpu.alloc(bytes)?, bytes }
+}
+
+pub fn Engine.free_insert(mut engine: Engine, move i: Insert) needs { Native } fails { Failure } {
+    engine.gpu.free(i.params, 160 * 4)?
+    engine.gpu.free(i.reference, i.bytes)?
+}
+
+const SHUTTER_SAMPLES: u64 = 9
+
+/// Replaces the screen of `frame` of the footage by a texture. The footage frame must be the one last read from `f`
+/// and already on the canvas. What covers the screen stays in front of it.
+pub fn Engine.replace_screen(mut engine: Engine, mut insert: Insert, mut f: Footage, track: Track, frame: u64,
+    picture: Texture, s: Screen = Screen {}) needs { Native, std.sys.Process } fails { Failure } {
+    if s.opacity <= 0.0 { return }
+    if s.reference is .Some(n) {
+        if insert.reference_frame != n.to_i64() {
+            let _ = engine.footage_frame(mut f, n)?
+            engine.gpu.upload_bytes(insert.reference, f.pixels.view_of())?
+            insert.reference_frame = n.to_i64()
+        }
+    }
+    let _ = engine.footage_frame(mut f, frame)?
+    let now = track.at(frame)
+    let before = track.at(if frame > 0 { frame - 1 } else { 0u64 })
+    let after = track.at(frame + 1)
+    let values: Vec<f32> = Vec.filled<f32>(160, 0.0)
+    let moved: f32 = 0.0
+    for i in 0u64..4u64 {
+        let dx = (after.c[i].x - before.c[i].x) * 0.5
+        let dy = (after.c[i].y - before.c[i].y) * 0.5
+        moved = std.f32.max(moved, std.f32.sqrt(dx * dx + dy * dy))
+    }
+    let samples: u64 = if moved * s.shutter < 0.6 { 1u64 } else { SHUTTER_SAMPLES }
+    let x0: f32 = 1e30
+    let y0: f32 = 1e30
+    let x1: f32 = -1e30
+    let y1: f32 = -1e30
+    let radius = s.radius * picture.width.to_f32()
+    for k in 0u64..samples {
+        let t: f32 = if samples == 1 { 0.0 } else { (k.to_f32() / (samples - 1).to_f32() - 0.5) * s.shutter }
+        let q = now
+        for i in 0u64..4u64 {
+            let dx = (after.c[i].x - before.c[i].x) * 0.5
+            let dy = (after.c[i].y - before.c[i].y) * 0.5
+            q.c[i] = point(now.c[i].x + dx * t, now.c[i].y + dy * t)
+            x0 = std.f32.min(x0, q.c[i].x)
+            y0 = std.f32.min(y0, q.c[i].y)
+            x1 = std.f32.max(x1, q.c[i].x)
+            y1 = std.f32.max(y1, q.c[i].y)
+        }
+        let back = Homography.to_quad(q.c).inverse()
+        let centre = Homography.to_quad(q.c).apply(0.5, 0.5)
+        let sign: f64 = if back.m[6] * centre.x.to_f64() + back.m[7] * centre.y.to_f64() + back.m[8] < 0.0 { -1.0 } else { 1.0 }
+        for j in 0u64..9u64 { values[32 + k * 9 + j] = (back.m[j] * sign).to_f32() }
+    }
+    let mode: f32 = if s.reference is .Some(_) { 1.0 } else { 0.0 }
+    let head = [mode, now.red, now.green, now.blue, now.noise * s.grain, now.soft, radius, s.opacity,
+        (frame % 997).to_f32(), samples.to_f32(), s.glass, s.brightness]
+    for i in 0u64..12u64 { values[i] = head[i] }
+    if s.reference is .Some(n) {
+        let map = Homography.to_quad(track.at(n).c)
+        for j in 0u64..9u64 { values[16 + j] = map.m[j].to_f32() }
+    }
+    engine.gpu.upload(insert.params, values.view_of())?
+    let m: f32 = 18.0
+    let bx = std.num.max(std.f32.floor(x0 - m).to_i64(), 0i64)
+    let by = std.num.max(std.f32.floor(y0 - m).to_i64(), 0i64)
+    let ex = std.num.min(std.f32.ceil(x1 + m).to_i64(), engine.width.to_i64())
+    let ey = std.num.min(std.f32.ceil(y1 + m).to_i64(), engine.height.to_i64())
+    if ex <= bx || ey <= by { return }
+    let p = ImageParams { src: picture.address, dst: engine.color, a: f.address, b: insert.reference, c: insert.params,
+        w: engine.width.to_i32(), h: engine.height.to_i32(), sw: picture.width.to_i32(), sh: picture.height.to_i32(),
+        i1: bx.to_i32(), i2: picture.levels.to_i32(), i3: by.to_i32() }
+    let kernel = engine.gpu.kernel("tk_insert")?
+    engine.gpu.image(kernel, p, (ex - bx).to_u64(), (ey - by).to_u64())?
+}
+
+// ---- a plane in the footage --------------------------------------------------------------------------------
+
+/// A flat surface seen in a frame, `width` x `height` in your own units.
+@derive(Copy)
+pub struct Plane { pub width: f32, pub height: f32, priv map: Homography }
+
+pub fn Quad.plane(q: Quad, width: f32, height: f32) -> Plane { Plane { width, height, map: Homography.to_quad(q.c) } }
+
+/// Where a point of the surface (x to the right, y down, from its top left corner) lands in the picture.
+pub fn Plane.point(p: Plane, x: f32, y: f32) -> Point { p.map.apply(x / p.width, y / p.height) }
+
+/// The corners of a rectangle laid on the surface, for `draw_quad`: text and pictures that stick to it.
+pub fn Plane.corners(p: Plane, x: f32, y: f32, w: f32, h: f32) -> [Point; 4] {
+    [p.point(x, y), p.point(x + w, y), p.point(x + w, y + h), p.point(x, y + h)]
+}
+
+/// The focal length, in pixels, that makes a `width` x `height` rectangle look like this quad, when the view shows
+/// enough perspective to tell; else `fallback`.
+pub fn Quad.focal(q: Quad, frame_width: u64, frame_height: u64, fallback: f32) -> f32 {
+    let h = Homography.to_quad(q.c).m
+    let cx = frame_width.to_f64() * 0.5
+    let cy = frame_height.to_f64() * 0.5
+    let den = h[6] * h[7]
+    if std.f64.abs(den) < 1e-9 { return fallback }
+    let square = -((h[0] - cx * h[6]) * (h[1] - cx * h[7]) + (h[3] - cy * h[6]) * (h[4] - cy * h[7])) / den
+    if square <= 0.0 { return fallback }
+    let f = std.f64.sqrt(square).to_f32()
+    if f < frame_width.to_f32() * 0.6 || f > frame_width.to_f32() * 3.0 { fallback } else { f }
+}
+
+/// The camera that saw the surface, with the surface as the floor: its x is the world's x, its y (down the
+/// picture) the world's z, and the world's y comes out of it. The origin is the middle of the surface. Objects drawn
+/// through it over the footage stand on the surface. `focal` is in pixels; zero takes a 50 degree lens.
+pub fn Quad.camera(q: Quad, width: f32, height: f32, frame_width: u64, frame_height: u64, focal: f32 = 0.0) -> Camera {
+    let f = if focal > 0.0 { focal.to_f64() } else { frame_width.to_f64() / 2.0 / std.f64.tan(25.0 * 0.017453292519943295) }
+    let m = Homography.to_quad(q.c).m
+    let cx = frame_width.to_f64() * 0.5
+    let cy = frame_height.to_f64() * 0.5
+    // Surface units around the middle to pixels: the unit square map after (x/w + 1/2, y/h + 1/2).
+    let w = width.to_f64()
+    let h = height.to_f64()
+    let col1 = [m[0] / w, m[3] / w, m[6] / w]
+    let col2 = [m[1] / h, m[4] / h, m[7] / h]
+    let col3 = [(m[0] + m[1]) * 0.5 + m[2], (m[3] + m[4]) * 0.5 + m[5], (m[6] + m[7]) * 0.5 + m[8]]
+    let open = |c: [f64; 3]| v3(((c[0] - cx * c[2]) / f).to_f32(), ((c[1] - cy * c[2]) / f).to_f32(), c[2].to_f32())
+    let a = open(col1)
+    let b = open(col2)
+    let t = open(col3)
+    let k = 2.0 / std.f32.max(a.length() + b.length(), 1e-12)
+    if t.z * k < 0.0 { k = -k }
+    let r1 = a.scale(k)
+    let r2 = b.scale(k)
+    // The nearest pair of perpendicular unit axes.
+    let sum = r1.unit().add(r2.unit()).unit()
+    let difference = r1.unit().sub(r2.unit()).unit()
+    let x = sum.add(difference).unit()
+    let y = sum.sub(difference).unit()
+    let z = x.cross(y)
+    let shift = t.scale(k)
+    // Rows of the rotation are the camera's axes in surface coordinates; the world swaps them to (x, -z, y).
+    let world = |px: f32, py: f32, pz: f32| v3(px, -pz, py)
+    let right = world(x.x, y.x, z.x)
+    let down = world(x.y, y.y, z.y)
+    let forward = world(x.z, y.z, z.z)
+    let eye = world(-x.dot(shift), -y.dot(shift), -z.dot(shift))
+    Camera { eye, forward, right, up: down.scale(-1.0), focal: f.to_f32() }
+}

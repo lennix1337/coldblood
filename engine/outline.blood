@@ -1,0 +1,376 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// Flat art as closed outlines (SVG path data, font glyphs, simple figures) and its distance field on the card,
+/// which the object renderer gives depth to.
+namespace coldblood
+
+/// Closed outlines as straight segments, y down. Curves are already cut into segments.
+pub struct Outline {
+    pub segments: Vec<f32> = [],
+    priv px: f32 = 0.0, priv py: f32 = 0.0, priv sx: f32 = 0.0, priv sy: f32 = 0.0, priv open: bool = false,
+    // Placement of glyph outlines (font units, y up).
+    priv scale: f32 = 1.0, priv ox: f32 = 0.0, priv oy: f32 = 0.0,
+}
+
+pub fn Outline.empty() -> Outline { Outline {} }
+
+pub fn Outline.move_to(mut o: Outline, x: f32, y: f32) {
+    o.close()
+    o.px = x
+    o.py = y
+    o.sx = x
+    o.sy = y
+    o.open = true
+}
+
+pub fn Outline.line_to(mut o: Outline, x: f32, y: f32) {
+    if !o.open { o.sx = o.px; o.sy = o.py; o.open = true }
+    if x != o.px || y != o.py {
+        o.segments.push(o.px)
+        o.segments.push(o.py)
+        o.segments.push(x)
+        o.segments.push(y)
+    }
+    o.px = x
+    o.py = y
+}
+
+pub fn Outline.close(mut o: Outline) {
+    if o.open {
+        o.line_to(o.sx, o.sy)
+        o.open = false
+    }
+}
+
+pub fn Outline.cubic_to(mut o: Outline, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    let x0 = o.px
+    let y0 = o.py
+    for i in 1u64..=24u64 {
+        let t = i.to_f32() / 24.0
+        let u = 1.0 - t
+        o.line_to(u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x,
+            u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y)
+    }
+}
+
+pub fn Outline.quad_to(mut o: Outline, x1: f32, y1: f32, x: f32, y: f32) {
+    let x0 = o.px
+    let y0 = o.py
+    for i in 1u64..=16u64 {
+        let t = i.to_f32() / 16.0
+        let u = 1.0 - t
+        o.line_to(u * u * x0 + 2.0 * u * t * x1 + t * t * x, u * u * y0 + 2.0 * u * t * y1 + t * t * y)
+    }
+}
+
+/// A polygon through the points.
+pub fn Outline.polygon(mut o: Outline, points: [Point]) {
+    if points.len() < 3 { return }
+    o.move_to(points[0].x, points[0].y)
+    for i in 1u64..points.len() { o.line_to(points[i].x, points[i].y) }
+    o.close()
+}
+
+/// A rectangle with rounded corners, clockwise; `hole` reverses it so that it cuts out of what holds it.
+pub fn Outline.rounded_rect(mut o: Outline, x: f32, y: f32, w: f32, h: f32, radius: f32, hole: bool = false) {
+    let r = std.f32.min(radius, std.f32.min(w, h) * 0.5)
+    let points: Vec<Point> = []
+    let centres = [point(x + w - r, y + r), point(x + w - r, y + h - r), point(x + r, y + h - r), point(x + r, y + r)]
+    for corner in 0u64..4u64 {
+        for i in 0u64..=12u64 {
+            let a = (corner.to_f64() - 1.0 + i.to_f64() / 12.0) * 1.5707963267948966
+            points.push(point(centres[corner].x + r * std.f64.cos(a).to_f32(), centres[corner].y + r * std.f64.sin(a).to_f32()))
+        }
+    }
+    if hole { o.polygon_reversed(points.view_of()) } else { o.polygon(points.view_of()) }
+}
+
+pub fn Outline.circle(mut o: Outline, cx: f32, cy: f32, radius: f32, hole: bool = false) {
+    let points: Vec<Point> = []
+    for i in 0u64..96u64 {
+        let a = i.to_f64() / 96.0 * 6.283185307179586
+        points.push(point(cx + radius * std.f64.cos(a).to_f32(), cy + radius * std.f64.sin(a).to_f32()))
+    }
+    if hole { o.polygon_reversed(points.view_of()) } else { o.polygon(points.view_of()) }
+}
+
+pub fn Outline.polygon_reversed(mut o: Outline, points: [Point]) {
+    let back: Vec<Point> = []
+    for i in 0u64..points.len() { back.push(points[points.len() - 1 - i]) }
+    o.polygon(back.view_of())
+}
+
+/// Left, top, width and height of the art.
+pub fn Outline.bounds(o: Outline) -> (f32, f32, f32, f32) {
+    if o.segments.len() < 4 { return (0.0, 0.0, 0.0, 0.0) }
+    let x0 = o.segments[0]
+    let y0 = o.segments[1]
+    let x1 = x0
+    let y1 = y0
+    let i: u64 = 0
+    while i + 1 < o.segments.len() {
+        x0 = std.f32.min(x0, o.segments[i])
+        y0 = std.f32.min(y0, o.segments[i + 1])
+        x1 = std.f32.max(x1, o.segments[i])
+        y1 = std.f32.max(y1, o.segments[i + 1])
+        i += 2
+    }
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+// ---- SVG path data -----------------------------------------------------------------------------------------
+
+
+priv fn svg_skip(text: [u8], at: u64) -> u64 {
+    let i = at
+    while i < text.len() && (text[i] == 32u8 || text[i] == 44u8 || text[i] == 9u8 || text[i] == 10u8 || text[i] == 13u8) { i += 1 }
+    i
+}
+
+priv fn svg_digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+
+priv fn svg_number(text: [u8], mut at: u64) -> f32 fails { Failure } {
+    at = svg_skip(text, at)
+    let sign: f64 = 1.0
+    if at < text.len() && (text[at] == 45u8 || text[at] == 43u8) {
+        if text[at] == 45u8 { sign = -1.0 }
+        at += 1
+    }
+    let value: f64 = 0.0
+    let any = false
+    while at < text.len() && svg_digit(text[at]) {
+        value = value * 10.0 + (text[at] - 48u8).to_f64()
+        at += 1
+        any = true
+    }
+    if at < text.len() && text[at] == 46u8 {
+        at += 1
+        let place: f64 = 0.1
+        while at < text.len() && svg_digit(text[at]) {
+            value += place * (text[at] - 48u8).to_f64()
+            place *= 0.1
+            at += 1
+            any = true
+        }
+    }
+    if !any { fail Failure { what: "bad number in path data", code: at.to_i64() } }
+    if at < text.len() && (text[at] == 101u8 || text[at] == 69u8) {
+        at += 1
+        let down = false
+        if at < text.len() && (text[at] == 45u8 || text[at] == 43u8) {
+            down = text[at] == 45u8
+            at += 1
+        }
+        let power: f64 = 0.0
+        while at < text.len() && svg_digit(text[at]) {
+            power = power * 10.0 + (text[at] - 48u8).to_f64()
+            at += 1
+        }
+        value *= std.f64.pow(10.0, if down { -power } else { power })
+    }
+    (sign * value).to_f32()
+}
+
+priv fn svg_flag(text: [u8], mut at: u64) -> bool fails { Failure } {
+    at = svg_skip(text, at)
+    if at >= text.len() || (text[at] != 48u8 && text[at] != 49u8) { fail Failure { what: "bad arc flag in path data", code: at.to_i64() } }
+    let set = text[at] == 49u8
+    at += 1
+    set
+}
+
+/// An elliptic arc as in SVG, from the pen to (x, y).
+priv fn Outline.arc(mut o: Outline, rx: f32, ry: f32, degrees: f32, large: bool, sweep: bool, x: f32, y: f32) {
+    let x0 = o.px.to_f64()
+    let y0 = o.py.to_f64()
+    let a = std.f64.abs(rx.to_f64())
+    let b = std.f64.abs(ry.to_f64())
+    if a < 1e-9 || b < 1e-9 {
+        o.line_to(x, y)
+        return
+    }
+    let phi = degrees.to_f64() * 0.017453292519943295
+    let c = std.f64.cos(phi)
+    let s = std.f64.sin(phi)
+    let dx = (x0 - x.to_f64()) / 2.0
+    let dy = (y0 - y.to_f64()) / 2.0
+    let u = c * dx + s * dy
+    let v = -s * dx + c * dy
+    let grow = u * u / (a * a) + v * v / (b * b)
+    if grow > 1.0 {
+        a *= std.f64.sqrt(grow)
+        b *= std.f64.sqrt(grow)
+    }
+    let top = a * a * b * b - a * a * v * v - b * b * u * u
+    let bottom = a * a * v * v + b * b * u * u
+    let k = if bottom <= 0.0 { 0.0 } else { std.f64.sqrt(std.f64.max(top / bottom, 0.0)) }
+    if large == sweep { k = -k }
+    let cu = k * a * v / b
+    let cv = -k * b * u / a
+    let cx = c * cu - s * cv + (x0 + x.to_f64()) / 2.0
+    let cy = s * cu + c * cv + (y0 + y.to_f64()) / 2.0
+    let start = std.f64.atan2((v - cv) / b, (u - cu) / a)
+    let span = std.f64.atan2((-v - cv) / b, (-u - cu) / a) - start
+    if sweep && span < 0.0 { span += 6.283185307179586 }
+    if !sweep && span > 0.0 { span -= 6.283185307179586 }
+    for i in 1u64..48u64 {
+        let t = start + span * i.to_f64() / 48.0
+        let ex = a * std.f64.cos(t)
+        let ey = b * std.f64.sin(t)
+        o.line_to((cx + c * ex - s * ey).to_f32(), (cy + s * ex + c * ey).to_f32())
+    }
+    o.line_to(x, y)
+}
+
+/// Reads the `d` attribute of an SVG path: every command, absolute and relative. Open parts are closed.
+pub fn Outline.svg(d: str) -> Outline fails { Failure } {
+    let text: [u8] = d
+    let o = Outline {}
+    let at: u64 = 0
+    let command: u8 = 0u8
+    // The last control point, for the smooth commands.
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    let last: u8 = 0u8
+    loop (turn = 0u64) {
+        at = svg_skip(text, at)
+        if at >= text.len() { break }
+        let c = text[at]
+        if (c >= 65u8 && c <= 90u8 && c != 69u8) || (c >= 97u8 && c <= 122u8 && c != 101u8) {
+            command = c
+            at += 1
+        } else if command == 0u8 {
+            fail Failure { what: "path data must start with a command" }
+        }
+        let relative = command >= 97u8
+        let op = if relative { command - 32u8 } else { command }
+        let bx: f32 = if relative { o.px } else { 0.0 }
+        let by: f32 = if relative { o.py } else { 0.0 }
+        if op == 90u8 {  // Z
+            o.close()
+            o.px = o.sx
+            o.py = o.sy
+            command = 0u8
+        } else if op == 77u8 {  // M
+            let x = bx + svg_number(text, mut at)?
+            let y = by + svg_number(text, mut at)?
+            o.move_to(x, y)
+            command = if relative { 108u8 } else { 76u8 }
+        } else if op == 76u8 {  // L
+            let x = bx + svg_number(text, mut at)?
+            let y = by + svg_number(text, mut at)?
+            o.line_to(x, y)
+        } else if op == 72u8 {  // H
+            let x = bx + svg_number(text, mut at)?
+            o.line_to(x, o.py)
+        } else if op == 86u8 {  // V
+            let y = by + svg_number(text, mut at)?
+            o.line_to(o.px, y)
+        } else if op == 67u8 || op == 83u8 {  // C, S
+            let x1 = if op == 67u8 { bx + svg_number(text, mut at)? } else if last == 67u8 || last == 83u8 { 2.0 * o.px - cx } else { o.px }
+            let y1 = if op == 67u8 { by + svg_number(text, mut at)? } else if last == 67u8 || last == 83u8 { 2.0 * o.py - cy } else { o.py }
+            cx = bx + svg_number(text, mut at)?
+            cy = by + svg_number(text, mut at)?
+            let x = bx + svg_number(text, mut at)?
+            let y = by + svg_number(text, mut at)?
+            o.cubic_to(x1, y1, cx, cy, x, y)
+        } else if op == 81u8 || op == 84u8 {  // Q, T
+            if op == 81u8 {
+                cx = bx + svg_number(text, mut at)?
+                cy = by + svg_number(text, mut at)?
+            } else {
+                cx = if last == 81u8 || last == 84u8 { 2.0 * o.px - cx } else { o.px }
+                cy = if last == 81u8 || last == 84u8 { 2.0 * o.py - cy } else { o.py }
+            }
+            let x = bx + svg_number(text, mut at)?
+            let y = by + svg_number(text, mut at)?
+            o.quad_to(cx, cy, x, y)
+        } else if op == 65u8 {  // A
+            let rx = svg_number(text, mut at)?
+            let ry = svg_number(text, mut at)?
+            let turn_by = svg_number(text, mut at)?
+            let large = svg_flag(text, mut at)?
+            let sweep = svg_flag(text, mut at)?
+            let x = bx + svg_number(text, mut at)?
+            let y = by + svg_number(text, mut at)?
+            o.arc(rx, ry, turn_by, large, sweep, x, y)
+        } else {
+            fail Failure { what: "unknown path command", code: command.to_i64() }
+        }
+        last = op
+        continue(turn + 1)
+    }
+    o.close()
+    o
+}
+
+// ---- fonts -------------------------------------------------------------------------------------------------
+
+priv impl text.font.OutlineSink for Outline {
+    fn move_to(mut sink: Outline, x: f32, y: f32) { sink.move_to(sink.ox + x * sink.scale, sink.oy - y * sink.scale) }
+    fn line_to(mut sink: Outline, x: f32, y: f32) { sink.line_to(sink.ox + x * sink.scale, sink.oy - y * sink.scale) }
+    fn quad_to(mut sink: Outline, cx: f32, cy: f32, x: f32, y: f32) {
+        sink.quad_to(sink.ox + cx * sink.scale, sink.oy - cy * sink.scale, sink.ox + x * sink.scale, sink.oy - y * sink.scale)
+    }
+    fn cubic_to(mut sink: Outline, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        sink.cubic_to(sink.ox + c1x * sink.scale, sink.oy - c1y * sink.scale, sink.ox + c2x * sink.scale, sink.oy - c2y * sink.scale,
+            sink.ox + x * sink.scale, sink.oy - y * sink.scale)
+    }
+    fn close(mut sink: Outline) { sink.close() }
+}
+
+/// The glyph outlines of `value`, 1000 units tall per em, with `spacing` extra units after each character.
+pub fn Outline.text(font: Font, value: str, spacing: f32 = 0.0) -> Outline fails { Failure } {
+    let face = try { text.font.Face.from_bytes(font.bytes.view_of())? } catch { e => fail Failure { what: text.font.Error.message(e) } }
+    let scale = 1000.0 / face.metrics().units_per_em.to_f32()
+    let layout = label_layout(face, value, scale, 0)
+    let o = Outline { scale }
+    let scratch = text.font.Scratch.new()
+    let index: u64 = 0
+    for (id, x) in layout.glyphs {
+        o.ox = x + spacing * index.to_f32()
+        try { face.outline_into(id, mut scratch, mut o)? } catch { e => fail Failure { what: text.font.Error.message(e) } }
+        o.close()
+        index += 1
+    }
+    o
+}
+
+// ---- distance field ----------------------------------------------------------------------------------------
+
+/// The signed distance of an outline on the card. `width` and `height` are texels; the art takes all but a margin.
+@derive(Copy)
+pub struct Stencil { pub width: u64, pub height: u64, pub art_width: f32, pub art_height: f32, priv address: u64 }
+
+const STENCIL_MARGIN: u64 = 12
+
+/// Builds the distance field of an outline, its longer side `size` texels.
+pub fn Engine.stencil(mut engine: Engine, o: Outline, size: u64 = 1024) -> Stencil needs { Native } fails { Failure } {
+    let (x, y, w, h) = o.bounds()
+    if w <= 0.0 || h <= 0.0 || o.segments.len() < 12 { fail Failure { what: "the outline is empty" } }
+    if size < 64 || size > 4096 { fail Failure { what: "stencil size must be 64 to 4096" } }
+    let inner = (size - 2 * STENCIL_MARGIN).to_f32()
+    let k = inner / std.f32.max(w, h)
+    let width = std.f32.ceil(w * k).to_u64() + 2 * STENCIL_MARGIN
+    let height = std.f32.ceil(h * k).to_u64() + 2 * STENCIL_MARGIN
+    let ox = (width.to_f32() - w * k) * 0.5
+    let oy = (height.to_f32() - h * k) * 0.5
+    let placed: Vec<f32> = Vec.with_capacity<f32>(o.segments.len())
+    let i: u64 = 0
+    while i + 1 < o.segments.len() {
+        placed.push((o.segments[i] - x) * k + ox)
+        placed.push((o.segments[i + 1] - y) * k + oy)
+        i += 2
+    }
+    let bytes = width * height * 4
+    let address = engine.gpu.alloc(bytes)?
+    let segments = engine.gpu.alloc(placed.len() * 4)?
+    engine.gpu.upload(segments, placed.view_of())?
+    let kernel = engine.gpu.kernel("ob_sdf_build")?
+    engine.gpu.image(kernel, ImageParams { dst: address, a: segments, w: width.to_i32(), h: height.to_i32(), i0: (placed.len() / 4).to_i32() }, width, height)?
+    engine.gpu.free(segments, placed.len() * 4)?
+    Stencil { width, height, art_width: w * k, art_height: h * k, address }
+}
+
+pub fn Engine.free_stencil(mut engine: Engine, s: Stencil) needs { Native } fails { Failure } {
+    engine.gpu.free(s.address, s.width * s.height * 4)?
+}
