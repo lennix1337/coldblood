@@ -96,7 +96,7 @@ __device__ inline void corner_uv(const Params& p, int face, float u, float v, co
 }
 
 // With `light`, this is a shadow ray: it stops at the first opaque surface and takes the tint of the glass it crosses,
-// which it reports as instance -2.
+// and reports glass that bends light as instance -2.
 __device__ __noinline__ bool trace(const Params& p, v3 o, v3 d, float limit, float time, u32& seed, Hit& hit, v3* light) {
     const int mark = 0x7fffffff;
     int stack[56];
@@ -172,8 +172,9 @@ __device__ __noinline__ bool trace(const Params& p, v3 o, v3 d, float limit, flo
                 }
                 if (light && mat[32]>0) {
                     float f = schlick(0.04f,fabsf(det)/fmaxf(length(cross3(e1,e2))*length(rd),1e-20f));
+                    if (mat[34]<=0) f = 2*f/(1+f);
                     *light = *light*(load3(mat)*(mat[32]*(1-f)));
-                    hit.instance = -2;
+                    if (mat[34]>0) hit.instance = -2;
                     continue;
                 }
             }

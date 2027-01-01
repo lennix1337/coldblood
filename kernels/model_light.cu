@@ -173,7 +173,7 @@ __device__ inline v3 mirror_lobe(v3 f0, float a, float nv, float nl, v3 n, v3 vi
     float f = schlick(0,vh);
     return (f0*(1-f)+splat3(f))*(d/((1+lv+lambda(nl,a))*4*nv));
 }
-// A lobe this tight follows its reflections through glass, so light sent straight through the glass leaves it out.
+// A lobe this tight follows its reflections through solid glass, so light sent straight through that leaves it out.
 const float sharp_rough = 0.3f;
 // Reflectance times cosine, and the density with which scatter() picks `l`.
 __device__ __noinline__ v3 evaluate(const Surface& s, const Layers& k, v3 view, v3 l, float& pdf, bool crossed = false) {
@@ -364,7 +364,7 @@ __device__ inline v3 off(v3 pos, v3 ng) {
 }
 __device__ inline v3 side(const Surface& s, v3 pos, v3 l) { return off(pos,dot(s.ng,l)>0 ? s.ng : s.ng*(-1)); }
 
-// What of `f` gets through to the light. Chance never finds light behind glass, so there `share` does not count.
+// What of `f` gets through to the light. Chance never finds light behind solid glass, so there `share` does not count.
 __device__ inline v3 lit(const Params& p, const Surface& s, const Layers& k, v3 f, v3 pos, v3 view, v3 l, float far, float share, float time, u32& seed) {
     Hit hit;
     v3 light = splat3(1);

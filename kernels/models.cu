@@ -119,7 +119,7 @@ __device__ __noinline__ v3 follow(const Params& p, v3 o, v3 d, float time, Rng& 
     float density = -1;
     bool blurred = false, sharp = false, split = false, known = false;
     v3 from = o, eye = o, gaze = d;
-    float first = 1e9f;
+    float first = 1e9f, gone = 0;  // gone: the way since the last scattering, through thin panes
     excess = splat3(0);
     seen.albedo = splat3(1); seen.normal = d*(-1); seen.wire = splat3(0); seen.depth = 1e9f;
     v3 tint = splat3(1);
@@ -148,7 +148,7 @@ __device__ __noinline__ v3 follow(const Params& p, v3 o, v3 d, float time, Rng& 
             float share = 1;
             if (density>=0) {
                 float chosen = lamp_choice(p,from,i)*(1-mesh_share(p));
-                share = balance(density,chosen*t*t/(facing*pi*sq(lamp[9])));
+                share = balance(density,chosen*sq(t+gone)/(facing*pi*sq(lamp[9])));
             }
             total = total+weight*lamp_colour(p,lamp,o)*(share/sq(lamp[9]));
             far = t;
@@ -166,7 +166,7 @@ __device__ __noinline__ v3 follow(const Params& p, v3 o, v3 d, float time, Rng& 
             if (top_channel(s.glow)>0 && !(blurred && !sharp && density<0)) {
                 float share = 1;
                 if (density>=0 && s.emit>0 && p.emitter_total>0)
-                    share = balance(density,mesh_share(p)*s.emit/p.emitter_total*hit.t*hit.t/fmaxf(-dot(s.ng,d),1e-4f));
+                    share = balance(density,mesh_share(p)*s.emit/p.emitter_total*sq(hit.t+gone)/fmaxf(-dot(s.ng,d),1e-4f));
                 total = total+weight*s.glow*share;
             }
         } else {
@@ -189,9 +189,13 @@ __device__ __noinline__ v3 follow(const Params& p, v3 o, v3 d, float time, Rng& 
                 else { seen.albedo = tint*(s.base*(1-s.metal)+s.f0+s.thin); known = true; }
             }
             if (clear) {
+                v3 ahead = d;
                 d = glass(p,s,view,rng,weight,split);
+                // A thin pane lets light straight through: nothing was scattered.
+                bool straight = !s.thick && dot(d,ahead)>0.99999f;
+                gone = straight ? gone+hit.t : 0;
                 o = off(pos,dot(d,s.ng)>0 ? s.ng : s.ng*(-1));
-                if (blurred) density = -1;
+                if (blurred && !straight) density = -1;
             } else {
                 Layers k = layers(p,s,fmaxf(dot(s.n,view),0.001f));
                 total = total+weight*direct(p,s,k,pos,view,time,rng,seed);
@@ -201,6 +205,7 @@ __device__ __noinline__ v3 follow(const Params& p, v3 o, v3 d, float time, Rng& 
                 else {
                     weight = weight*f*(1/density);
                     from = pos;
+                    gone = 0;
                     o = side(s,pos,l);
                     d = l;
                     blurred = true;
