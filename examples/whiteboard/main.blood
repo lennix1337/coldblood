@@ -200,11 +200,15 @@ fn board(mut art: coldblood.Artboard, k: Kit, w: f32, h: f32, u: f32) {
         }
         art.fill(coldblood.box_path(coldblood.rect(0.0, 0.0, w, h), 0.0),
             coldblood.Paint.radial(coldblood.point(w * 0.5, h * 0.42), std.f32.max(w, h) * 0.72, coldblood.color(0x000000u32, 0.0), coldblood.color(0x000000u32, 0.42)))
-        let edge = 22.0 * u
-        art.stroke(coldblood.box_path(coldblood.rect(edge * 0.5, edge * 0.5, w - edge, h - edge), 6.0 * u),
-            coldblood.Paint.linear(coldblood.point(0.0, 0.0), coldblood.point(w, h), coldblood.color(0xA9713Cu32), coldblood.color(0x6B4423u32)),
-            coldblood.Stroke { width: edge, join: .Miter })
     }
+}
+
+/// The wooden frame of the blackboard. Drawn over the content, which the camera pushes past the edge.
+fn wood(mut art: coldblood.Artboard, w: f32, h: f32, u: f32) {
+    let edge = 22.0 * u
+    art.stroke(coldblood.box_path(coldblood.rect(edge * 0.5, edge * 0.5, w - edge, h - edge), 6.0 * u),
+        coldblood.Paint.linear(coldblood.point(0.0, 0.0), coldblood.point(w, h), coldblood.color(0xA9713Cu32), coldblood.color(0x6B4423u32)),
+        coldblood.Stroke { width: edge, join: .Miter })
 }
 
 /// The chalk or pen at the point being written.
@@ -277,6 +281,7 @@ fn draw(mut engine: coldblood.Engine, mut art: coldblood.Artboard, k: Kit, s: Sc
     let held = tips.len()
     let at = if held > 0 { tips[held - 1] } else { coldblood.point(0.0, 0.0) }
     art.restore()
+    if !k.paper { wood(mut art, w, h, u) }
     if held > 0 {
         art.save()
         art.around(aim, 1.0 + 0.035 * near)
