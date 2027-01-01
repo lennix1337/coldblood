@@ -43,9 +43,9 @@ pub struct Cast {
 }
 
 /// Reserve for the largest shot, listing the model index of each instance in it.
-pub fn Models.open(mut engine: Engine, paths: [str], instances: [u64], hdr: str = "") -> Models
+pub fn Models.open(mut engine: Engine, paths: [str], instances: [u64], hdr: str = "", denoise: bool = true) -> Models
     needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
-    let cast = Cast { hdr: hdr.clone() }
+    let cast = Cast { hdr: hdr.clone(), denoise }
     for p in paths { cast.files.push(p.clone()) }
     for i in instances { cast.instances.push(i) }
     Models.cast(mut engine, cast)?
@@ -323,6 +323,13 @@ priv fn stage_models(cast: Models, gpu: Gpu, actors: [Instance], turns: [Turn], 
             for i in 0u64..12u64 { row[i] = open[i]; row[12 + i] = close[i] }
             row[24] = tree.root.to_f32()
             let scale = std.f64.pow(std.f64.abs(det), 2.0 / 3.0).to_f32()
+            // The kernels pick a point on a glowing part as if its scale were the same on every axis.
+            if tree.glows.len() > 0 {
+                for i in 0u64..3u64 {
+                    let axis = std.f64.sqrt(a[4 * i] * a[4 * i] + a[4 * i + 1] * a[4 * i + 1] + a[4 * i + 2] * a[4 * i + 2])
+                    if std.f64.abs(axis * axis - scale.to_f64()) > 0.01 * scale.to_f64() { fail Failure { what: "a part that gives off light needs the same scale on every axis" } }
+                }
+            }
             for g in tree.glows {
                 lit.push([g.light * g.area * scale, g.face.to_f32(), 0.0, g.area * scale])
                 owners.push(rows.len())

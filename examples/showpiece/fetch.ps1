@@ -2,6 +2,8 @@
 #   ./fetch.ps1 -Out assets
 param([string]$Out = "$PSScriptRoot\assets")
 $ErrorActionPreference = 'Stop'
+# .NET resolves relative paths against the process, not against the current location.
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 $agent = 'coldblood-showpiece'
 $models = @{
     '4k' = 'dutch_ship_large_01', 'Camera_01', 'vintage_pocket_watch', 'seadogs_compass'
@@ -40,9 +42,8 @@ foreach ($size in $skies.Keys) { foreach ($id in $skies[$size]) { Save (Files $i
 # The maker's name on the lens ring becomes ours.
 Add-Type -AssemblyName System.Drawing
 $ring = Join-Path $Out "Camera_01\textures\Camera_01_lens_body_diff_4k.jpg"
-if (!(Test-Path "$ring.maker")) {
-    Copy-Item $ring "$ring.maker"
-    $source = [Drawing.Image]::FromFile("$ring.maker")
+if (!(Test-Path "$ring.done")) {
+    $source = [Drawing.Image]::FromFile($ring)
     $picture = New-Object Drawing.Bitmap $source
     $source.Dispose()
     $g = [Drawing.Graphics]::FromImage($picture)
@@ -52,5 +53,8 @@ if (!(Test-Path "$ring.maker")) {
     $x = 86
     foreach ($letter in "COLDBLOOD".ToCharArray()) { $g.DrawString("$letter", $font, [Drawing.Brushes]::White, $x, 860); $x += 44 }
     $g.Dispose()
-    $picture.Save($ring, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $picture.Save("$ring.part", [Drawing.Imaging.ImageFormat]::Jpeg)
+    $picture.Dispose()
+    Move-Item -Force "$ring.part" $ring
+    New-Item -ItemType File "$ring.done" | Out-Null
 }

@@ -94,7 +94,7 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
         coldblood.Shot { name: "flight", start: 6.75, end: 10.0 },
     ]
     let job = coldblood.Job.from_args(args)?
-    let cast = coldblood.Models.open(mut engine, ["Fox.glb", "Lantern.glb"], [0u64, 1u64, 1u64, 1u64], coldblood.option(args, "--hdr", ""))?
+    let cast = coldblood.Models.open(mut engine, ["Fox.glb", "Lantern.glb"], [0u64, 1u64, 1u64, 1u64], coldblood.option(args, "--hdr", ""), !coldblood.flag(args, "--no-denoise"))?
     try {
         cast.follow(0, rigs.fox(false), stride.Path { seconds: 3.5, yaw: 1.57079632679, end_here: true,
             hold: 3.25, idle_offset: -3.5 }, near)?
