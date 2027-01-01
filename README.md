@@ -72,6 +72,9 @@ This is a first version. The list of what is missing is below.
 - **Frames of your own:** a frame can be handed over as raw RGB bytes, for example read from another clip.
 - **Films with sound and subtitles:** mix WAV and other audio clips on the film clock, master the mix, and join it as AAC.
   Burn SRT or timed words over the picture, export `picture.srt`, and optionally mux a selectable subtitle track.
+- **Talking to camera:** cut a raw take from timed words into an editable cut file, clean the voice, keep the
+  face framed with an ONNX face detector, move the person between full frame, circle and split screen, and
+  burn word-by-word captions and cutaways, in 9:16, 16:9 or 1:1. See [talking](examples/talking).
 - **Animated maps:** load GeoJSON countries, fly between places in Mercator or equal-area projection, draw moving routes,
   and blend the existing globe into a tilted map. See [The Atlantic Crossing](examples/map).
 - **Output:** any frame size and frame rate per scene; H.264 by NVENC in bt709.

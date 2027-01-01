@@ -1,0 +1,150 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// The voice of a cut film: cleaned, lined up by sound, cut with short fades over the take's own room tone.
+namespace coldblood
+
+priv const VOICE_RATE: u64 = 48000
+
+/// High-pass, noise reduction that follows the noise, de-esser and compression, as mono 48 kHz WAV.
+pub fn voice_clean(ffmpeg: str, from: str, to: str) needs { std.sys.Process } fails { std.sys.IoError, Failure } {
+    let _ = run_ffmpeg(ffmpeg, ["-v", "error", "-y", "-i", from.clone(), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "$VOICE_RATE", "-af",
+        "highpass=f=80,afftdn=nr=10:nf=-45:tn=1,deesser=i=0.35,acompressor=threshold=-22dB:ratio=3:attack=6:release=160:makeup=2",
+        "-c:a", "pcm_s16le", to.clone()])?
+}
+
+/// Rises and falls of loudness every 5 ms: what two recordings of the same moment share.
+priv fn onsets(sound: [f32]) -> Vec<f32> {
+    let step = VOICE_RATE / 200
+    let out: Vec<f32> = Vec.with_capacity<f32>(sound.len() / step + 1)
+    let before: f32 = -9.0
+    for n in 0u64..(sound.len() / step) {
+        let sum: f32 = 0.0
+        for i in (n * step)..((n + 1) * step) { sum += sound[i] * sound[i] }
+        let level = std.f32.ln(sum / step.to_f32() + 0.000001)
+        out.push(if n == 0 { 0.0 } else { level - before })
+        before = level
+    }
+    out
+}
+
+/// The loudness of a recording in steps of 5 ms, for placing cuts in quiet places.
+pub fn sound_levels(path: str) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let sound = read_wav(path, VOICE_RATE)?
+    let step = VOICE_RATE / 200
+    let out: Vec<f32> = Vec.with_capacity<f32>(sound.len() / step + 1)
+    for n in 0u64..(sound.len() / step) {
+        let sum: f32 = 0.0
+        for i in (n * step)..((n + 1) * step) { sum += sound[i] * sound[i] }
+        out.push(std.f32.sqrt(sum / step.to_f32()))
+    }
+    out
+}
+
+/// Seconds to add to a time in `main` to find the same moment in `other`. Both are WAV files.
+pub fn sound_offset(main: str, other: str) -> f64 needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let a = onsets(read_wav(main, VOICE_RATE)?.view_of())
+    let b = onsets(read_wav(other, VOICE_RATE)?.view_of())
+    // At least three seconds must overlap.
+    if a.len() < 600 || b.len() < 600 { fail Failure { what: "too little sound to line up: $other" } }
+    let best = 0.0
+    let found = 0i64
+    let low = 600i64 - a.len().to_i64()
+    let high = b.len().to_i64() - 600
+    for lag in low..(high + 1) {
+        let from = std.num.max(0i64, -lag).to_u64()
+        let to = std.num.min(a.len().to_i64(), b.len().to_i64() - lag).to_u64()
+        let dot: f32 = 0.0
+        let aa: f32 = 0.000001
+        let bb: f32 = 0.000001
+        for i in from..to {
+            let x = a[i]
+            let y = b[(i.to_i64() + lag).to_u64()]
+            dot += x * y
+            aa += x * x
+            bb += y * y
+        }
+        // Longer overlaps weigh more, so a short lucky stretch does not win.
+        let score = dot.to_f64() / std.f64.sqrt(aa.to_f64() * bb.to_f64()) * std.f64.min(1.0, std.f64.sqrt((to - from).to_f64() / 4000.0))
+        if score > best { best = score; found = lag }
+    }
+    if best < 0.08 { fail Failure { what: "the sound of $other does not match the take" } }
+    found.to_f64() / 200.0
+}
+
+/// The quietest stretch of 0.4 s that is not digital silence: the sound of the room.
+priv fn room_tone(sound: [f32]) -> Vec<f32> {
+    let size = VOICE_RATE * 2 / 5
+    let out: Vec<f32> = []
+    if sound.len() < size { return out }
+    let best = 1.0e30
+    let at = 0u64
+    let i = 0u64
+    while i + size <= sound.len() {
+        let sum = 0.0
+        for k in i..(i + size) { sum += (sound[k] * sound[k]).to_f64() }
+        if sum > 0.000000001 * size.to_f64() && sum < best { best = sum; at = i }
+        i += VOICE_RATE / 20
+    }
+    for k in at..(at + size) { out.push(sound[k]) }
+    out
+}
+
+/// Writes the voice of the whole film. `voices` holds each take's cleaned WAV and `offsets` how much later
+/// the same moment is found in it (zero for the camera's own sound).
+pub fn voice_film(film: Film, voices: [str], offsets: [f64], out: str) needs { std.sys.Fs } fails { std.sys.IoError, Failure } {
+    let sounds: Vec<Vec<f32>> = []
+    for path in voices { sounds.push(read_wav(path, VOICE_RATE)?) }
+    // Takes are brought to one speech loudness (-20 dBFS) before they meet.
+    let gains: Vec<f32> = []
+    for take in 0u64..sounds.len() {
+        let sum: f64 = 0.0
+        let count: f64 = 0.000001
+        for s in film.segments {
+            if s.take != take { continue }
+            let from = (std.f64.max(s.a + offsets[take], 0.0) * VOICE_RATE.to_f64()).to_u64()
+            let to = std.num.min(from + (s.length * VOICE_RATE.to_f64()).to_u64(), sounds[take].len())
+            for i in from..to {
+                let v = sounds[take][i].to_f64()
+                if std.f64.abs(v) > 0.01 { sum += v * v; count += 1.0 }
+            }
+        }
+        let rms = std.f64.sqrt(sum / count)
+        gains.push(if rms > 0.0005 { std.f64.min(0.1 / rms, 8.0).to_f32() } else { 1.0 })
+    }
+    let total = std.f64.round(film.duration * VOICE_RATE.to_f64()).to_u64()
+    let mix: Vec<f32> = Vec.filled<f32>(total, 0.0)
+    let cover: Vec<f32> = Vec.filled<f32>(total, 0.0)
+    let fade = (VOICE_RATE / 80).to_f32()
+    for s in film.segments {
+        let sound = s.take
+        let source = std.f64.round((s.a - s.early + offsets[s.take]) * VOICE_RATE.to_f64()).to_i64()
+        let place = std.f64.round((s.start - s.early) * VOICE_RATE.to_f64()).to_i64()
+        let length = std.f64.round((s.length + s.early + s.late) * VOICE_RATE.to_f64()).to_u64()
+        for k in 0u64..length {
+            let at = place + k.to_i64()
+            let from = source + k.to_i64()
+            if at < 0 || from < 0 || at.to_u64() >= total || from.to_u64() >= sounds[sound].len() { continue }
+            let k_in = std.f32.min(k.to_f32() / fade, 1.0)
+            let k_out = std.f32.min((length - 1 - k).to_f32() / fade, 1.0)
+            let env = std.f32.sin(1.5707963 * std.f32.min(k_in, k_out))
+            let i = at.to_u64()
+            mix[i] += sounds[sound][from.to_u64()] * gains[sound] * env
+            cover[i] += env * env
+        }
+    }
+    // Room tone fills every fade and gap, looped with its own crossfade.
+    let tone = room_tone(sounds[film.segments[0].take].view_of())
+    if tone.len() > 0 {
+        let blend = VOICE_RATE / 20
+        let hop = tone.len() - blend
+        for i in 0u64..total {
+            let k = i % hop
+            let v = tone[k]
+            if k < blend && i >= hop {
+                let w = k.to_f32() / blend.to_f32()
+                v = v * std.f32.sqrt(w) + tone[hop + k] * std.f32.sqrt(1.0 - w)
+            }
+            mix[i] += v * gains[film.segments[0].take] * std.f32.sqrt(std.f32.max(1.0 - cover[i], 0.0))
+        }
+    }
+    write_float_wav(out, mix.view_of(), mix.view_of(), VOICE_RATE)?
+}

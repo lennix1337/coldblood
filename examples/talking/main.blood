@@ -1,0 +1,432 @@
+// Copyright (c) 2027 lennix1337. PolyForm Noncommercial 1.0.0; commercial use needs a paid license.
+/// A raw take of a person talking, cut, framed, captioned and mixed into a finished video.
+///
+///     talking --take me.mp4 --words me.json [--take b.mp4 --words b.json] [--mic me.wav]
+///             [--script lines.txt] [--cues cues.txt] [--shape 9:16|16:9|1:1]
+///             [--captions clean|outline|box|karaoke] [--cut out/cut.txt] [--recut]
+namespace talking
+
+priv struct Scene {
+    file: coldblood.CutFile,
+    film: coldblood.Film,
+    cues: coldblood.Cues,
+    tracks: Vec<coldblood.FaceTrack>,
+    gains: Vec<coldblood.Vec3>,
+    offsets: Vec<f64>,
+    sync: f64,
+    width: u64,
+    height: u64,
+}
+
+/// Where everything is at one moment.
+priv struct View {
+    segment: u64,
+    person: coldblood.Spot,
+    framed: coldblood.Framed,
+    head: coldblood.Box2,
+    /// The insert on screen, if any, and how far the person has moved out of its way.
+    insert: Option<u64>,
+    moved: f32,
+}
+
+priv fn takes_of(args: [str]) -> Vec<coldblood.Take> fails { coldblood.Failure } {
+    let takes: Vec<coldblood.Take> = []
+    for i in 0u64..args.len() {
+        if i + 1 >= args.len() { continue }
+        if args[i] == "--take" { takes.push(coldblood.Take { video: args[i + 1].clone(), words: "" }) }
+        if args[i] == "--words" || args[i] == "--mic" {
+            if takes.len() == 0 { fail coldblood.Failure { what: "put --take before ${args[i]}" } }
+            let last = takes.len() - 1
+            if args[i] == "--words" { takes[last].words = args[i + 1].clone() }
+            else { takes[last].mic = args[i + 1].clone() }
+        }
+    }
+    takes
+}
+
+/// Cleans the sound of every take into `out`, and lines separate microphones up with their pictures.
+priv fn voices(ffmpeg: str, takes: [coldblood.Take], out: str, mut offsets: Vec<f64>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError } {
+    let found: Vec<str> = []
+    for n in 0u64..takes.len() {
+        let camera = "$out/take$n.camera.wav"
+        coldblood.voice_clean(ffmpeg, takes[n].video, camera)?
+        if takes[n].mic.len() == 0 {
+            found.push(camera)
+            offsets.push(0.0)
+        } else {
+            let mic = "$out/take$n.mic.wav"
+            coldblood.voice_clean(ffmpeg, takes[n].mic, mic)?
+            let offset = coldblood.sound_offset(camera, mic)?
+            std.sys.Stdio.eprintln("take $n: microphone is $offset s ahead of the camera (negative: behind)")
+            found.push(mic)
+            offsets.push(offset)
+        }
+    }
+    found
+}
+
+priv fn decide(mut file: coldblood.CutFile, out: str, script: str, path: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { coldblood.Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let lines: Vec<str> = []
+    if script.len() > 0 {
+        for line in std.sys.Fs.read_text(script)?.split("\n") { lines.push(std.text.trim(line)) }
+    }
+    for n in 0u64..file.takes.len() {
+        if file.takes[n].words.len() == 0 { fail coldblood.Failure { what: "every take needs --words" } }
+        let words = coldblood.words_read(file.takes[n].words)?
+        let level = coldblood.sound_levels("$out/take$n.camera.wav")?
+        for cut in coldblood.cuts_decide(words.view_of(), lines.view_of(), level.view_of(), n) {
+            file.cuts.push(cut.clone())
+        }
+    }
+    coldblood.cuts_write(path, file)?
+}
+
+/// The take's own time for film time `t`, inside stretch `s`.
+priv fn take_time(film: coldblood.Film, s: u64, t: f64) -> f64 {
+    film.segments[s].a + t - film.segments[s].start
+}
+
+priv fn view(scene: Scene, t: f64) -> View {
+    let s = scene.film.segment_at(t)
+    let take = scene.film.segments[s].take
+    let a = scene.film.segments[s].a
+    let length = scene.film.segments[s].length
+    let end = scene.film.segments[s].start + length
+    let full = coldblood.person_spot(.Full, scene.width, scene.height)
+    let person = full
+    let insert: Option<u64> = .None
+    let moved: f32 = 0.0
+    let seat_spot = full
+    for i in 0u64..scene.cues.inserts.len() {
+        let cue = scene.cues.inserts[i]
+        let seat = cue.stage
+        if seat == .Away {
+            if t >= cue.start && t < cue.end { insert = .Some(i) }
+            continue
+        }
+        // The person springs into the seat and back out; one seat can follow another directly.
+        let leaves = cue.end
+        let k = coldblood.spring_step(t - cue.start, 0.55) * (1.0 - coldblood.spring_step(t - leaves, 0.55))
+        if t >= cue.start && t < cue.end + 0.6 {
+            insert = .Some(i)
+            moved = k
+            seat_spot = coldblood.person_spot(seat, scene.width, scene.height)
+            person = full.mix(seat_spot, k)
+        }
+    }
+    let track = scene.tracks[take]
+    let sw = track.width.to_f32()
+    let sh = track.height.to_f32()
+    let face = face_at(track, take_time(scene.film, s, t), a, a + length)
+    let typical = face_at(track, a + length / 2.0, a, a + length)
+    // Every other stretch is closer, which hides the jump between two cuts; inside it the camera creeps in.
+    let zoom: f32 = (if s % 2 == 1 { 1.16 } else { 1.0 }) * (1.0 + 0.035 * ((t - scene.film.segments[s].start) / length).to_f32())
+    for word in scene.cues.punches {
+        if t >= word.start && word.start >= scene.film.segments[s].start && word.start < end && t < word.start + 1.6 {
+            zoom *= 1.0 + 0.2 * coldblood.spring_step(t - word.start, 0.25)
+        }
+    }
+    // A small seat is already close.
+    zoom = 1.0 + (zoom - 1.0) * (1.0 - 0.8 * std.f32.clamp(moved, 0.0, 1.0))
+    // The blurred edges leave early in a move, so the person's shape travels as one picture.
+    let wide = coldblood.frame_width(typical, sw, sh, full)
+    let seated = coldblood.frame_width(typical, sw, sh, seat_spot)
+    if insert is .Some(_) { wide += (seated - wide) * std.f32.clamp(2.0 * moved, 0.0, 1.0) }
+    let framed = coldblood.frame_face(face, sw, sh, person, zoom, wide)
+    let head = coldblood.face_on_frame(face, framed.source, framed.to)
+    View { segment: s, person, framed, head, insert, moved }
+}
+
+/// The face at take time `t` of the stretch `from..to`, in the picture's pixels.
+priv fn face_at(track: coldblood.FaceTrack, t: f64, from: f64, to: f64) -> coldblood.FaceBox {
+    let found = track.at(t, from, to)
+    let sw = track.width.to_f32()
+    let sh = track.height.to_f32()
+    coldblood.FaceBox { t: found.t, x: found.x * sw, y: found.y * sh, w: found.w * sw, h: found.h * sh }
+}
+
+/// The part of a picture that fills `to`, pushed in by `zoom` about its middle.
+priv fn cover(width: f32, height: f32, to: coldblood.Box2, zoom: f32, dx: f32, dy: f32) -> coldblood.Box2 {
+    let aspect = to.width() / std.f32.max(to.height(), 1.0)
+    let tall = std.f32.min(height, width / aspect) / zoom
+    let across = tall * aspect
+    let x0 = (width - across) / 2.0 + dx * width
+    let y0 = (height - tall) / 2.0 + dy * height
+    coldblood.Box2 { x0, y0, x1: x0 + across, y1: y0 + tall }
+}
+
+/// Where a whole picture sits inside `to`.
+priv fn contain(width: f32, height: f32, to: coldblood.Box2) -> coldblood.Box2 {
+    let scale = std.f32.min(to.width() / width, to.height() / height)
+    let w = width * scale
+    let h = height * scale
+    let x0 = to.x0 + (to.width() - w) / 2.0
+    let y0 = to.y0 + (to.height() - h) / 2.0
+    coldblood.Box2 { x0, y0, x1: x0 + w, y1: y0 + h }
+}
+
+/// The part of `to` a screen or clip of this size really covers: all of it when the shapes are close,
+/// else the whole picture with a margin around.
+priv fn covered(width: f32, height: f32, to: coldblood.Box2) -> coldblood.Box2 {
+    let shape = (width / height) / (to.width() / to.height())
+    if shape > 0.85 && shape < 1.18 { return to }
+    contain(width, height, coldblood.Box2 { x0: to.x0 + to.width() * 0.035, y0: to.y0, x1: to.x1 - to.width() * 0.035, y1: to.y1 })
+}
+
+/// Fills `to` with a screen or clip without cropping it: when the shapes differ, a blurred copy of itself
+/// lies behind.
+priv fn show(mut e: coldblood.Engine, picture: coldblood.LayerSource, to: coldblood.Box2, opacity: f32, age: f64,
+    cue: coldblood.Insert, still: bool) needs { coldblood.Native } fails { coldblood.Failure } {
+    if picture.width == 0 { return }
+    let w = picture.width.to_f32()
+    let h = picture.height.to_f32()
+    let inner = covered(w, h, to)
+    let zoom: f32 = if still { 1.0 + 0.012 * age.to_f32() } else { 1.0 }
+    let gain = coldblood.v3(1.0, 1.0, 1.0)
+    let grain: f32 = 0.0
+    let dx: f32 = 0.0
+    let dy: f32 = 0.0
+    if cue.phone {
+        let hand = coldblood.handheld(age, cue.start)
+        zoom *= 1.025
+        dx = hand.x
+        dy = hand.y
+        gain = coldblood.v3(hand.gain * 1.02, hand.gain, hand.gain * 0.97)
+        grain = 0.55
+    }
+    let place = coldblood.Placing { to, opacity, gain, grain, seed: (age * 30.0).to_f32() }
+    if inner.width() == to.width() && inner.height() == to.height() {
+        place.source = cover(w, h, to, zoom, dx, dy)
+        e.place(picture, place)?
+        return
+    }
+    e.place(picture, coldblood.Placing { to, opacity, source: cover(w, h, to, 1.15, 0.0, 0.0), blur: std.f32.max(w, h) * 0.03, dim: 0.45 })?
+    place.to = inner
+    place.source = cover(w, h, inner, zoom, dx, dy)
+    place.radius = to.width() * 0.018
+    place.shadow = 0.5
+    e.place(picture, place)?
+}
+
+priv fn still_picture(path: str) -> bool {
+    let name = std.text.lower(path)
+    name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") || name.ends_with(".webp")
+}
+
+/// Draws the insert's picture for time `t`; it follows its own speed, or the take when it is a synced screen.
+priv fn insert_frame(mut e: coldblood.Engine, scene: Scene, mut reel: coldblood.Reel, i: u64, t: f64)
+    -> coldblood.LayerSource needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure, std.sys.IoError } {
+    let cue = scene.cues.inserts[i]
+    let time = std.f64.max(t, cue.start)
+    if still_picture(cue.path) {
+        return e.reel_frame(mut reel, i, cue.path, coldblood.ClipTime { freeze: 0.0, hold_last: true }, time)?
+    }
+    if cue.sync {
+        // The screen jumps where the take jumps.
+        let s = scene.film.segment_at(time)
+        let start = std.f64.max(scene.film.segments[s].start, cue.start)
+        let from = std.f64.max(take_time(scene.film, s, start) + scene.sync, 0.0)
+        return e.reel_frame(mut reel, i + 1000 * (s + 1), cue.path, coldblood.ClipTime { start, in_point: from, hold_last: true }, time)?
+    }
+    let warped = coldblood.ramp_time(time - cue.start, cue.end - cue.start, cue.speed, cue.speed_end)
+    e.reel_frame(mut reel, i, cue.path, coldblood.ClipTime { start: cue.start, in_point: cue.at, hold_last: true }, cue.start + warped)?
+}
+
+priv fn draw(mut e: coldblood.Engine, scene: Scene, mut camera: coldblood.Reel, mut inserts: coldblood.Reel,
+    captions: coldblood.Captions, t: f64) needs { coldblood.Native, std.sys.Process } fails { coldblood.Failure, std.sys.IoError } {
+    let now = view(scene, t)
+    let s = now.segment
+    let take = scene.film.segments[s].take
+    let frame = coldblood.Box2 { x0: 0.0, y0: 0.0, x1: scene.width.to_f32(), y1: scene.height.to_f32() }
+    let seat: coldblood.Seat = .Full
+    let screen = coldblood.Box2 {}
+    // What of the insert's picture is on the frame, so captions keep off it.
+    let art = coldblood.Box2 {}
+    e.place(coldblood.blank(), coldblood.Placing { to: frame, colour: coldblood.v3(14.0, 14.0, 18.0) })?
+    if now.insert is .Some(i) {
+        let cue = scene.cues.inserts[i]
+        seat = cue.stage
+        let picture = insert_frame(mut e, scene, mut inserts, i, t)?
+        screen = coldblood.screen_spot(seat, scene.width, scene.height)
+        let k = std.f32.clamp(now.moved, 0.0, 1.0)
+        let opacity: f32 = 1.0
+        if seat == .Split {
+            // It slides in from the edge it lives on.
+            if scene.width > scene.height {
+                let away = (1.0 - k) * screen.width()
+                screen.x0 += away
+                screen.x1 += away
+            } else {
+                let away = (1.0 - k) * screen.height()
+                screen.y0 -= away
+                screen.y1 -= away
+            }
+        } else if seat == .Circle { opacity = std.f32.min(k * 2.5, 1.0) }
+        show(mut e, picture, screen, opacity, t - cue.start, cue, still_picture(cue.path))?
+        if seat != .Away && picture.width > 0 && t >= cue.start && t < cue.end {
+            // Where it comes to rest, not where the slide has it now.
+            art = covered(picture.width.to_f32(), picture.height.to_f32(), coldblood.screen_spot(seat, scene.width, scene.height))
+        }
+    }
+    if seat != .Away {
+        let timing = coldblood.ClipTime { start: scene.film.segments[s].start, in_point: scene.film.segments[s].a, hold_last: true }
+        let person = e.reel_frame(mut camera, s, scene.file.takes[take].video, timing, t)?
+        let banded = now.framed.to.height() < now.person.box.height() - 1.0
+        if banded {
+            // A blurred copy of the take fills what the band leaves empty.
+            let w = person.width.to_f32()
+            let h = person.height.to_f32()
+            e.place(person, coldblood.Placing {
+                to: now.person.box, source: cover(w, h, now.person.box, 1.2, 0.0, 0.0), radius: now.person.radius,
+                gain: scene.gains[take], blur: std.f32.max(w, h) * 0.025, dim: 0.35,
+            })?
+        }
+        e.place(person, coldblood.Placing {
+            to: now.framed.to, source: now.framed.source, radius: if banded { 0.0 } else { now.person.radius },
+            border: if banded { 0.0 } else { now.person.border }, shadow: if banded { 0.4 } else { now.person.shadow },
+            gain: scene.gains[take],
+        })?
+    }
+    if captions.page_at(t) is .Some(page) {
+        // A page keeps one place while the layout under it is the same, so all of that time is looked at,
+        // the person's moves included.
+        let first = captions.pages[page].start
+        let last = captions.pages[page].end
+        for cue in scene.cues.inserts {
+            for edge in [cue.start, cue.end] {
+                if edge <= t { first = std.f64.max(first, edge) } else { last = std.f64.min(last, edge) }
+            }
+        }
+        last = std.f64.max(last - 0.02, first)
+        let clear: Vec<coldblood.Box2> = []
+        let samples = ((last - first) / 0.1).to_u64() + 2
+        for n in 0u64..samples {
+            let then = view(scene, std.f64.min(first + 0.1 * n.to_f64(), last))
+            let hidden = if then.insert is .Some(i) { scene.cues.inserts[i].stage == .Away } else { false }
+            if hidden { continue }
+            if then.person.border > 1.0 { clear.push(then.person.box) }
+            else { clear.push(then.head) }
+            let band = then.framed.to
+            if band.height() < then.person.box.height() - 1.0 {
+                // Words sit on the take or under it, not across its edge.
+                clear.push(coldblood.Box2 { x0: band.x0, y0: band.y1 - 24.0, x1: band.x1, y1: band.y1 + 24.0 })
+            }
+        }
+        if art.height() > 0.0 { clear.push(art) }
+        let spot = captions.place(page, scene.width, scene.height, clear.view_of())
+        // In the first moments of a move the head can still be where the words go: they wait for it.
+        let words = captions.area(page, spot)
+        let moving = seat != .Away && now.insert is .Some(_) && now.moved < 0.9
+        let crossing = words.x0 < now.head.x1 && words.x1 > now.head.x0 && words.y0 < now.head.y1 && words.y1 > now.head.y0
+        if !(moving && crossing) { e.paint_page(captions, page, t, spot)? }
+    }
+}
+
+priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { coldblood.Failure, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let shape = coldblood.option(args, "--shape", "9:16")
+    let format = if shape == "9:16" { coldblood.Format { width: 1080, height: 1920, fps: 30 } }
+        else if shape == "16:9" { coldblood.Format { width: 1920, height: 1080, fps: 30 } }
+        else if shape == "1:1" { coldblood.Format { width: 1080, height: 1080, fps: 30 } }
+        else { fail coldblood.Failure { what: "--shape is 9:16, 16:9 or 1:1" } }
+    let out = coldblood.option(args, "--out", "out")
+    std.sys.Fs.make_dir_all(out.clone())?
+    let tools = coldblood.Tools.from_args(args)
+    let ffmpeg = tools.ffmpeg.clone()
+    let cut_path = coldblood.option(args, "--cut", "$out/cut.txt")
+    let takes = takes_of(args)?
+    let fresh = coldblood.flag(args, "--recut") || !std.sys.Fs.exists(cut_path.clone())?
+    if fresh && takes.len() == 0 { fail coldblood.Failure { what: "give --take and --words, or a --cut file" } }
+    let given = takes.len() > 0
+    let file = if fresh { coldblood.CutFile { takes, cuts: [] } } else { coldblood.cuts_read(cut_path)? }
+    let offsets: Vec<f64> = []
+    let cleaned = voices(ffmpeg, file.takes.view_of(), out, mut offsets)?
+    if fresh { decide(mut file, out, coldblood.option(args, "--script", ""), cut_path)? }
+    else if given { std.sys.Stdio.eprintln("using the cuts in $cut_path (--recut to decide again)") }
+
+    let e = coldblood.Engine.open(format, tools)?
+    defer e.free_compositor()?
+    let words: Vec<Vec<coldblood.Word>> = []
+    for take in file.takes { words.push(coldblood.words_read(take.words)?) }
+    let film = coldblood.film_of(file, words.view_of(), format.fps)?
+    std.sys.Stdio.eprintln("${film.segments.len()} stretches, ${film.duration} s")
+    let cue_path = coldblood.option(args, "--cues", "")
+    let cues = if cue_path.len() > 0 { coldblood.cues_read(cue_path, film)? } else { coldblood.Cues {} }
+
+    let finder = coldblood.FaceFinder.open(coldblood.option(args, "--ort", "onnxruntime.dll"),
+        coldblood.option(args, "--model", "media/face.onnx"))?
+    let tracks: Vec<coldblood.FaceTrack> = []
+    for n in 0u64..file.takes.len() {
+        let ranges: Vec<(f64, f64)> = []
+        for s in film.segments { if s.take == n { ranges.push((s.a, s.a + s.length)) } }
+        tracks.push(e.face_track(finder, file.takes[n].video, ranges.view_of())?)
+        std.sys.Stdio.eprintln("take $n: a face in ${tracks[n].faces.len()} looks")
+    }
+    // Colour of every take is brought toward the first one.
+    let gains: Vec<coldblood.Vec3> = []
+    for track in tracks {
+        let first = tracks[0].mean
+        gains.push(coldblood.v3(std.f32.clamp(first.x / std.f32.max(track.mean.x, 1.0), 0.85, 1.18),
+            std.f32.clamp(first.y / std.f32.max(track.mean.y, 1.0), 0.85, 1.18),
+            std.f32.clamp(first.z / std.f32.max(track.mean.z, 1.0), 0.85, 1.18)))
+    }
+
+    let sync = 0.0
+    for cue in cues.inserts {
+        if !cue.sync { continue }
+        let screen = "$out/screen.wav"
+        coldblood.voice_clean(ffmpeg, cue.path, screen)?
+        sync = coldblood.sound_offset("$out/take0.camera.wav", screen)?
+        std.sys.Stdio.eprintln("screen recording is $sync s ahead of the camera (negative: behind)")
+    }
+
+    let voice = "$out/voice.wav"
+    coldblood.voice_film(film, cleaned.view_of(), offsets.view_of(), voice)?
+    let sound = coldblood.SoundTimeline {}
+    sound.tracks.push(coldblood.SoundTrack { role: .Voice, clips: [coldblood.SoundClip { path: voice, start: 0.0 }] })
+    if cues.music.len() > 0 {
+        sound.tracks.push(coldblood.SoundTrack { role: .Music, clips: [coldblood.SoundClip {
+            path: cues.music.clone(), start: 0.0, duration: film.duration, looped: true, gain_db: cues.music_db, fade_in: 0.3, fade_out: 0.8 }] })
+    }
+    let effects: Vec<coldblood.SoundClip> = []
+    for cue in cues.sounds { effects.push(coldblood.SoundClip { path: cue.path.clone(), start: cue.start, gain_db: cue.gain_db }) }
+    if effects.len() > 0 { sound.tracks.push(coldblood.SoundTrack { role: .Effect, clips: effects }) }
+
+    let font = coldblood.Font.load(coldblood.option(args, "--font", "C:/Windows/Fonts/seguibl.ttf"))?
+    let style = coldblood.CaptionStyle.named(coldblood.option(args, "--captions", "outline"))?
+    let captions = e.captions(font, film.words.view_of(), style)?
+
+    let job = coldblood.Job.from_args(args)?
+    job.out = "$out/${std.text.replace(shape, ":", "x")}"
+    job.force = true
+    job.sound = sound
+    let shots: Vec<coldblood.Shot> = [coldblood.Shot { name: "talk", start: 0.0, end: film.duration }]
+    let scene = Scene { file, film, cues, tracks, gains, offsets, sync, width: format.width, height: format.height }
+    let camera = coldblood.Reel.empty()
+    defer e.end_reel(move camera)?
+    let inserts = coldblood.Reel.empty()
+    defer e.end_reel(move inserts)?
+    coldblood.render(mut e, shots.view_of(), job) { (mut gpu: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> =>
+        try {
+            try { draw(mut gpu, scene, mut camera, mut inserts, captions, frame.t)? } catch {
+                std.sys.IoError { path, kind } => fail coldblood.Failure { what: "io: $kind $path" },
+                e => fail e,
+            }
+        }
+    }?
+    e.free_captions(move captions)?
+    std.sys.Stdio.eprintln("${job.out}/picture.mp4")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe, coldblood.Native } {
+        try { run(std.os.args().view_of())?; 0u8 } catch {
+            coldblood.Failure { what, code } => { std.sys.Stdio.eprintln("talking: $what ($code)"); 1u8 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("io: $kind $path"); 1u8 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("malformed input at $at"); 1u8 },
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("talking: the words file is not valid JSON"); 1u8 },
+        }
+    }
+}

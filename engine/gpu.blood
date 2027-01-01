@@ -58,7 +58,7 @@ extern service Rtc {
     @indirect fn ptx_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
 }
 
-pub bundle Native = { Windows, Cuda, Rtc, Com, Ort }
+pub bundle Native = { Windows, Cuda, Rtc, Com, Ort, Draw }
 
 /// Anything that stops a render: what was being done and, for a device call, its status code.
 pub struct Failure { pub what: str, pub code: i64 = 0 }
