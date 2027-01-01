@@ -196,9 +196,15 @@ pub fn View.mix(a: View, b: View, k: f32) -> View {
 
 /// The view pushed back inside a scene, so that no part outside it is ever shown.
 pub fn View.within(view: View, scene: Rect, width: f32, height: f32) -> View {
-    let zoom = std.f32.max(view.zoom, std.f32.max(width / scene.w, height / scene.h))
-    let half_w = width * 0.5 / zoom
-    let half_h = height * 0.5 / zoom
+    // A tilted frame covers a wider box of the scene than a level one.
+    let r = view.tilt * 0.017453292
+    let c = std.f32.abs(std.f32.cos(r))
+    let s = std.f32.abs(std.f32.sin(r))
+    let across = width * c + height * s
+    let down = width * s + height * c
+    let zoom = std.f32.max(view.zoom, std.f32.max(across / scene.w, down / scene.h))
+    let half_w = across * 0.5 / zoom
+    let half_h = down * 0.5 / zoom
     View {
         x: std.f32.clamp(view.x, scene.x + half_w, std.f32.max(scene.x + scene.w - half_w, scene.x + half_w)),
         y: std.f32.clamp(view.y, scene.y + half_h, std.f32.max(scene.y + scene.h - half_h, scene.y + half_h)),
