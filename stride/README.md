@@ -1,6 +1,6 @@
 # Stride
 
-Blood 0.0.30, glTF 0.7.0. No graphics, window, OS or avatar dependency. `bake` takes a validated glTF document,
+Blood 0.0.30, glTF 0.7.0. No graphics, window or OS dependency. `bake` takes a validated glTF document,
 its resolved buffers, a `Rig`, a `Path` and a `Ground`. World matrices are ready for `gltf.skin_matrices` or
 rigid meshes. The rest pose must stand on y=0 facing +Z. `scale` converts asset units to metres.
 
@@ -18,18 +18,9 @@ rigid meshes. The rest pose must stand on y=0 facing +Z. `scale` converts asset 
   feature at once: storage is proportional to node count times duration. `sample` and `blend` also work
   separately; the blend is for local skeletal TRS on the same hierarchy, not morph weights.
 
-## Proposal for pi-avatar (not a change to that project)
-
-Use `stride` as the single motion dependency. Keep the VRM bone map, action selection, expression and outfit
-layers, collision volumes, cloth constraints and balance rules in the avatar. Map VRM joints to `Leg` and
-`Spring` once at import. Use the shared cycle clock, contact solve and slope sampling in place of the ordinary
-ground-walk part of `gait.blood`; keep authored root curves for jumps and ice. Reuse the quintic `Rest` fade
-from `motion.blood` through `ease`, keeping velocity carry-over for interrupted gestures. The fixed-time,
-length-projected tip update comes from `springs.blood`; keep avatar-specific wind and collision passes there.
-Before switching live playback, expose the bake's single-step state for streaming and compare interrupted walks,
-turns and hair against the existing avatar captures. Do not bake a desktop session in advance.
+## Use it in another project
 
 Coldblood uses a workspace path, pinned by its checkout. For the first consumer, use a full reviewed commit
 in `Dep { name: "stride", source: .Git { url: "https://github.com/lennix1337/coldblood.git", path: "stride", rev: "<full commit>" } }`.
 Commit the consumer lockfile and run its checks with `--frozen`. Advance the revision only after the same
-revision passes the mesh checker and avatar captures. Never vendor a second copy of the solver.
+revision passes the mesh checker. Never vendor a second copy of the solver.

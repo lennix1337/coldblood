@@ -31,7 +31,7 @@ pub fn sample(mut doc: gltf.Document, buffers: [Vec<u8>], clip: u64, time: f32) 
 }
 
 /// Blend local transforms before evaluating descendants. The quintic has zero
-/// speed and acceleration at both ends (the Rest envelope in pi-avatar).
+/// speed and acceleration at both ends.
 pub fn ease(x: f64) -> f64 {
     let u = std.f64.clamp(x, 0.0, 1.0)
     u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
