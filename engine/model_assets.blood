@@ -44,7 +44,37 @@ priv fn decode_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { Native, std.
     }
 }
 
+priv fn big_endian(b: [u8], at: u64, count: u64) -> u64 {
+    let n = 0u64
+    for i in 0u64..count { n = (n << 8u32) | b[at + i].to_u64() }
+    n
+}
+
+/// The width and height that a PNG or a JPEG declares, read before a pixel is decoded; zeros for anything else.
+priv fn declared_size(b: [u8]) -> (u64, u64) {
+    if b.len() >= 24 && b[0] == 0x89u8 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
+        return (big_endian(b, 16u64, 4u64), big_endian(b, 20u64, 4u64))
+    }
+    if b.len() < 4 || b[0] != 0xffu8 || b[1] != 0xd8u8 { return (0u64, 0u64) }
+    // A JPEG is a run of segments, each with its length; the frame header is one of 0xC0 to 0xCF.
+    let at = 2u64
+    while at + 9 <= b.len() && b[at] == 0xffu8 {
+        let kind = b[at + 1]
+        if kind == 0xffu8 {
+            at += 1
+            continue
+        }
+        if kind >= 0xc0u8 && kind <= 0xcfu8 && kind != 0xc4u8 && kind != 0xc8u8 && kind != 0xccu8 {
+            return (big_endian(b, at + 7, 2u64), big_endian(b, at + 5, 2u64))
+        }
+        at += 2 + big_endian(b, at + 2, 2u64)
+    }
+    (0u64, 0u64)
+}
+
 priv fn ffmpeg_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let (width, height) = declared_size(bytes)
+    if width > 16384 || height > 16384 { fail Failure { what: "invalid glTF texture size" } }
     // The picture goes in a file: fed through a pipe, FFmpeg could stop reading to write while this still writes.
     let made = std.sys.run_bytes(std.sys.command("mktemp"), 4096u64)?
     if made.status != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "mktemp cannot make a file for a glTF texture" } }

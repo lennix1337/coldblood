@@ -27,7 +27,8 @@ done
 fetch() { # folder url sha256 unpack-command
   archive=$1.download
   fresh=$(mktemp -d "$1.XXXXXX")
-  trap 'rm -f "$archive"; rmdir "$fresh" 2>/dev/null || true' EXIT
+  # A failure leaves nothing behind, so a full disk is free again: only the folder made above is emptied.
+  trap 'rm -f "$archive"; if [ -d "$fresh" ]; then find "$fresh" -delete; fi' EXIT
   curl -fsSL -o "$archive" "$2"
   echo "$3  $archive" | sha256sum -c --quiet
   "$4" "$archive" "$fresh"
@@ -51,7 +52,7 @@ if [ ! -x "$toolchain/blood" ]; then
   fetch "$toolchain" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" \
     634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab untar
 fi
-if [ ! -f "$nvrtc/libnvrtc.so.12" ]; then
+if [ ! -f "$nvrtc/libnvrtc.so.12" ] || [ ! -f "$nvrtc/libnvrtc-builtins.so.12.4" ]; then
   fetch "$nvrtc" https://files.pythonhosted.org/packages/2c/14/91ae57cd4db3f9ef7aa99f4019cfa8d54cb4caa7e00975df6467e9725a9f/nvidia_cuda_nvrtc_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl \
     a178759ebb095827bd30ef56598ec182b85547f1508941a3d560eb7ea1fbf338 unwheel
 fi
@@ -73,7 +74,15 @@ name=${entry%%.*}
 mkdir -p "$out/kernels"
 out=$(cd "$out" && pwd)
 (cd "$package" && "$toolchain/blood" build "$entry" -o "$out/$name")
-cp "$root"/kernels/*.cu "$out/kernels/"
-cp "$nvrtc"/libnvrtc*.so* "$out/"
+# A program may be starting from this folder: each file takes its place whole, by a rename.
+publish() { # folder file...
+  dir=$1; shift
+  for file; do
+    cp "$file" "$dir/.${file##*/}.$$"
+    mv -f "$dir/.${file##*/}.$$" "$dir/${file##*/}"
+  done
+}
+publish "$out/kernels" "$root"/kernels/*.cu
+publish "$out" "$nvrtc"/libnvrtc*.so*
 echo "$out/$name"
 if [ "$run" = 1 ]; then exec "$out/$name" "$@"; fi

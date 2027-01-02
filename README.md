@@ -209,7 +209,8 @@ export LD_LIBRARY_PATH=~/optix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 ## Run
 
-On Linux the program is `bin/lake`, without `--nvrtc`; the options are the same.
+On Linux the program is `bin/lake`, without `--nvrtc`; the options are the same. It finds its kernels and NVRTC
+through `/proc`: on a system without it, give `--kernels` and `--nvrtc`.
 
 ```powershell
 .\bin\lake.exe --nvrtc nvrtc\nvidia\cuda_nvrtc\bin\nvrtc64_120_0.dll
