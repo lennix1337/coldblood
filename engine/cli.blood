@@ -17,13 +17,22 @@ pub fn flag(args: [str], name: str) -> bool {
     false
 }
 
-/// The folder of the program with its last separator, so a build runs from any directory. Empty when the program
-/// was found on `PATH`.
-priv fn program_folder() -> str needs { std.sys.Env } {
+/// The name the program was called by: a bare name when it was found on `PATH`.
+priv fn called_as() -> str needs { std.sys.Env } {
     let found = std.os.argv0_bytes()
-    let program = match move found {
+    match move found {
         .Some(bytes) => bytes.into_str_lossy(),
         .None => "",
+    }
+}
+
+/// The folder of the program with its last separator, so a build runs from any directory. Linux is asked where the
+/// program file is; on Windows it is the folder in the name it was called by.
+priv fn program_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let program = if std.os.target() is .Linux {
+        std.sys.Fs.read_link("/proc/self/exe") catch { _ => called_as() }
+    } else {
+        called_as()
     }
     let bytes: [u8] = program
     let cut: u64 = 0
@@ -34,7 +43,7 @@ priv fn program_folder() -> str needs { std.sys.Env } {
 }
 
 /// `--ffmpeg PATH`, `--ffprobe PATH`, `--nvrtc DLL`, `--kernels DIR`.
-pub fn Tools.from_args(args: [str]) -> Tools needs { std.sys.Env } {
+pub fn Tools.from_args(args: [str]) -> Tools needs { std.sys.Env, std.sys.Fs } {
     // `build.sh` puts NVRTC beside the program; on Windows the loader searches for it by name.
     let nvrtc = if std.os.target() is .Linux { "${program_folder()}libnvrtc.so.12" } else { "nvrtc64_120_0.dll" }
     Tools {

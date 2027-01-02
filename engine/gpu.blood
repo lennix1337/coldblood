@@ -18,7 +18,6 @@ extern service Posix {
     fn open_library(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
     fn library_symbol(module: u64, @ptr name: [u8]) -> u64 = "dlsym"
     fn library_error() -> u64 = "dlerror"
-    fn usage(who: i32, @ptr mut counters: [u64]) -> i32 = "getrusage"
 }
 
 extern service Memory {
@@ -431,13 +430,10 @@ pub fn Gpu.fill(gpu: Gpu, function: u64, p: FillParams, width: u64, height: u64)
     gpu.run(function, width, height, 16u64, 8u64)?
 }
 
-/// Largest amount of physical memory this process has held, in bytes.
-pub fn peak_process_memory() -> u64 needs { Windows, Posix } {
+/// Largest amount of physical memory this process has held, in bytes. Not measured on Linux: 0.
+pub fn peak_process_memory() -> u64 needs { Windows } {
     if std.os.target() is .Linux {
-        // struct rusage: two times of two words each, then the peak resident size in KiB.
-        let usage: Vec<u64> = Vec.filled<u64>(18, 0u64)
-        if Posix.usage(0i32, mut usage) != 0i32 { return 0u64 }
-        usage[4] * 1024
+        0u64
     } else {
         // PROCESS_MEMORY_COUNTERS: two 32-bit words, then eight sizes; the first size is the peak working set.
         let counters: Vec<u64> = Vec.filled<u64>(9, 0u64)

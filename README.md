@@ -183,6 +183,10 @@ the fonts are the same. The finished video files differ slightly, because the tw
   the textures decoded by Windows and copied over, its still of the ship was identical on both systems.
 - **Filmed input.** Each FFmpeg build decodes video a little differently.
 
+These figures were measured under WSL2 while Linux support was written. The showpiece film was rendered before
+the last change to how Linux scales the colour of a JPEG texture; that change moved its two test stills by less
+than 0.3 dB. The render log has no memory figure on Linux: that column is 0.
+
 The face detector of [talking](examples/talking) and the depth model of the paintings (not tried on Linux)
 need ONNX Runtime: take `libonnxruntime.so` from its [releases](https://github.com/microsoft/onnxruntime/releases) and give
 it with `--ort`.
@@ -200,7 +204,7 @@ for f in libnvoptix.so libnvidia-rtcore.so libnvidia-gpucomp.so libnvidia-ptxjit
 done
 cp nvidia-linux/nvoptix.bin ~/optix/
 ln -s libnvoptix.so.620.73.04 ~/optix/libnvoptix.so.1
-export LD_LIBRARY_PATH=~/optix
+export LD_LIBRARY_PATH=~/optix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 ```
 
 ## Run

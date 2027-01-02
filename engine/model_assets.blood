@@ -8,7 +8,7 @@ priv fn release_image(object: u64) needs { Com, Memory } {
 
 /// Decode an embedded PNG or JPEG, retaining straight alpha for cutouts and glass. Windows uses its imaging
 /// component; Linux asks FFmpeg, whose JPEG pixels come close to it but are not identical.
-priv fn decode_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { Native, std.sys.Process } fails { Failure, std.sys.IoError } {
+priv fn decode_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
     if std.os.target() is .Linux {
         ffmpeg_texture(ffmpeg, bytes)?
     } else {
@@ -44,23 +44,23 @@ priv fn decode_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { Native, std.
     }
 }
 
-priv fn ffmpeg_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+priv fn ffmpeg_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    // The picture goes in a file: fed through a pipe, FFmpeg could stop reading to write while this still writes.
+    let made = std.sys.run_bytes(std.sys.command("mktemp"), 4096u64)?
+    if made.status != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "mktemp cannot make a file for a glTF texture" } }
+    let path: str = std.text.from_utf8_lossy(made.stdout.view_of()).trim().clone()
+    defer { std.sys.Fs.remove(path.clone()) catch { _ => {} } }
+    std.sys.Fs.write(path.clone(), bytes.to_vec())?
     let cmd = std.sys.command(ffmpeg)
     // Bilinear chroma is what Windows' decoder does; FFmpeg's default bicubic shifts the colours of normal maps.
-    for a in ["-v", "error", "-noautorotate", "-f", "image2pipe", "-i", "pipe:0", "-frames:v", "1",
+    for a in ["-v", "error", "-nostdin", "-noautorotate", "-f", "image2pipe", "-i", path.clone(), "-frames:v", "1",
         "-sws_flags", "bilinear+accurate_rnd+full_chroma_int", "-pix_fmt", "rgba", "-c:v", "pam", "-f", "image2pipe", "pipe:1"] { cmd.args.push(a.clone()) }
-    let pipes = std.sys.SpawnOptions.piped()
-    pipes.stderr = .Inherit
-    let child = std.sys.spawn_io(cmd, pipes)?
-    // FFmpeg needs the whole picture before it writes the first pixel, so writing first cannot block.
-    let sent = try child.write_all(bytes)
-    child.close_stdin()
-    let read = std.bytes.Bytes.with_capacity(1 << 20)
-    let received = try { while child.read_stdout_some(mut read)? > 0 && read.len() <= 1073742848u64 {} }
-    match move sent { .Err(e) => { child.abort(); fail e }, .Ok(_) => {} }
-    match move received { .Err(e) => { child.abort(); fail e }, .Ok(_) => {} }
-    if child.wait()? != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "ffmpeg cannot decode a glTF texture" } }
-    pam_picture(read.view_of(), "a glTF texture")?
+    // The limit is the largest picture accepted, 16384 by 16384, and its header.
+    let read = std.sys.run_bytes(cmd, 1073742848u64)?
+    if read.status != (std.sys.Exit.Code { code: 0u8 }) || read.truncated {
+        fail Failure { what: "ffmpeg cannot decode a glTF texture: ${std.text.from_utf8_lossy(read.stderr.view_of())}" }
+    }
+    pam_picture(read.stdout.view_of(), "a glTF texture")?
 }
 
 /// Floats per material; the kernels name each place in model_light.cu.
