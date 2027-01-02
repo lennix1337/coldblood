@@ -169,7 +169,7 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
     let format = coldblood.Format { width: if vertical { 1080u64 } else { 1920u64 }, height: if vertical { 1920u64 } else { 1080u64 }, fps: FPS }
     let engine = coldblood.Engine.open(format, tools)?
     let job = coldblood.Job.from_args(args)?
-    let font = coldblood.Font.load(coldblood.option(args, "--font", "C:/Windows/Fonts/segoeui.ttf"))?
+    let font = coldblood.Font.load(coldblood.font_option(args, "--font", "segoeui.ttf")?)?
     let subs = if click { coldblood.Subtitles.srt("$assets/click.srt")? } else { coldblood.Subtitles.words("$assets/captions.json")? }
     let layer = engine.subtitles(subs, font, coldblood.SubtitleStyle { embed: true })?
     job.subtitles = .Some(layer)
@@ -185,7 +185,7 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
             }
         }?
     } else {
-        let display = coldblood.Font.load(coldblood.option(args, "--display-font", "C:/Windows/Fonts/georgia.ttf"))?
+        let display = coldblood.Font.load(coldblood.font_option(args, "--display-font", "georgia.ttf")?)?
         let scene = setup(mut engine, assets, font, display, coldblood.flag(args, "--mercator"))?
         coldblood.render(mut engine, [coldblood.Shot { name: "atlantic", start: 0.0, end: 10.0 }], job) {
             (mut e: coldblood.Engine, frame: coldblood.Frame) -> Result<(), coldblood.Failure> => try { draw(mut e, scene, frame)? }

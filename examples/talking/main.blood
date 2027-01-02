@@ -379,7 +379,7 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     let cue_path = coldblood.option(args, "--cues", "")
     let cues = if cue_path.len() > 0 { coldblood.cues_read(cue_path, film)? } else { coldblood.Cues {} }
 
-    let finder = coldblood.FaceFinder.open(coldblood.option(args, "--ort", "onnxruntime.dll"),
+    let finder = coldblood.FaceFinder.open(coldblood.option(args, "--ort", "${std.os.DLL_PREFIX}onnxruntime${std.os.DLL_SUFFIX}"),
         coldblood.option(args, "--model", "media/face.onnx"))?
     let tracks: Vec<coldblood.FaceTrack> = []
     for n in 0u64..file.takes.len() {
@@ -418,7 +418,7 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     for cue in cues.sounds { effects.push(coldblood.SoundClip { path: cue.path.clone(), start: cue.start, gain_db: cue.gain_db }) }
     if effects.len() > 0 { sound.tracks.push(coldblood.SoundTrack { role: .Effect, clips: effects }) }
 
-    let font = coldblood.Font.load(coldblood.option(args, "--font", "C:/Windows/Fonts/seguibl.ttf"))?
+    let font = coldblood.Font.load(coldblood.font_option(args, "--font", "seguibl.ttf")?)?
     let style = coldblood.CaptionStyle.named(coldblood.option(args, "--captions", "outline"))?
 
     let job = coldblood.Job.from_args(args)?

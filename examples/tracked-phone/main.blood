@@ -376,8 +376,8 @@ priv fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.
     let keys = "${job.out}/track_${width}x${height}.keys.txt"
     if std.sys.Fs.exists(keys)? { track.correct(coldblood.ScreenTrack.load(keys)?) }
 
-    let bold = coldblood.option(args, "--bold", "C:/Windows/Fonts/segoeuib.ttf")
-    let plain = coldblood.option(args, "--plain", "C:/Windows/Fonts/segoeui.ttf")
+    let bold = coldblood.font_option(args, "--bold", "segoeuib.ttf")?
+    let plain = coldblood.font_option(args, "--plain", "segoeui.ttf")?
     let fonts = Fonts { bold: coldblood.Font.load(bold)?, plain: coldblood.Font.load(plain)? }
     let big = look.word_size.to_u64()
     let labels = Labels {

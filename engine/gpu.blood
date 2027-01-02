@@ -11,10 +11,24 @@ extern service Windows {
     fn set_dll_directory(@ptr path: [u16]) -> i32 = "SetDllDirectoryW"
     fn current_process() -> u64 = "GetCurrentProcess"
     fn memory_counters(process: u64, @ptr mut counters: [u64], size: u32) -> i32 = "K32GetProcessMemoryInfo"
+}
+
+/// The same work on Linux.
+extern service Posix {
+    fn open_library(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
+    fn library_symbol(module: u64, @ptr name: [u8]) -> u64 = "dlsym"
+    fn library_error() -> u64 = "dlerror"
+}
+
+extern service Memory {
     /// `memset` of length 0 returns its argument: the address of a buffer.
     fn address_of(@ptr mut buffer: [u64], value: i32, length: u64) -> u64 = "memset"
     /// `memmove` of length 0 returns its destination.
     fn address_of_bytes(@ptr buffer: [u8], @ptr from: [u8], length: u64) -> u64 = "memmove"
+    /// Reads driver memory that a library hands back as an address.
+    fn read_word(mut to: u64, from: u64, bytes: u64) = "memmove"
+    fn copy_floats(@ptr mut to: [f32], from: u64, bytes: u64) = "memmove"
+    fn copy_chars(@ptr mut to: [u8], from: u64, bytes: u64) = "memmove"
 }
 
 extern service Cuda {
@@ -62,7 +76,7 @@ extern service Rtc {
     @indirect fn ptx_text(fp: u64, program: u64, @ptr out: [u8]) -> i32
 }
 
-pub bundle Native = { Windows, Cuda, Rtc, Com, Ort, Draw, Optix }
+pub bundle Native = { Windows, Posix, Memory, Cuda, Rtc, Com, Ort, Draw, Optix }
 
 /// Anything that stops a render: what was being done and, for a device call, its status code.
 pub struct Failure { pub what: str, pub code: i64 = 0 }
@@ -99,20 +113,47 @@ pub fn cstring(text: str) -> Vec<u8> {
     out
 }
 
-priv fn library(path: str) -> u64 needs { Windows } fails { Failure } {
-    // LOAD_WITH_ALTERED_SEARCH_PATH: dependencies are found next to the library itself.
-    let flags: u32 = if path.contains(":") { 8u32 } else { 0u32 }
-    let name = wide(path)
-    let module = Windows.load_library(name.view_of(), 0u64, flags)
-    if module == 0u64 {
-        fail Failure { what: "cannot load $path", code: Windows.last_error().to_i64() }
+/// A NUL-terminated string that a library owns, as far as its first 400 bytes.
+priv fn foreign_text(at: u64) -> str needs { Memory } {
+    let text: Vec<u8> = []
+    let one: Vec<u8> = [0u8]
+    for i in 0u64..400u64 {
+        if at == 0u64 { break }
+        Memory.copy_chars(mut one, at + i, 1u64)
+        if one[0] == 0u8 { break }
+        text.push(one[0])
     }
-    module
+    std.text.from_utf8_lossy(text.view_of())
 }
 
-priv fn symbol(module: u64, name: str) -> u64 needs { Windows } fails { Failure } {
+priv fn library(path: str) -> u64 needs { Windows, Posix, Memory } fails { Failure } {
+    if std.os.target() is .Linux {
+        // RTLD_NOW | RTLD_GLOBAL: NVRTC finds its builtins library among the ones already loaded.
+        let name = cstring(path)
+        let module = Posix.open_library(name.view_of(), 0x102i32)
+        if module == 0u64 {
+            fail Failure { what: "cannot load $path: ${foreign_text(Posix.library_error())}" }
+        }
+        module
+    } else {
+        // LOAD_WITH_ALTERED_SEARCH_PATH: dependencies are found next to the library itself.
+        let flags: u32 = if path.contains(":") { 8u32 } else { 0u32 }
+        let name = wide(path)
+        let module = Windows.load_library(name.view_of(), 0u64, flags)
+        if module == 0u64 {
+            fail Failure { what: "cannot load $path", code: Windows.last_error().to_i64() }
+        }
+        module
+    }
+}
+
+priv fn symbol(module: u64, name: str) -> u64 needs { Windows, Posix } fails { Failure } {
     let bytes = cstring(name)
-    let address = Windows.get_proc(module, bytes.view_of())
+    let address = if std.os.target() is .Linux {
+        Posix.library_symbol(module, bytes.view_of())
+    } else {
+        Windows.get_proc(module, bytes.view_of())
+    }
     if address == 0u64 {
         fail Failure { what: "missing function $name", code: 0i64 }
     }
@@ -139,7 +180,7 @@ pub struct Gpu {
 const PARAMS_BYTES: u64 = 16384
 
 pub fn Gpu.open(nvrtc_path: str, sources: [str]) -> Gpu needs { Native, std.sys.Stdio } fails { Failure } {
-    let driver = library("nvcuda.dll")?
+    let driver = library(if std.os.target() is .Linux { "libcuda.so.1" } else { "nvcuda.dll" })?
     let table = Table {
         init: symbol(driver, "cuInit")?,
         device_get: symbol(driver, "cuDeviceGet")?,
@@ -165,9 +206,9 @@ pub fn Gpu.open(nvrtc_path: str, sources: [str]) -> Gpu needs { Native, std.sys.
     let gpu = Gpu { table, params: 0u64, cell: [0u64], arguments: [0u64], arguments_address: 0u64, module: 0u64, allocated: 0u64 }
     gpu.params = gpu.alloc(PARAMS_BYTES)?
     gpu.cell[0] = gpu.params
-    let cell_address = Windows.address_of(mut gpu.cell, 0i32, 0u64)
+    let cell_address = Memory.address_of(mut gpu.cell, 0i32, 0u64)
     gpu.arguments[0] = cell_address
-    gpu.arguments_address = Windows.address_of(mut gpu.arguments, 0i32, 0u64)
+    gpu.arguments_address = Memory.address_of(mut gpu.arguments, 0i32, 0u64)
     let ptx = compile(nvrtc_path, sources)?
     check(Cuda.module_load(gpu.table.module_load, mut gpu.module, ptx.view_of()), "cuModuleLoadData")?
     gpu
@@ -177,13 +218,15 @@ pub fn Gpu.open(nvrtc_path: str, sources: [str]) -> Gpu needs { Native, std.sys.
 priv fn compile(nvrtc_path: str, sources: [str]) -> Vec<u8> needs { Native, std.sys.Stdio } fails { Failure } {
     // Load first: once a DLL directory is set, Windows stops searching the current one.
     let rtc = library(nvrtc_path)?
-    // NVRTC then loads its builtins library by bare name: search the compiler's own folder too.
-    let bytes: [u8] = nvrtc_path
-    let cut = bytes.len()
-    while cut > 0 && bytes[cut - 1] != 92u8 && bytes[cut - 1] != 47u8 { cut -= 1 }
-    if cut > 0 {
-        let folder = wide(std.text.from_utf8_lossy(bytes[0..cut]))
-        let _ = Windows.set_dll_directory(folder.view_of())
+    if std.os.target() is .Windows {
+        // NVRTC then loads its builtins library by bare name: search the compiler's own folder too.
+        let bytes: [u8] = nvrtc_path
+        let cut = bytes.len()
+        while cut > 0 && bytes[cut - 1] != 92u8 && bytes[cut - 1] != 47u8 { cut -= 1 }
+        if cut > 0 {
+            let folder = wide(std.text.from_utf8_lossy(bytes[0..cut]))
+            let _ = Windows.set_dll_directory(folder.view_of())
+        }
     }
     let create = symbol(rtc, "nvrtcCreateProgram")?
     let compile_fn = symbol(rtc, "nvrtcCompileProgram")?
@@ -204,10 +247,10 @@ priv fn compile(nvrtc_path: str, sources: [str]) -> Vec<u8> needs { Native, std.
     let first = cstring("--std=c++17")
     let second = cstring("--use_fast_math")
     let options: Vec<u64> = [
-        Windows.address_of_bytes(first.view_of(), first.view_of(), 0u64),
-        Windows.address_of_bytes(second.view_of(), second.view_of(), 0u64),
+        Memory.address_of_bytes(first.view_of(), first.view_of(), 0u64),
+        Memory.address_of_bytes(second.view_of(), second.view_of(), 0u64),
     ]
-    let list = Windows.address_of(mut options, 0i32, 0u64)
+    let list = Memory.address_of(mut options, 0i32, 0u64)
     // The compiler reads through these addresses: keep the buffers alive until this function returns.
     defer keep(first)
     defer keep(second)
@@ -387,10 +430,14 @@ pub fn Gpu.fill(gpu: Gpu, function: u64, p: FillParams, width: u64, height: u64)
     gpu.run(function, width, height, 16u64, 8u64)?
 }
 
-/// Largest amount of physical memory this process has held, in bytes.
+/// Largest amount of physical memory this process has held, in bytes. Not measured on Linux: 0.
 pub fn peak_process_memory() -> u64 needs { Windows } {
-    // PROCESS_MEMORY_COUNTERS: two 32-bit words, then eight sizes; the first size is the peak working set.
-    let counters: Vec<u64> = Vec.filled<u64>(9, 0u64)
-    if Windows.memory_counters(Windows.current_process(), mut counters, 72u32) == 0 { return 0u64 }
-    counters[1]
+    if std.os.target() is .Linux {
+        0u64
+    } else {
+        // PROCESS_MEMORY_COUNTERS: two 32-bit words, then eight sizes; the first size is the peak working set.
+        let counters: Vec<u64> = Vec.filled<u64>(9, 0u64)
+        if Windows.memory_counters(Windows.current_process(), mut counters, 72u32) == 0 { return 0u64 }
+        counters[1]
+    }
 }

@@ -445,9 +445,9 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
     let engine = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
     let art = engine.artboard()?
     let st = stage(width, height, shape == "middle")
-    let fonts = coldblood.option(args, "--fonts", "C:/Windows/Fonts")
+    let fonts = coldblood.option(args, "--fonts", coldblood.font_folder())
     let theme = coldblood.Theme {
-        heavy: art.font("$fonts/seguibl.ttf")?, bold: art.font("$fonts/segoeuib.ttf")?, regular: art.font("$fonts/segoeui.ttf")?,
+        heavy: art.font(coldblood.font_file(fonts, "seguibl.ttf")?)?, bold: art.font(coldblood.font_file(fonts, "segoeuib.ttf")?)?, regular: art.font(coldblood.font_file(fonts, "segoeui.ttf")?)?,
         accent: coldblood.color(VIOLET), accent2: coldblood.color(PINK), good: coldblood.color(MINT),
     }
     let shots: Vec<coldblood.Shot> = [

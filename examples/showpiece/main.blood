@@ -152,7 +152,7 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
     let engine = coldblood.Engine.open(coldblood.Format { width: 1920, height: 1080, fps: 24 }, coldblood.Tools.from_args(args))?
     let (room, movers) = furnish(coldblood.option(args, "--assets", "assets"))?
     let models = coldblood.Models.cast(mut engine, room.cast)?
-    let mono = coldblood.Font.load(coldblood.option(args, "--mono", "C:/Windows/Fonts/CascadiaMono.ttf"))?
+    let mono = coldblood.Font.load(coldblood.font_option(args, "--mono", "CascadiaMono.ttf")?)?
     let lines: Vec<str> = []
     for name in ["model_light.cu", "models.cu"] {
         for line in std.sys.Fs.read_text("${coldblood.option(args, "--kernels", "kernels")}/$name")?.split("\n") {
@@ -161,7 +161,7 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
         }
     }
     let page = engine.page(mono, lines.view_of(), 24, 31, engine.width, 36.0)?
-    let face = coldblood.Font.load(coldblood.option(args, "--face", "C:/Windows/Fonts/georgia.ttf"))?
+    let face = coldblood.Font.load(coldblood.font_option(args, "--face", "georgia.ttf")?)?
     let card = [engine.label(face, "None of this was filmed.", 92)?, engine.label(mono, coldblood.option(args, "--fact1", " "), 36)?,
         engine.label(mono, coldblood.option(args, "--fact2", " "), 36)?, engine.label(face, "Coldblood", 128, 5)?].to_vec()
     let samples = if coldblood.flag(args, "--rough") { 12i32 } else { 40i32 }

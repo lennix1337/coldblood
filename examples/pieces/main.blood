@@ -428,13 +428,13 @@ fn run(args: [str]) needs { coldblood.Native, std.sys.Env, std.sys.Fs, std.sys.P
     }
     let engine = coldblood.Engine.open(coldblood.Format { width, height, fps: 30 }, coldblood.Tools.from_args(args))?
     let art = engine.artboard()?
-    let fonts = coldblood.option(args, "--fonts", "C:/Windows/Fonts")
+    let fonts = coldblood.option(args, "--fonts", coldblood.font_folder())
     let assets = coldblood.option(args, "--assets", "examples/pieces")
     let a = Assets {
         theme: coldblood.Theme {
-            heavy: art.font("$fonts/seguibl.ttf")?, bold: art.font("$fonts/segoeuib.ttf")?, regular: art.font("$fonts/segoeui.ttf")?,
+            heavy: art.font(coldblood.font_file(fonts, "seguibl.ttf")?)?, bold: art.font(coldblood.font_file(fonts, "segoeuib.ttf")?)?, regular: art.font(coldblood.font_file(fonts, "segoeui.ttf")?)?,
         },
-        mono: art.font("$fonts/consola.ttf")?,
+        mono: art.font(coldblood.font_file(fonts, "consola.ttf")?)?,
         logo: coldblood.Drawing.load("$assets/logo.svg")?,
         smile: engine.image(face())?,
         morph: coldblood.ShapeMorph.between(coldblood.Path.svg(STAR), coldblood.Path.svg(HEART)),

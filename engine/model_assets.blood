@@ -2,48 +2,102 @@
 /// glTF resources are resolved relative to the model, not the process's working directory.
 namespace coldblood
 
-priv fn release_image(object: u64) needs { Com } {
+priv fn release_image(object: u64) needs { Com, Memory } {
     let _ = Com.release(method(object, 2u64), object)
 }
 
-/// Decode an embedded PNG or JPEG, retaining straight alpha for cutouts and glass.
-priv fn decode_texture(bytes: [u8]) -> Picture needs { Native } fails { Failure } {
-    let clsid: [u8; 16] = [0x62u8, 0xf2u8, 0xcau8, 0xcau8, 0x70u8, 0x93u8, 0x15u8, 0x46u8, 0xa1u8, 0x3bu8, 0x9fu8, 0x55u8, 0x39u8, 0xdau8, 0x4cu8, 0x0au8]
-    let factory_id: [u8; 16] = [0xa9u8, 0xc8u8, 0x5eu8, 0xecu8, 0x95u8, 0xc3u8, 0x14u8, 0x43u8, 0x9cu8, 0x77u8, 0x54u8, 0xd7u8, 0xa9u8, 0x35u8, 0xffu8, 0x70u8]
-    // GUID_WICPixelFormat32bppRGBA.
-    let rgba: [u8; 16] = [0x2du8, 0xadu8, 0xc7u8, 0xf5u8, 0x8du8, 0x6au8, 0xddu8, 0x43u8, 0xa7u8, 0xa8u8, 0xa2u8, 0x99u8, 0x35u8, 0x26u8, 0x1au8, 0xe9u8]
-    checked(Com.co_initialize(0u64, 0u32), "COM for glTF textures")?
-    defer Com.uninitialize()
-    let factory: u64 = 0
-    checked(Com.co_create(clsid, 0u64, 1u32, factory_id, mut factory), "imaging component")?
-    defer release_image(factory)
-    let stream = Com.stream(bytes, bytes.len().to_u32())
-    if stream == 0 { fail Failure { what: "glTF texture stream" } }
-    defer release_image(stream)
-    let decoder: u64 = 0
-    checked(Com.stream_decoder(method(factory, 4u64), factory, stream, 0u64, 0i32, mut decoder), "glTF image decoder")?
-    defer release_image(decoder)
-    let frame: u64 = 0
-    checked(Com.get_frame(method(decoder, 13u64), decoder, 0u32, mut frame), "glTF image frame")?
-    defer release_image(frame)
-    let src: u64 = 0
-    checked(Com.convert(rgba, frame, mut src), "glTF RGBA conversion")?
-    defer release_image(src)
-    let w: u32 = 0
-    let h: u32 = 0
-    checked(Com.get_size(method(src, 3u64), src, mut w, mut h), "glTF texture size")?
-    if w == 0 || h == 0 || w > 16384 || h > 16384 { fail Failure { what: "invalid glTF texture size" } }
-    let size = w * h * 4
-    let pixels = Vec.filled<u8>(size.to_u64(), 0u8)
-    checked(Com.copy_pixels(method(src, 7u64), src, 0u64, w * 4, size, mut pixels), "glTF pixels")?
-    Picture { width: w.to_u64(), height: h.to_u64(), channels: 4, pixels }
+/// Decode an embedded PNG or JPEG, retaining straight alpha for cutouts and glass. Windows uses its imaging
+/// component; Linux asks FFmpeg, whose JPEG pixels come close to it but are not identical.
+priv fn decode_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    if std.os.target() is .Linux {
+        ffmpeg_texture(ffmpeg, bytes)?
+    } else {
+        let clsid: [u8; 16] = [0x62u8, 0xf2u8, 0xcau8, 0xcau8, 0x70u8, 0x93u8, 0x15u8, 0x46u8, 0xa1u8, 0x3bu8, 0x9fu8, 0x55u8, 0x39u8, 0xdau8, 0x4cu8, 0x0au8]
+        let factory_id: [u8; 16] = [0xa9u8, 0xc8u8, 0x5eu8, 0xecu8, 0x95u8, 0xc3u8, 0x14u8, 0x43u8, 0x9cu8, 0x77u8, 0x54u8, 0xd7u8, 0xa9u8, 0x35u8, 0xffu8, 0x70u8]
+        // GUID_WICPixelFormat32bppRGBA.
+        let rgba: [u8; 16] = [0x2du8, 0xadu8, 0xc7u8, 0xf5u8, 0x8du8, 0x6au8, 0xddu8, 0x43u8, 0xa7u8, 0xa8u8, 0xa2u8, 0x99u8, 0x35u8, 0x26u8, 0x1au8, 0xe9u8]
+        checked(Com.co_initialize(0u64, 0u32), "COM for glTF textures")?
+        defer Com.uninitialize()
+        let factory: u64 = 0
+        checked(Com.co_create(clsid, 0u64, 1u32, factory_id, mut factory), "imaging component")?
+        defer release_image(factory)
+        let stream = Com.stream(bytes, bytes.len().to_u32())
+        if stream == 0 { fail Failure { what: "glTF texture stream" } }
+        defer release_image(stream)
+        let decoder: u64 = 0
+        checked(Com.stream_decoder(method(factory, 4u64), factory, stream, 0u64, 0i32, mut decoder), "glTF image decoder")?
+        defer release_image(decoder)
+        let frame: u64 = 0
+        checked(Com.get_frame(method(decoder, 13u64), decoder, 0u32, mut frame), "glTF image frame")?
+        defer release_image(frame)
+        let src: u64 = 0
+        checked(Com.convert(rgba, frame, mut src), "glTF RGBA conversion")?
+        defer release_image(src)
+        let w: u32 = 0
+        let h: u32 = 0
+        checked(Com.get_size(method(src, 3u64), src, mut w, mut h), "glTF texture size")?
+        if w == 0 || h == 0 || w > 16384 || h > 16384 { fail Failure { what: "invalid glTF texture size" } }
+        let size = w * h * 4
+        let pixels = Vec.filled<u8>(size.to_u64(), 0u8)
+        checked(Com.copy_pixels(method(src, 7u64), src, 0u64, w * 4, size, mut pixels), "glTF pixels")?
+        Picture { width: w.to_u64(), height: h.to_u64(), channels: 4, pixels }
+    }
+}
+
+priv fn big_endian(b: [u8], at: u64, count: u64) -> u64 {
+    let n = 0u64
+    for i in 0u64..count { n = (n << 8u32) | b[at + i].to_u64() }
+    n
+}
+
+/// The width and height that a PNG or a JPEG declares, read before a pixel is decoded; zeros for anything else.
+priv fn declared_size(b: [u8]) -> (u64, u64) {
+    if b.len() >= 24 && b[0] == 0x89u8 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
+        return (big_endian(b, 16u64, 4u64), big_endian(b, 20u64, 4u64))
+    }
+    if b.len() < 4 || b[0] != 0xffu8 || b[1] != 0xd8u8 { return (0u64, 0u64) }
+    // A JPEG is a run of segments, each with its length; the frame header is one of 0xC0 to 0xCF.
+    let at = 2u64
+    while at + 9 <= b.len() && b[at] == 0xffu8 {
+        let kind = b[at + 1]
+        if kind == 0xffu8 {
+            at += 1
+            continue
+        }
+        if kind >= 0xc0u8 && kind <= 0xcfu8 && kind != 0xc4u8 && kind != 0xc8u8 && kind != 0xccu8 {
+            return (big_endian(b, at + 7, 2u64), big_endian(b, at + 5, 2u64))
+        }
+        at += 2 + big_endian(b, at + 2, 2u64)
+    }
+    (0u64, 0u64)
+}
+
+priv fn ffmpeg_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let (width, height) = declared_size(bytes)
+    if width > 16384 || height > 16384 { fail Failure { what: "invalid glTF texture size" } }
+    // The picture goes in a file: fed through a pipe, FFmpeg could stop reading to write while this still writes.
+    let made = std.sys.run_bytes(std.sys.command("mktemp"), 4096u64)?
+    if made.status != (std.sys.Exit.Code { code: 0u8 }) { fail Failure { what: "mktemp cannot make a file for a glTF texture" } }
+    let path: str = std.text.from_utf8_lossy(made.stdout.view_of()).trim().clone()
+    defer { std.sys.Fs.remove(path.clone()) catch { _ => {} } }
+    std.sys.Fs.write(path.clone(), bytes.to_vec())?
+    let cmd = std.sys.command(ffmpeg)
+    // Bilinear chroma is what Windows' decoder does; FFmpeg's default bicubic shifts the colours of normal maps.
+    for a in ["-v", "error", "-nostdin", "-noautorotate", "-f", "image2pipe", "-i", path.clone(), "-frames:v", "1",
+        "-sws_flags", "bilinear+accurate_rnd+full_chroma_int", "-pix_fmt", "rgba", "-c:v", "pam", "-f", "image2pipe", "pipe:1"] { cmd.args.push(a.clone()) }
+    // The limit is the largest picture accepted, 16384 by 16384, and its header.
+    let read = std.sys.run_bytes(cmd, 1073742848u64)?
+    if read.status != (std.sys.Exit.Code { code: 0u8 }) || read.truncated {
+        fail Failure { what: "ffmpeg cannot decode a glTF texture: ${std.text.from_utf8_lossy(read.stderr.view_of())}" }
+    }
+    pam_picture(read.stdout.view_of(), "a glTF texture")?
 }
 
 /// Floats per material; the kernels name each place in model_light.cu.
 const MATERIAL_SIZE: u64 = 64
 
 /// Every picture of the cast in one run of texels, and where each file's pictures and materials start.
-priv struct TextureAtlas { pixels: Vec<u8> = [], materials: Vec<f32> = [], names: Vec<str> = [], places: Vec<[f32; 4]> = [], width: u64 = 0, height: u64 = 0 }
+priv struct TextureAtlas { pixels: Vec<u8> = [], materials: Vec<f32> = [], names: Vec<str> = [], places: Vec<[f32; 4]> = [], width: u64 = 0, height: u64 = 0, ffmpeg: str = "ffmpeg" }
 
 fn TextureAtlas.add(mut atlas: TextureAtlas, image: Picture) -> [f32; 4] {
     let offset = atlas.pixels.len() / 4
@@ -55,10 +109,10 @@ fn TextureAtlas.add(mut atlas: TextureAtlas, image: Picture) -> [f32; 4] {
 pub const SCREEN: str = "screen:"
 
 /// A picture file, read once however many materials use it.
-fn TextureAtlas.file(mut atlas: TextureAtlas, path: str) -> [f32; 4] needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
+fn TextureAtlas.file(mut atlas: TextureAtlas, path: str) -> [f32; 4] needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
     for i in 0u64..atlas.names.len() { if atlas.names[i] == path { return atlas.places[i] } }
     let image = if path == SCREEN { Picture { width: atlas.width, height: atlas.height, channels: 4, pixels: Vec.filled<u8>(atlas.width * atlas.height * 4, 128u8) } }
-        else { decode_texture(std.sys.Fs.read(path)?.view_of())? }
+        else { decode_texture(atlas.ffmpeg, std.sys.Fs.read(path)?.view_of())? }
     let place = atlas.add(image)
     atlas.names.push(path.clone())
     atlas.places.push(place)
@@ -98,7 +152,7 @@ fn TextureAtlas.glow(atlas: TextureAtlas, spec: [f32; 64]) -> f32 {
 }
 
 /// Writes a scene's own material over `spec`, keeping the pictures it does not replace.
-fn TextureAtlas.dress(mut atlas: TextureAtlas, mut spec: [f32; 64], m: ModelMaterial) needs { Native, std.sys.Fs } fails { Failure, std.sys.IoError } {
+fn TextureAtlas.dress(mut atlas: TextureAtlas, mut spec: [f32; 64], m: ModelMaterial) needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
     if !(m.tile > 0.0) || !std.f32.is_finite(m.tile) { fail Failure { what: "invalid material tile: ${m.tile}" } }
     // A picture that stays keeps its holes.
     let cutout = if m.picture.len() == 0 { spec[9] } else { -1.0f32 }
@@ -122,14 +176,14 @@ fn TextureAtlas.push(mut atlas: TextureAtlas, mut spec: [f32; 64]) {
 }
 
 fn TextureAtlas.materials_for(mut atlas: TextureAtlas, doc: gltf.Document, buffers: [Vec<u8>], folder: str, model: u64, dresses: [Dress])
-    needs { Native, std.sys.Fs } fails { Failure, gltf.Error, std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Process } fails { Failure, gltf.Error, std.sys.IoError } {
     let images: Vec<[f32; 4]> = []
     for i in 0u64..doc.images.len() {
         if doc.images[i].uri is .Some(uri) && !uri.starts_with("data:") {
             images.push(atlas.file("$folder${gltf.sanitize_relative_uri(uri)?}")?)
         } else {
             let (_, data) = gltf.resolve_image_in(doc, buffers, i, gltf.Limits.default())?
-            let image = decode_texture(data.view_of())?
+            let image = decode_texture(atlas.ffmpeg, data.view_of())?
             images.push(atlas.add(image))
         }
     }
@@ -207,7 +261,7 @@ priv fn triples(attributes: [gltf.Attribute], name: str, doc: gltf.Document, buf
     []
 }
 
-priv fn load_model(path: str, mut atlas: TextureAtlas, mut geometry: Geometry, model: u64, dresses: [Dress]) -> MeshAsset needs { Native, std.sys.Fs } fails { gltf.Error, Failure, std.sys.IoError } {
+priv fn load_model(path: str, mut atlas: TextureAtlas, mut geometry: Geometry, model: u64, dresses: [Dress]) -> MeshAsset needs { Native, std.sys.Fs, std.sys.Process } fails { gltf.Error, Failure, std.sys.IoError } {
     let limits = gltf.Limits.default()
     let raw = std.sys.Fs.read(path)?
     let (doc, bin) = if raw.len() >= 4 && raw[0] == 'g' && raw[1] == 'l' && raw[2] == 'T' && raw[3] == 'F' {

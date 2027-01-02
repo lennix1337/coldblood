@@ -17,29 +17,77 @@ pub fn flag(args: [str], name: str) -> bool {
     false
 }
 
-/// The `kernels` folder beside the program, so a build runs from any directory.
-priv fn beside_program() -> str needs { std.sys.Env } {
+/// The name the program was called by: a bare name when it was found on `PATH`.
+priv fn called_as() -> str needs { std.sys.Env } {
     let found = std.os.argv0_bytes()
-    let program = match move found {
+    match move found {
         .Some(bytes) => bytes.into_str_lossy(),
         .None => "",
+    }
+}
+
+/// The folder of the program with its last separator, so a build runs from any directory. Linux is asked where the
+/// program file is; on Windows it is the folder in the name it was called by.
+priv fn program_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let program = if std.os.target() is .Linux {
+        std.sys.Fs.read_link("/proc/self/exe") catch { _ => called_as() }
+    } else {
+        called_as()
     }
     let bytes: [u8] = program
     let cut: u64 = 0
     for i in 0u64..bytes.len() {
         if bytes[i] == 47u8 || bytes[i] == 92u8 { cut = i + 1 }
     }
-    "${program[0u64..cut]}kernels"
+    program[0u64..cut].clone()
 }
 
 /// `--ffmpeg PATH`, `--ffprobe PATH`, `--nvrtc DLL`, `--kernels DIR`.
-pub fn Tools.from_args(args: [str]) -> Tools needs { std.sys.Env } {
+pub fn Tools.from_args(args: [str]) -> Tools needs { std.sys.Env, std.sys.Fs } {
+    // `build.sh` puts NVRTC beside the program; on Windows the loader searches for it by name.
+    let here = program_folder()
+    let nvrtc = if std.os.target() is .Linux { "${here}libnvrtc.so.12" } else { "nvrtc64_120_0.dll" }
     Tools {
         ffmpeg: option(args, "--ffmpeg", "ffmpeg"),
         ffprobe: option(args, "--ffprobe", "ffprobe"),
-        nvrtc: option(args, "--nvrtc", "nvrtc64_120_0.dll"),
-        kernels: option(args, "--kernels", beside_program()),
+        nvrtc: option(args, "--nvrtc", nvrtc),
+        kernels: option(args, "--kernels", "${here}kernels"),
     }
+}
+
+/// Where the fonts that the examples name are: the Windows fonts, or `$COLDBLOOD_FONTS` on Linux.
+pub fn font_folder() -> str needs { std.sys.Env } {
+    if std.os.target() is .Linux { std.sys.Env.var("COLDBLOOD_FONTS") ?? "" } else { "C:/Windows/Fonts" }
+}
+
+/// The font file `name` in `folder`. A Linux machine has no Windows fonts: a missing one gives way to a free face of
+/// the same kind (Liberation or DejaVu), and the film says so.
+pub fn font_file(folder: str, name: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = "$folder/$name"
+    if std.os.target() is .Linux && !(folder.len > 0 && std.sys.Fs.exists(path.clone())?) {
+        let (liberation, dejavu) = match name {
+            "georgia.ttf" => ("LiberationSerif-Regular", "DejaVuSerif"),
+            "consola.ttf" | "CascadiaMono.ttf" => ("LiberationMono-Regular", "DejaVuSansMono"),
+            "segoeuib.ttf" | "seguisb.ttf" | "seguibl.ttf" | "arialbd.ttf" => ("LiberationSans-Bold", "DejaVuSans-Bold"),
+            _ => ("LiberationSans-Regular", "DejaVuSans"),
+        }
+        for free in ["/usr/share/fonts/truetype/liberation/$liberation.ttf", "/usr/share/fonts/truetype/liberation2/$liberation.ttf",
+            "/usr/share/fonts/truetype/dejavu/$dejavu.ttf"] {
+            if std.sys.Fs.exists(free.clone())? {
+                std.sys.Stdio.eprintln("font $name not found: using $free")
+                return free.clone()
+            }
+        }
+        std.sys.Stdio.eprintln("font $name not found: set COLDBLOOD_FONTS to a folder that has it, or install fonts-liberation")
+    }
+    path
+}
+
+/// The font that `flag` names, or `name` from the fonts folder.
+pub fn font_option(args: [str], flag: str, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let given = option(args, flag, "")
+    if given.len > 0 { return given }
+    font_file(font_folder(), name)?
 }
 
 /// `--out DIR`, `--only shot,shot`, `--at seconds,seconds`, `--force`.
