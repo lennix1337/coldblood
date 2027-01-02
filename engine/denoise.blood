@@ -24,7 +24,6 @@ const OPTIX_SETUP: u64 = 55
 const OPTIX_INVOKE: u64 = 56
 const OPTIX_AVERAGE: u64 = 58
 
-/// The library beside the CUDA driver that this process already runs: the store may keep the files of older drivers too.
 /// The function that hands out the rest of the driver's interface.
 priv fn optix_query() -> u64 needs { Native } fails { Failure } {
     let name = "optixQueryFunctionTable"
@@ -37,6 +36,7 @@ priv fn optix_query() -> u64 needs { Native } fails { Failure } {
     }
 }
 
+/// The library beside the CUDA driver that this process already runs: the store may keep the files of older drivers too.
 priv fn windows_optix_library() -> str needs { Windows } fails { Failure } {
     let module = Windows.loaded(wide("nvcuda64.dll").view_of())
     let buffer = Vec.filled<u8>(1024, 0u8)
