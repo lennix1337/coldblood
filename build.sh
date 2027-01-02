@@ -26,15 +26,14 @@ version=0.0.30
 sum=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
 toolchain=$HOME/.cache/blood/toolchain-$version
 if [ ! -x "$toolchain/blood" ]; then
-  mkdir -p "$HOME/.cache/blood"
-  fresh=$(mktemp -d "$HOME/.cache/blood/download-XXXXXX")
-  trap 'rm -rf "$fresh"' EXIT
-  curl -fsSL -o "$fresh/blood.tar.gz" \
+  fresh=$toolchain.$$
+  mkdir -p "$fresh"
+  curl -fsSL -o "$fresh.tar.gz" \
     "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz"
-  echo "$sum  $fresh/blood.tar.gz" | sha256sum -c --quiet
-  mkdir "$fresh/toolchain"
-  tar xzf "$fresh/blood.tar.gz" -C "$fresh/toolchain"
-  mv -T "$fresh/toolchain" "$toolchain" 2>/dev/null || [ -x "$toolchain/blood" ]
+  echo "$sum  $fresh.tar.gz" | sha256sum -c --quiet
+  tar xzf "$fresh.tar.gz" -C "$fresh"
+  rm "$fresh.tar.gz"
+  mv -T "$fresh" "$toolchain" 2>/dev/null || [ -x "$toolchain/blood" ]
 fi
 
 # NVRTC, NVIDIA's runtime compiler, from NVIDIA's own package.
