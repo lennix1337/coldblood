@@ -115,6 +115,8 @@ or the sheen, anisotropy and iridescence extensions. HDR output. macOS and non-N
 On [Linux](#linux), these are missing:
 
 - a native install has not been tried: Linux was tested under WSL2 only;
+- under WSL2, two renders of the showpiece ended with a segmentation fault after every file was written. The
+  cause is not known, and later runs did not repeat it;
 - decoding very large JPEGs at a fraction of their size (`large_jpeg`) stops with a message;
 - the scripts that fetch the footage and models of some examples (`prepare.ps1`, `fetch.ps1`) are written for
   Windows. Run them there and copy the folders, or download the files they list.
@@ -169,16 +171,20 @@ Without `--` and what follows it, `build.sh` only builds: `./build.sh` makes `ex
 It downloads the Blood compiler and NVRTC 12.4 into `~/.cache`, checks their SHA-256, and puts NVRTC and
 the CUDA kernels beside the program.
 
-The frames are close to the Windows ones, not byte for byte the same. Two things can change the picture:
+Compared with Windows on the same machine, frames that are drawn from code and text alone are identical when
+the fonts are the same. The finished video files differ slightly, because the two FFmpeg builds encode them:
+46 to 50 dB PSNR, which the eye does not see. Three things change the picture itself:
 
 - **Fonts.** The examples name Windows fonts. On Linux a missing one is replaced by a Liberation or DejaVu
   face, and the program says which. For the same letters as on Windows, set `COLDBLOOD_FONTS` to a folder
   that has those fonts (under WSL2, `/mnt/c/Windows/Fonts`).
-- **Textures of 3D models.** Windows decodes their PNG and JPEG files itself; Linux uses FFmpeg, and JPEG
-  pixels can differ by a level or two.
+- **Textures of 3D models.** Windows decodes their PNG and JPEG files itself; Linux uses FFmpeg, whose JPEG
+  pixels come close but are not identical. In the [showpiece](examples/showpiece) this is what differs: with
+  the textures decoded by Windows and copied over, its still of the ship was identical on both systems.
+- **Filmed input.** Each FFmpeg build decodes video a little differently.
 
-The face detector of [talking](examples/talking) and the depth model of the paintings need ONNX Runtime:
-take `libonnxruntime.so` from its [releases](https://github.com/microsoft/onnxruntime/releases) and give
+The face detector of [talking](examples/talking) and the depth model of the paintings (not tried on Linux)
+need ONNX Runtime: take `libonnxruntime.so` from its [releases](https://github.com/microsoft/onnxruntime/releases) and give
 it with `--ort`.
 
 The denoiser of the 3D models loads `libnvoptix.so.1`, which the NVIDIA Linux driver installs. **WSL2 does

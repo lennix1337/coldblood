@@ -7,7 +7,7 @@ priv fn release_image(object: u64) needs { Com, Memory } {
 }
 
 /// Decode an embedded PNG or JPEG, retaining straight alpha for cutouts and glass. Windows uses its imaging
-/// component; Linux asks FFmpeg, so JPEG pixels there can differ by a level or two.
+/// component; Linux asks FFmpeg, whose JPEG pixels come close to it but are not identical.
 priv fn decode_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { Native, std.sys.Process } fails { Failure, std.sys.IoError } {
     if std.os.target() is .Linux {
         ffmpeg_texture(ffmpeg, bytes)?
@@ -46,8 +46,9 @@ priv fn decode_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { Native, std.
 
 priv fn ffmpeg_texture(ffmpeg: str, bytes: [u8]) -> Picture needs { std.sys.Process } fails { Failure, std.sys.IoError } {
     let cmd = std.sys.command(ffmpeg)
+    // Bilinear chroma is what Windows' decoder does; FFmpeg's default bicubic shifts the colours of normal maps.
     for a in ["-v", "error", "-noautorotate", "-f", "image2pipe", "-i", "pipe:0", "-frames:v", "1",
-        "-sws_flags", "accurate_rnd+full_chroma_int", "-pix_fmt", "rgba", "-c:v", "pam", "-f", "image2pipe", "pipe:1"] { cmd.args.push(a.clone()) }
+        "-sws_flags", "bilinear+accurate_rnd+full_chroma_int", "-pix_fmt", "rgba", "-c:v", "pam", "-f", "image2pipe", "pipe:1"] { cmd.args.push(a.clone()) }
     let pipes = std.sys.SpawnOptions.piped()
     pipes.stderr = .Inherit
     let child = std.sys.spawn_io(cmd, pipes)?
